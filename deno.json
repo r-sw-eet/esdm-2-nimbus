@@ -1,15 +1,22 @@
 {
     "tasks": {
         "gen": "deno run --allow-read --allow-write --allow-env --allow-run src/main.ts generate",
-        "map": "deno run --allow-read --allow-write --allow-env src/main.ts bpmn:map",
         "targets": "deno run src/main.ts targets",
         "test": "deno test --allow-read --allow-write --allow-env --allow-run tests/",
         "examples": "scripts/examples.sh",
         "smoke": "scripts/examples.sh --check"
     },
-    "lint": { "include": ["src/", "tests/"] },
+    "lint": {
+        "include": [
+            "src/",
+            "tests/"
+        ]
+    },
     "fmt": {
-        "include": ["src/", "tests/"],
+        "include": [
+            "src/",
+            "tests/"
+        ],
         "useTabs": false,
         "lineWidth": 120,
         "indentWidth": 4,

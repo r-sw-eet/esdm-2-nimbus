@@ -30,13 +30,13 @@ is kept):
 ```
 BPMN            ESDM YAML  ──esdm lint──▶  parse + wire model  ──FEEL gate──▶  Nimbus adapter  ──▶  generated/nimbus/
 (authoring/) ─▶ (model/)     (structure)   (framework-agnostic)  (guards bind    (the only stack-
-  bpmn:map                                                        to real fields) aware layer)
+ bpmn-2-esdm                                                      to real fields) aware layer)
 ```
 
-- **BPMN map** (optional, proposal 0003) — `bpmn:map` decomposes BPMN authored under `authoring/` into ESDM
-  `model/*.yaml` (core + 0001 state machines + 0002 FEEL guards): each pool → a bounded-context + aggregate, each task →
-  a command and its event, the sequence-flow graph → the lifecycle, cross-pool message flows → policies. ESDM remains
-  the generator's input.
+- **BPMN map** (optional, proposal 0003) — [bpmn-2-esdm](https://github.com/r-sw-eet/bpmn-2-esdm), a separate tool,
+  decomposes BPMN authored under `authoring/` into ESDM `model/*.yaml` (core + 0001 state machines + 0002 FEEL guards).
+  It writes stack-agnostic ESDM, so it is shared by every generator in the family rather than reimplemented in each;
+  this repo's own copy moved there. ESDM remains the generator's input.
 - **Lint gate** — shells out to the upstream `esdm` CLI (`ESDM_BIN`, `tools/esdm`, or `PATH`); an invalid model
   never reaches generation.
 - **Model** — raw YAML documents are grouped by `kind` and wired into a resolved graph (command → event, event →
@@ -71,7 +71,7 @@ stream downstream, so you change behavior by changing the model and regenerating
 
 ```sh
 # optional: author as BPMN, map authoring/*.bpmn → model/*.yaml first (proposal 0003)
-deno task map path/to/app
+bpmn-2-esdm path/to/app     # https://github.com/r-sw-eet/bpmn-2-esdm
 
 # app dir contains esdmgen.yaml + model/*.esdm.yaml
 deno task gen path/to/app --target nimbus-eventsourcingdb [--skip-lint] [--strict]
@@ -111,10 +111,9 @@ scripts/examples.sh --check # smoke gate: generate every example app from exampl
 |----------------------------|-------------------------------------------------------------------|
 | `src/model/`               | documentLoader, modelFactory, types — parse ESDM → resolved model |
 | `src/feel/`                | FEEL lexer, parser, validator (proposal 0002)                     |
-| `src/bpmn/`                | BPMN 2.0 → ESDM mapper (proposal 0003): parser + mapper           |
 | `src/lint/esdmLinter.ts`   | the `esdm lint` gate                                              |
 | `src/adapter/nimbus/`      | the only stack-aware layer — emits the Nimbus app                 |
-| `src/cli/` + `src/main.ts` | CLI entrypoints (`generate`, `bpmn:map`)                          |
+| `src/cli/` + `src/main.ts` | CLI entrypoints (`generate`, `targets`)                           |
 | `src/support/str.ts`       | naming helpers                                                    |
 | `examples/`                | self-contained example models (source tracked, output gitignored) |
 
