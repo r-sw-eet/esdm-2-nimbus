@@ -3,24 +3,31 @@ import { camel } from '../../support/str.ts';
 import { literal } from './types.ts';
 import { q } from './quote.ts';
 
-/** Compiles a FEEL AST node to a TypeScript boolean expression over `state`. */
-export const compileFeelToTs = (node: FeelNode): string => {
+/**
+ * Compiles a FEEL AST node to a TypeScript expression. Guards read the write model `state`; a
+ * reaction mapping (proposal 0005) reads the handled event, so the receiver is a parameter.
+ */
+export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
     switch (node.t) {
         case 'or':
-            return `(${compileFeelToTs(node.l)} || ${compileFeelToTs(node.r)})`;
+            return `(${compileFeelToTs(node.l, receiver)} || ${compileFeelToTs(node.r, receiver)})`;
         case 'and':
-            return `(${compileFeelToTs(node.l)} && ${compileFeelToTs(node.r)})`;
+            return `(${compileFeelToTs(node.l, receiver)} && ${compileFeelToTs(node.r, receiver)})`;
         case 'not':
-            return `!(${compileFeelToTs(node.e)})`;
+            return `!(${compileFeelToTs(node.e, receiver)})`;
         case 'bin':
-            return `(${compileFeelToTs(node.l)} ${tsOperator(node.op)} ${compileFeelToTs(node.r)})`;
+            return `(${compileFeelToTs(node.l, receiver)} ${tsOperator(node.op)} ${compileFeelToTs(node.r, receiver)})`;
         case 'in':
-            return `[${node.list.map((x) => compileFeelToTs(x)).join(', ')}].includes(${compileFeelToTs(node.e)})`;
+            return `[${node.list.map((x) => compileFeelToTs(x, receiver)).join(', ')}].includes(${
+                compileFeelToTs(node.e, receiver)
+            })`;
         case 'id':
             // State fields are optional on the state type; the guard only runs on a
             // populated aggregate, so assert non-null to satisfy the type-checker
             // (runtime is unchanged — a missing field still compares falsy).
-            return node.name === 'status' ? "(state.status ?? '')" : `state.${camel(node.name)}!`;
+            return receiver === 'state'
+                ? (node.name === 'status' ? "(state.status ?? '')" : `state.${camel(node.name)}!`)
+                : `${receiver}.${camel(node.name)}`;
         case 'str':
             return q(String(node.v));
         case 'num':

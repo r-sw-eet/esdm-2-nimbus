@@ -284,6 +284,8 @@ export class Policy {
         readonly emitContext: string,
         readonly emitAggregate: string,
         readonly emitCommand: string,
+        /** Raw `esdm-extensions.io/mapping` (proposal 0005); empty = the default convention. */
+        readonly mapping: string = '',
     ) {}
 }
 

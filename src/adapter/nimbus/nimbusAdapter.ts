@@ -1,4 +1,5 @@
 import { type FeelNode, parseFeel } from '../../feel/feel.ts';
+import { parseMapping } from '../../feel/mapping.ts';
 import type {
     Aggregate,
     BoundedContext,
@@ -1050,9 +1051,16 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 '        correlationid: event.correlationid,',
                 '        data: {',
             ];
+            // A declared mapping (proposal 0005) wins per field; the rest falls back to the
+            // convention below, which is what that proposal documents as the default.
+            const mapping = policy.mapping === '' ? new Map() : parseMapping(policy.mapping);
+
             for (const field of command.data) {
                 const fieldCamel = camel(field.name);
-                if (field.name === targetIdName) {
+                const assigned = mapping.get(field.name);
+                if (assigned !== undefined) {
+                    lines.push('            ' + fieldCamel + ': ' + compileFeelToTs(assigned, 'event.data') + ',');
+                } else if (field.name === targetIdName) {
                     lines.push('            ' + fieldCamel + ': event.data.' + handleIdCamel + ',');
                 } else if (event.data.has(field.name)) {
                     lines.push('            ' + fieldCamel + ': event.data.' + fieldCamel + ',');

@@ -23,6 +23,7 @@ import {
 } from './types.ts';
 
 const LIFECYCLE_ANNOTATION = 'esdm-extensions.io/lifecycle';
+const MAPPING_ANNOTATION = 'esdm-extensions.io/mapping';
 
 /**
  * Turns raw ESDM documents into a resolved {@linkcode Model}: groups by kind,
@@ -245,6 +246,7 @@ const parsePolicies = (policyDocs: RawDocument[], domainName: string): Policy[] 
                 String(emitRec['boundedContext'] ?? 'default'),
                 String(emitRec['aggregate']),
                 String(emitRec['command'] ?? ''),
+                annotation(document, MAPPING_ANNOTATION) ?? '',
             ),
         );
     }
