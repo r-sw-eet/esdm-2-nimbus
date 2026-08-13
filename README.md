@@ -79,6 +79,7 @@ deno task gen path/to/app --target nimbus-postgres          # PostgreSQL event s
 
 # list targets
 deno task targets
+deno task targets --json    # name, description, slug - what esdm-studio reads
 ```
 
 `--skip-lint` bypasses the `esdm` structural lint and the FEEL guard gate (use when the `esdm` binary is unavailable);
