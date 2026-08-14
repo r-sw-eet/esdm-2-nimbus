@@ -55,3 +55,11 @@ Deno.test('compiles to TypeScript over state', () => {
     );
     assertEquals(compileFeelToTs(parseFeel('paid = true')), '(state.paid! === true)');
 });
+
+Deno.test('null is a literal, not a field name', () => {
+    const ast = parseFeel('cancelledAt = null');
+
+    assertEquals(ast, { t: 'bin', op: '=', l: { t: 'id', name: 'cancelledAt' }, r: { t: 'null' } });
+    // `null` used to lex as a name, so this reported: unknown field "null".
+    assertEquals(validateFeel(ast, ['cancelledAt']), []);
+});

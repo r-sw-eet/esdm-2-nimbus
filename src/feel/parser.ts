@@ -10,6 +10,8 @@ export type FeelNode =
     | { t: 'str'; v: string }
     | { t: 'num'; v: number }
     | { t: 'bool'; v: boolean }
+    // Without this, `null` lexes as a name and binds as an unknown field.
+    | { t: 'null' }
     | { t: 'call'; fn: 'today' | 'now' };
 
 /**
@@ -153,6 +155,12 @@ class Parser {
         if (token.type === 'name') {
             const name = token.value;
             const lower = name.toLowerCase();
+
+            if (lower === 'null') {
+                this.advance();
+
+                return { t: 'null' };
+            }
 
             if (lower === 'true' || lower === 'false') {
                 this.advance();
