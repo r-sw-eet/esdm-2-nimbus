@@ -14,6 +14,8 @@ export type FeelNode =
     | { t: 'null' }
     // Unary minus. A negative *literal* folds into a num node instead.
     | { t: 'neg'; e: FeelNode }
+    // `if c then a else b`. Lowest precedence, so the branches are whole expressions.
+    | { t: 'cond'; c: FeelNode; a: FeelNode; b: FeelNode }
     | { t: 'call'; fn: 'today' | 'now' };
 
 const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
@@ -77,6 +79,24 @@ class Parser {
     }
 
     parseOr(): FeelNode {
+        // `if` sits at the lowest precedence, so its branches are whole expressions and it needs
+        // no parentheses to hold them.
+        if (this.isKeyword('if')) {
+            this.advance();
+            const c = this.parseOr();
+            if (!this.isKeyword('then')) {
+                throw new FeelError('Expected "then" in a conditional');
+            }
+            this.advance();
+            const a = this.parseOr();
+            if (!this.isKeyword('else')) {
+                throw new FeelError('Expected "else" in a conditional');
+            }
+            this.advance();
+
+            return { t: 'cond', c, a, b: this.parseOr() };
+        }
+
         let left = this.parseAnd();
         while (this.isKeyword('or')) {
             this.advance();

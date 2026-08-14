@@ -47,6 +47,11 @@ const arithmetic = (node: FeelNode, types: Record<string, string>, errors: strin
         case 'neg':
             arithmetic(node.e, types, errors);
             break;
+        case 'cond':
+            arithmetic(node.c, types, errors);
+            arithmetic(node.a, types, errors);
+            arithmetic(node.b, types, errors);
+            break;
         case 'in':
             arithmetic(node.e, types, errors);
             for (const item of node.list) {
@@ -82,7 +87,13 @@ const bind = (node: FeelNode, allowed: string[], errors: string[]): void => {
             bind(node.r, allowed, errors);
             break;
         case 'not':
+        case 'neg':
             bind(node.e, allowed, errors);
+            break;
+        case 'cond':
+            bind(node.c, allowed, errors);
+            bind(node.a, allowed, errors);
+            bind(node.b, allowed, errors);
             break;
         case 'in':
             bind(node.e, allowed, errors);

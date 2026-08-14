@@ -47,6 +47,10 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
             return 'null';
         case 'neg':
             return `-(${compileFeelToTs(node.e, receiver)})`;
+        case 'cond':
+            return `(${compileFeelToTs(node.c, receiver)} ? ${compileFeelToTs(node.a, receiver)} : ${
+                compileFeelToTs(node.b, receiver)
+            })`;
         case 'call':
             return node.fn === 'today' ? 'new Date().toISOString().slice(0, 10)' : 'new Date().toISOString()';
         default:

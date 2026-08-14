@@ -107,3 +107,18 @@ Deno.test('the arithmetic gate rejects what the amendment says it should', () =>
     ]);
     assertEquals(validateFeel(parseFeel('amount / 0 > 1'), allowed, types), ['division by a literal zero']);
 });
+
+Deno.test('conditionals parse, bind and compile', () => {
+    const e = 'if quantity > 1 then amount * quantity >= 5000 else amount >= 99999';
+
+    assertEquals(validateFeel(parseFeel(e), ['amount', 'quantity'], { amount: 'number', quantity: 'integer' }), []);
+    assertEquals(
+        compileFeelToTs(parseFeel(e)),
+        '((state.quantity! > 1) ? ((state.amount! * state.quantity!) >= 5000) : (state.amount! >= 99999))',
+    );
+    assertThrows(() => parseFeel('if a then b'), FeelError);
+});
+
+Deno.test('unary minus compiles', () => {
+    assertEquals(compileFeelToTs(parseFeel('-amount > 1')), '(-(state.amount!) > 1)');
+});
