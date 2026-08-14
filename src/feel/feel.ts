@@ -21,6 +21,16 @@ export const validateFeel = (
 
 const ARITHMETIC = ['+', '-', '*', '/'];
 
+const ARITY: Record<string, number> = {
+    'today': 0,
+    'now': 0,
+    'date': 1,
+    'duration': 1,
+    'starts with': 2,
+    'ends with': 2,
+    'contains': 2,
+};
+
 /**
  * The arithmetic gates of 0002's 2026-08-14 amendment: an operand declared `string` or `boolean`
  * is not arithmetic, and a literal zero divisor never is. An absent type skips the type check.
@@ -46,6 +56,11 @@ const arithmetic = (node: FeelNode, types: Record<string, string>, errors: strin
         case 'not':
         case 'neg':
             arithmetic(node.e, types, errors);
+            break;
+        case 'call':
+            for (const argument of node.args) {
+                arithmetic(argument, types, errors);
+            }
             break;
         case 'cond':
             arithmetic(node.c, types, errors);
@@ -101,5 +116,17 @@ const bind = (node: FeelNode, allowed: string[], errors: string[]): void => {
                 bind(item, allowed, errors);
             }
             break;
+        case 'call': {
+            const arity = ARITY[node.fn];
+            if (arity === undefined) {
+                errors.push(`unknown function "${node.fn}"`);
+            } else if (arity !== node.args.length) {
+                errors.push(`${node.fn} takes ${arity} argument${arity === 1 ? '' : 's'}, got ${node.args.length}`);
+            }
+            for (const argument of node.args) {
+                bind(argument, allowed, errors);
+            }
+            break;
+        }
     }
 };

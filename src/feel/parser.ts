@@ -16,7 +16,10 @@ export type FeelNode =
     | { t: 'neg'; e: FeelNode }
     // `if c then a else b`. Lowest precedence, so the branches are whole expressions.
     | { t: 'cond'; c: FeelNode; a: FeelNode; b: FeelNode }
-    | { t: 'call'; fn: 'today' | 'now' };
+    // Arguments are what make date, duration, `starts with` and contains expressible at all.
+    | { t: 'call'; fn: string; args: FeelNode[] };
+
+const FUNCTIONS = ['date', 'duration', 'contains'];
 
 const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 
@@ -172,6 +175,37 @@ class Parser {
         return left;
     }
 
+    /** Returns the function name if this token (plus maybe the next) starts a supported call. */
+    private twoWordFunction(lower: string): string | null {
+        if (
+            (lower === 'starts' || lower === 'ends') &&
+            this.tokens[this.i + 1]?.value.toLowerCase() === 'with' &&
+            this.tokens[this.i + 2]?.value === '('
+        ) {
+            return `${lower} with`;
+        }
+        if (FUNCTIONS.includes(lower) && this.tokens[this.i + 1]?.value === '(') {
+            return lower;
+        }
+
+        return null;
+    }
+
+    private arguments(): FeelNode[] {
+        this.eat('(');
+        const args: FeelNode[] = [];
+        if (!this.at(')')) {
+            args.push(this.parseOr());
+            while (this.at(',')) {
+                this.advance();
+                args.push(this.parseOr());
+            }
+        }
+        this.eat(')');
+
+        return args;
+    }
+
     /** `x in [a, b]` stays a membership test; `x in [1..10]` desugars to a range. */
     private parseMembership(left: FeelNode): FeelNode {
         this.eat('[');
@@ -260,12 +294,23 @@ class Parser {
                 return { t: 'bool', v: lower === 'true' };
             }
 
+            // FEEL spells some function names with a space, so the name is up to two tokens.
+            const fn = this.twoWordFunction(lower);
+            if (fn !== null) {
+                this.advance();
+                if (fn.includes(' ')) {
+                    this.advance();
+                }
+
+                return { t: 'call', fn, args: this.arguments() };
+            }
+
             if (lower === 'today' || lower === 'now') {
                 this.advance();
                 this.eat('(');
                 this.eat(')');
 
-                return { t: 'call', fn: lower };
+                return { t: 'call', fn: lower, args: [] };
             }
 
             this.advance();

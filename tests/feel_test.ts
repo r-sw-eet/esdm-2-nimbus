@@ -1,4 +1,4 @@
-import { assertEquals, assertThrows } from '@std/assert';
+import { assertEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { compileFeelToTs } from '../src/adapter/nimbus/feelTs.ts';
 import { FeelError, parseFeel, validateFeel } from '../src/feel/feel.ts';
 
@@ -7,7 +7,7 @@ Deno.test('parses comparisons with clock functions', () => {
         t: 'bin',
         op: '>=',
         l: { t: 'id', name: 'validUntil' },
-        r: { t: 'call', fn: 'today' },
+        r: { t: 'call', fn: 'today', args: [] },
     });
 });
 
@@ -121,4 +121,17 @@ Deno.test('conditionals parse, bind and compile', () => {
 
 Deno.test('unary minus compiles', () => {
     assertEquals(compileFeelToTs(parseFeel('-amount > 1')), '(-(state.amount!) > 1)');
+});
+
+Deno.test('calls carry arguments and their arity is checked', () => {
+    assertEquals(validateFeel(parseFeel('contains(product, "c")'), ['product']), []);
+    assertEquals(validateFeel(parseFeel('starts with(product)'), ['product']), [
+        'starts with takes 2 arguments, got 1',
+    ]);
+});
+
+Deno.test('date arithmetic is a shift, not a sum', () => {
+    // a duration is a literal, so its day count is computed at generation time: two weeks is 14
+    assertStringIncludes(compileFeelToTs(parseFeel('validUntil + duration("P2W") >= today()')), '(14) * 86400000');
+    assertThrows(() => compileFeelToTs(parseFeel('validUntil + duration("P1M") >= today()')));
 });

@@ -23,6 +23,12 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
             if (node.op === '/') {
                 return `(${r} === 0 ? NaN : ${l} / ${r})`;
             }
+            // `validUntil + duration("P14D")` is a date shift, not a sum.
+            if ((node.op === '+' || node.op === '-') && node.r.t === 'call' && node.r.fn === 'duration') {
+                const sign = node.op === '+' ? '' : '-';
+
+                return `new Date(Date.parse(${l}) + ${sign}(${r}) * 86400000).toISOString().slice(0, 10)`;
+            }
 
             return `(${l} ${tsOperator(node.op)} ${r})`;
         }
@@ -52,9 +58,49 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
                 compileFeelToTs(node.b, receiver)
             })`;
         case 'call':
-            return node.fn === 'today' ? 'new Date().toISOString().slice(0, 10)' : 'new Date().toISOString()';
+            return call(node, receiver);
         default:
             return 'null';
+    }
+};
+
+/**
+ * A duration is always a literal, so its day count is computed here rather than by emitted code.
+ * Weeks are days; months and years are not, since their length depends on the date.
+ */
+export const durationDays = (node: FeelNode): number => {
+    if (node.t !== 'str') {
+        throw new Error('duration() takes a string literal');
+    }
+    const match = /^P(\d+)([DW])$/.exec(node.v);
+    if (match === null) {
+        throw new Error(`unsupported duration "${node.v}" - use P<n>D or P<n>W`);
+    }
+
+    return Number(match[1]) * (match[2] === 'W' ? 7 : 1);
+};
+
+/**
+ * `date` is the identity on an ISO-8601 string, because this family already compares dates as ISO
+ * strings; `duration` yields whole days, which is all the date shift needs.
+ */
+const call = (node: { fn: string; args: FeelNode[] }, receiver: string): string => {
+    const args = node.args.map((a) => compileFeelToTs(a, receiver));
+    switch (node.fn) {
+        case 'today':
+            return 'new Date().toISOString().slice(0, 10)';
+        case 'now':
+            return 'new Date().toISOString()';
+        case 'date':
+            return `new Date(${args[0]}).toISOString().slice(0, 10)`;
+        case 'duration':
+            return String(durationDays(node.args[0]));
+        case 'starts with':
+            return `String(${args[0]}).startsWith(String(${args[1]}))`;
+        case 'ends with':
+            return `String(${args[0]}).endsWith(String(${args[1]}))`;
+        default:
+            return `String(${args[0]}).includes(String(${args[1]}))`;
     }
 };
 
