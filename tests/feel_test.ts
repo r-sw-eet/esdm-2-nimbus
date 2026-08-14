@@ -63,3 +63,24 @@ Deno.test('null is a literal, not a field name', () => {
     // `null` used to lex as a name, so this reported: unknown field "null".
     assertEquals(validateFeel(ast, ['cancelledAt']), []);
 });
+
+Deno.test('a negative literal folds so the emitted code reads naturally', () => {
+    assertEquals(parseFeel('amount > -1'), {
+        t: 'bin',
+        op: '>',
+        l: { t: 'id', name: 'amount' },
+        r: { t: 'num', v: -1 },
+    });
+});
+
+Deno.test('between and ranges desugar into two comparisons', () => {
+    const expected = parseFeel('qty >= 1 and qty <= 10');
+
+    assertEquals(parseFeel('qty between 1 and 10'), expected);
+    assertEquals(parseFeel('qty in [1..10]'), expected);
+});
+
+Deno.test('membership stays membership, and binary minus waits for arithmetic', () => {
+    assertEquals(parseFeel('status in ["a", "b"]').t, 'in');
+    assertThrows(() => parseFeel('a - b'), FeelError);
+});

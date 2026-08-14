@@ -12,7 +12,17 @@ export type FeelNode =
     | { t: 'bool'; v: boolean }
     // Without this, `null` lexes as a name and binds as an unknown field.
     | { t: 'null' }
+    // Unary minus. A negative *literal* folds into a num node instead.
+    | { t: 'neg'; e: FeelNode }
     | { t: 'call'; fn: 'today' | 'now' };
+
+const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
+
+const range = (value: FeelNode, low: FeelNode, high: FeelNode): FeelNode => ({
+    t: 'and',
+    l: { t: 'bin', op: '>=', l: value, r: low },
+    r: { t: 'bin', op: '<=', l: value, r: high },
+});
 
 /**
  * Recursive-descent parser for the FEEL subset (proposal 0002). Produces a
@@ -90,7 +100,7 @@ class Parser {
         const left = this.parsePrimary();
         const token = this.peek();
 
-        if (token.type === 'op') {
+        if (token.type === 'op' && COMPARISONS.includes(token.value)) {
             this.advance();
 
             return { t: 'bin', op: token.value, l: left, r: this.parsePrimary() };
@@ -99,29 +109,67 @@ class Parser {
         if (this.isKeyword('in')) {
             this.advance();
 
-            return { t: 'in', e: left, list: this.parseList() };
+            return this.parseMembership(left);
+        }
+
+        // `x between a and b` is sugar for two comparisons; desugaring here keeps every
+        // compiler in the family unaware that it exists.
+        if (this.isKeyword('between')) {
+            this.advance();
+            const low = this.parsePrimary();
+            if (!this.isKeyword('and')) {
+                throw new FeelError('Expected "and" in a between expression');
+            }
+            this.advance();
+
+            return range(left, low, this.parsePrimary());
         }
 
         return left;
     }
 
-    private parseList(): FeelNode[] {
+    /** `x in [a, b]` stays a membership test; `x in [1..10]` desugars to a range. */
+    private parseMembership(left: FeelNode): FeelNode {
         this.eat('[');
-        const items: FeelNode[] = [];
-        if (!this.at(']')) {
+        if (this.at(']')) {
+            this.eat(']');
+
+            return { t: 'in', e: left, list: [] };
+        }
+
+        const first = this.parsePrimary();
+        if (this.at('..')) {
+            this.advance();
+            const high = this.parsePrimary();
+            this.eat(']');
+
+            return range(left, first, high);
+        }
+
+        const items: FeelNode[] = [first];
+        while (this.at(',')) {
+            this.advance();
             items.push(this.parsePrimary());
-            while (this.at(',')) {
-                this.advance();
-                items.push(this.parsePrimary());
-            }
         }
         this.eat(']');
 
-        return items;
+        return { t: 'in', e: left, list: items };
     }
 
     private parsePrimary(): FeelNode {
         const token = this.peek();
+
+        if (this.at('-')) {
+            this.advance();
+            if (this.peek().type === 'num') {
+                const value = this.peek().value;
+                this.advance();
+
+                return { t: 'num', v: -Number(value) };
+            }
+
+            return { t: 'neg', e: this.parsePrimary() };
+        }
 
         if (this.at('(')) {
             this.advance();
