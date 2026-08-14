@@ -7,17 +7,17 @@ import { q } from './quote.ts';
  * Compiles a FEEL AST node to a TypeScript expression. Guards read the write model `state`; a
  * reaction mapping (proposal 0005) reads the handled event, so the receiver is a parameter.
  */
-export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
+export const compileFeelToTs = (node: FeelNode, receiver = 'state', local: string | null = null): string => {
     switch (node.t) {
         case 'or':
-            return `(${compileFeelToTs(node.l, receiver)} || ${compileFeelToTs(node.r, receiver)})`;
+            return `(${compileFeelToTs(node.l, receiver, local)} || ${compileFeelToTs(node.r, receiver, local)})`;
         case 'and':
-            return `(${compileFeelToTs(node.l, receiver)} && ${compileFeelToTs(node.r, receiver)})`;
+            return `(${compileFeelToTs(node.l, receiver, local)} && ${compileFeelToTs(node.r, receiver, local)})`;
         case 'not':
-            return `!(${compileFeelToTs(node.e, receiver)})`;
+            return `!(${compileFeelToTs(node.e, receiver, local)})`;
         case 'bin': {
-            const l = compileFeelToTs(node.l, receiver);
-            const r = compileFeelToTs(node.r, receiver);
+            const l = compileFeelToTs(node.l, receiver, local);
+            const r = compileFeelToTs(node.r, receiver, local);
             // FEEL yields null on a zero divisor and null in a predicate is false; NaN carries
             // that, since every comparison against NaN is false in JS.
             if (node.op === '/') {
@@ -33,13 +33,24 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
             return `(${l} ${tsOperator(node.op)} ${r})`;
         }
         case 'in':
-            return `[${node.list.map((x) => compileFeelToTs(x, receiver)).join(', ')}].includes(${
-                compileFeelToTs(node.e, receiver)
+            return `[${node.list.map((x) => compileFeelToTs(x, receiver, local)).join(', ')}].includes(${
+                compileFeelToTs(node.e, receiver, local)
             })`;
+        case 'path':
+            // an object-typed field arrives as a plain object, so a property is a lookup
+            return `(${compileFeelToTs(node.target, receiver, local)} ?? {})[${JSON.stringify(node.property)}]`;
+        case 'quant':
+            return `${compileFeelToTs(node.collection, receiver, local)}.${
+                node.every ? 'every' : 'some'
+            }((${node.variable}) => ${compileFeelToTs(node.predicate, receiver, node.variable)})`;
         case 'id':
             // State fields are optional on the state type; the guard only runs on a
             // populated aggregate, so assert non-null to satisfy the type-checker
             // (runtime is unchanged — a missing field still compares falsy).
+            if (node.name === local) {
+                return local;
+            }
+
             return receiver === 'state'
                 ? (node.name === 'status' ? "(state.status ?? '')" : `state.${camel(node.name)}!`)
                 : `${receiver}.${camel(node.name)}`;
@@ -52,13 +63,13 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
         case 'null':
             return 'null';
         case 'neg':
-            return `-(${compileFeelToTs(node.e, receiver)})`;
+            return `-(${compileFeelToTs(node.e, receiver, local)})`;
         case 'cond':
-            return `(${compileFeelToTs(node.c, receiver)} ? ${compileFeelToTs(node.a, receiver)} : ${
-                compileFeelToTs(node.b, receiver)
+            return `(${compileFeelToTs(node.c, receiver, local)} ? ${compileFeelToTs(node.a, receiver, local)} : ${
+                compileFeelToTs(node.b, receiver, local)
             })`;
         case 'call':
-            return call(node, receiver);
+            return call(node, receiver, local);
         default:
             return 'null';
     }
@@ -84,8 +95,8 @@ export const durationDays = (node: FeelNode): number => {
  * `date` is the identity on an ISO-8601 string, because this family already compares dates as ISO
  * strings; `duration` yields whole days, which is all the date shift needs.
  */
-const call = (node: { fn: string; args: FeelNode[] }, receiver: string): string => {
-    const args = node.args.map((a) => compileFeelToTs(a, receiver));
+const call = (node: { fn: string; args: FeelNode[] }, receiver: string, local: string | null): string => {
+    const args = node.args.map((a) => compileFeelToTs(a, receiver, local));
     switch (node.fn) {
         case 'today':
             return 'new Date().toISOString().slice(0, 10)';
@@ -95,6 +106,10 @@ const call = (node: { fn: string; args: FeelNode[] }, receiver: string): string 
             return `new Date(${args[0]}).toISOString().slice(0, 10)`;
         case 'duration':
             return String(durationDays(node.args[0]));
+        case 'count':
+            return `(${args[0]} ?? []).length`;
+        case 'sum':
+            return `(${args[0]} ?? []).reduce((t: number, v: number) => t + Number(v), 0)`;
         case 'starts with':
             return `String(${args[0]}).startsWith(String(${args[1]}))`;
         case 'ends with':

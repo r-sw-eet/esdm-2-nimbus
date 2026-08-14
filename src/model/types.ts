@@ -54,6 +54,34 @@ export const lifecycleFromName = (name: string, annotation: string | null): Life
  * One property of a JSON-Schema `object` (an aggregate's `state`, a command's
  * `data`, an event's `data` or a read-model column).
  */
+/** Keeps an object's own properties and an array's element, which FEEL needs to bind against. */
+const buildField = (name: string, definition: unknown, required: boolean): Field => {
+    const def = (definition !== null && typeof definition === 'object' ? definition : {}) as Record<string, unknown>;
+    const type = String(def['type'] ?? 'mixed');
+    let nested: Field[] = [];
+    let element: Field | null = null;
+
+    if (type === 'object') {
+        const properties = (def['properties'] ?? {}) as Record<string, unknown>;
+        const innerRequired = Array.isArray(def['required']) ? def['required'] : [];
+        nested = Object.entries(properties).map(([n, d]) => buildField(n, d, innerRequired.includes(n)));
+    }
+    if (type === 'array' && def['items'] !== undefined) {
+        element = buildField('item', def['items'], true);
+    }
+
+    return new Field(
+        name,
+        type,
+        required,
+        def['default'] ?? null,
+        Object.hasOwn(def, 'default'),
+        false,
+        nested,
+        element,
+    );
+};
+
 export class Field {
     constructor(
         readonly name: string,
@@ -62,10 +90,32 @@ export class Field {
         readonly default_: unknown,
         readonly hasDefault: boolean,
         readonly isIdentity: boolean = false,
+        // An object's `properties` and an array's `items`. Both used to be discarded here, which
+        // is why FEEL could not bind a path or a collection element - the parser was never it.
+        readonly nested: Field[] = [],
+        readonly element: Field | null = null,
     ) {}
 
     withIdentity(isIdentity: boolean): Field {
-        return new Field(this.name, this.jsonType, this.required, this.default_, this.hasDefault, isIdentity);
+        return new Field(
+            this.name,
+            this.jsonType,
+            this.required,
+            this.default_,
+            this.hasDefault,
+            isIdentity,
+            this.nested,
+            this.element,
+        );
+    }
+
+    /** The field reached by `a.b`, or null when this field has no such property. */
+    property(propertyName: string): Field | null {
+        return this.nested.find((field) => field.name === propertyName) ?? null;
+    }
+
+    get isCollection(): boolean {
+        return this.jsonType === 'array';
     }
 }
 
@@ -82,19 +132,7 @@ export class Schema implements Iterable<Field> {
         const fields: Field[] = [];
 
         for (const [name, definition] of Object.entries(properties)) {
-            const def = (definition !== null && typeof definition === 'object' ? definition : {}) as Record<
-                string,
-                unknown
-            >;
-            fields.push(
-                new Field(
-                    name,
-                    String(def['type'] ?? 'mixed'),
-                    required.includes(name),
-                    def['default'] ?? null,
-                    Object.hasOwn(def, 'default'),
-                ),
-            );
+            fields.push(buildField(name, definition, required.includes(name)));
         }
 
         return new Schema(fields);

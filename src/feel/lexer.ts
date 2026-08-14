@@ -7,7 +7,7 @@ export type Token = { type: 'num' | 'str' | 'name' | 'punc' | 'op' | 'eof'; valu
 export const tokenize = (source: string): Token[] => {
     // Anchored, ordered alternation; longest operators first.
     const pattern =
-        /(\s+)|(\d+(?:\.\d+)?)|("[^"]*")|(\.\.)|(<=|>=|!=|=|<|>)|([-+*/])|([()[\],])|([A-Za-z_][A-Za-z0-9_]*)/y;
+        /(\s+)|(\d+(?:\.\d+)?)|("[^"]*")|(\.\.)|(<=|>=|!=|=|<|>)|([-+*/])|(\.)|([()[\],])|([A-Za-z_][A-Za-z0-9_]*)/y;
 
     const tokens: Token[] = [];
     let offset = 0;
@@ -31,7 +31,7 @@ export const tokenize = (source: string): Token[] => {
             ? 'str'
             : /^[A-Za-z_]/.test(value)
             ? 'name'
-            : ['(', ')', '[', ']', ',', '..'].includes(value)
+            : ['(', ')', '[', ']', ',', '..', '.'].includes(value)
             ? 'punc'
             : 'op';
 

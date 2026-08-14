@@ -16,10 +16,14 @@ export type FeelNode =
     | { t: 'neg'; e: FeelNode }
     // `if c then a else b`. Lowest precedence, so the branches are whole expressions.
     | { t: 'cond'; c: FeelNode; a: FeelNode; b: FeelNode }
+    // `customer.name`: a property of an object-typed field.
+    | { t: 'path'; target: FeelNode; property: string }
+    // `every x in xs satisfies p` and its `some` twin.
+    | { t: 'quant'; every: boolean; variable: string; collection: FeelNode; predicate: FeelNode }
     // Arguments are what make date, duration, `starts with` and contains expressible at all.
     | { t: 'call'; fn: string; args: FeelNode[] };
 
-const FUNCTIONS = ['date', 'duration', 'contains'];
+const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum'];
 
 const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 
@@ -82,6 +86,26 @@ class Parser {
     }
 
     parseOr(): FeelNode {
+        // `every x in xs satisfies p` and its `some` twin bind the variable for the predicate only.
+        if (this.isKeyword('every') || this.isKeyword('some')) {
+            const every = this.isKeyword('every');
+            this.advance();
+            const variable = this.peek().value;
+            this.expectType('name');
+            this.advance();
+            if (!this.isKeyword('in')) {
+                throw new FeelError('Expected "in" in a quantified expression');
+            }
+            this.advance();
+            const collection = this.parsePostfix();
+            if (!this.isKeyword('satisfies')) {
+                throw new FeelError('Expected "satisfies" in a quantified expression');
+            }
+            this.advance();
+
+            return { t: 'quant', every, variable, collection, predicate: this.parseOr() };
+        }
+
         // `if` sits at the lowest precedence, so its branches are whole expressions and it needs
         // no parentheses to hold them.
         if (this.isKeyword('if')) {
@@ -165,14 +189,28 @@ class Parser {
 
     /** Binds tighter than `+` and `-`. */
     private parseMultiplicative(): FeelNode {
-        let left = this.parsePrimary();
+        let left = this.parsePostfix();
         while (this.at('*') || this.at('/')) {
             const op = this.peek().value;
             this.advance();
-            left = { t: 'bin', op, l: left, r: this.parsePrimary() };
+            left = { t: 'bin', op, l: left, r: this.parsePostfix() };
         }
 
         return left;
+    }
+
+    /** `a.b` binds tighter than any operator. */
+    private parsePostfix(): FeelNode {
+        let node = this.parsePrimary();
+        while (this.at('.')) {
+            this.advance();
+            const property = this.peek().value;
+            this.expectType('name');
+            this.advance();
+            node = { t: 'path', target: node, property };
+        }
+
+        return node;
     }
 
     /** Returns the function name if this token (plus maybe the next) starts a supported call. */

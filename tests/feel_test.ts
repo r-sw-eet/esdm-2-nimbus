@@ -135,3 +135,12 @@ Deno.test('date arithmetic is a shift, not a sum', () => {
     assertStringIncludes(compileFeelToTs(parseFeel('validUntil + duration("P2W") >= today()')), '(14) * 86400000');
     assertThrows(() => compileFeelToTs(parseFeel('validUntil + duration("P1M") >= today()')));
 });
+
+Deno.test('collections and paths compile, and the quantifier variable is scoped', () => {
+    assertEquals(compileFeelToTs(parseFeel('count(tags) >= 1')), '((state.tags! ?? []).length >= 1)');
+    assertStringIncludes(compileFeelToTs(parseFeel('every t in tags satisfies t != ""')), '.every((t) =>');
+    assertEquals(compileFeelToTs(parseFeel('customer.name = "ada"')), '((state.customer! ?? {})["name"] === \'ada\')');
+
+    assertEquals(validateFeel(parseFeel('every t in tags satisfies t != ""'), ['tags']), []);
+    assertEquals(validateFeel(parseFeel('some t in tags satisfies u = 1'), ['tags']), ['unknown field "u"']);
+});

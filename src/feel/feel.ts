@@ -29,6 +29,8 @@ const ARITY: Record<string, number> = {
     'starts with': 2,
     'ends with': 2,
     'contains': 2,
+    'count': 1,
+    'sum': 1,
 };
 
 /**
@@ -61,6 +63,10 @@ const arithmetic = (node: FeelNode, types: Record<string, string>, errors: strin
             for (const argument of node.args) {
                 arithmetic(argument, types, errors);
             }
+            break;
+        case 'quant':
+            arithmetic(node.collection, types, errors);
+            arithmetic(node.predicate, types, errors);
             break;
         case 'cond':
             arithmetic(node.c, types, errors);
@@ -109,6 +115,14 @@ const bind = (node: FeelNode, allowed: string[], errors: string[]): void => {
             bind(node.c, allowed, errors);
             bind(node.a, allowed, errors);
             bind(node.b, allowed, errors);
+            break;
+        case 'path':
+            bind(node.target, allowed, errors);
+            break;
+        case 'quant':
+            bind(node.collection, allowed, errors);
+            // the variable is in scope for the predicate only
+            bind(node.predicate, [...allowed, node.variable], errors);
             break;
         case 'in':
             bind(node.e, allowed, errors);
