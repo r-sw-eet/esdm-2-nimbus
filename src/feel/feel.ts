@@ -7,11 +7,65 @@ export { type FeelNode, parseFeel } from './parser.ts';
  * Binds identifiers against a set of allowed fields.
  * Returns the binding errors (empty = valid).
  */
-export const validateFeel = (ast: FeelNode, allowedFields: string[]): string[] => {
+export const validateFeel = (
+    ast: FeelNode,
+    allowedFields: string[],
+    fieldTypes: Record<string, string> = {},
+): string[] => {
     const errors: string[] = [];
     bind(ast, allowedFields, errors);
+    arithmetic(ast, fieldTypes, errors);
 
     return errors;
+};
+
+const ARITHMETIC = ['+', '-', '*', '/'];
+
+/**
+ * The arithmetic gates of 0002's 2026-08-14 amendment: an operand declared `string` or `boolean`
+ * is not arithmetic, and a literal zero divisor never is. An absent type skips the type check.
+ */
+const arithmetic = (node: FeelNode, types: Record<string, string>, errors: string[]): void => {
+    switch (node.t) {
+        case 'bin':
+            if (ARITHMETIC.includes(node.op)) {
+                operand(node.l, types, errors);
+                operand(node.r, types, errors);
+                if (node.op === '/' && node.r.t === 'num' && node.r.v === 0) {
+                    errors.push('division by a literal zero');
+                }
+            }
+            arithmetic(node.l, types, errors);
+            arithmetic(node.r, types, errors);
+            break;
+        case 'or':
+        case 'and':
+            arithmetic(node.l, types, errors);
+            arithmetic(node.r, types, errors);
+            break;
+        case 'not':
+        case 'neg':
+            arithmetic(node.e, types, errors);
+            break;
+        case 'in':
+            arithmetic(node.e, types, errors);
+            for (const item of node.list) {
+                arithmetic(item, types, errors);
+            }
+            break;
+    }
+};
+
+const operand = (node: FeelNode, types: Record<string, string>, errors: string[]): void => {
+    if (node.t === 'id') {
+        const type = types[node.name];
+        if (type === 'string' || type === 'boolean') {
+            errors.push(`arithmetic on the ${type} field "${node.name}"`);
+        }
+    }
+    if (node.t === 'str' || node.t === 'bool') {
+        errors.push(`arithmetic on a ${node.t === 'str' ? 'string' : 'boolean'} literal`);
+    }
 };
 
 const bind = (node: FeelNode, allowed: string[], errors: string[]): void => {

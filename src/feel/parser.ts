@@ -97,13 +97,13 @@ class Parser {
     }
 
     private parseComparison(): FeelNode {
-        const left = this.parsePrimary();
+        const left = this.parseAdditive();
         const token = this.peek();
 
         if (token.type === 'op' && COMPARISONS.includes(token.value)) {
             this.advance();
 
-            return { t: 'bin', op: token.value, l: left, r: this.parsePrimary() };
+            return { t: 'bin', op: token.value, l: left, r: this.parseAdditive() };
         }
 
         if (this.isKeyword('in')) {
@@ -116,13 +116,37 @@ class Parser {
         // compiler in the family unaware that it exists.
         if (this.isKeyword('between')) {
             this.advance();
-            const low = this.parsePrimary();
+            const low = this.parseAdditive();
             if (!this.isKeyword('and')) {
                 throw new FeelError('Expected "and" in a between expression');
             }
             this.advance();
 
-            return range(left, low, this.parsePrimary());
+            return range(left, low, this.parseAdditive());
+        }
+
+        return left;
+    }
+
+    /** Left-associative, and binding tighter than any comparison. */
+    private parseAdditive(): FeelNode {
+        let left = this.parseMultiplicative();
+        while (this.at('+') || this.at('-')) {
+            const op = this.peek().value;
+            this.advance();
+            left = { t: 'bin', op, l: left, r: this.parseMultiplicative() };
+        }
+
+        return left;
+    }
+
+    /** Binds tighter than `+` and `-`. */
+    private parseMultiplicative(): FeelNode {
+        let left = this.parsePrimary();
+        while (this.at('*') || this.at('/')) {
+            const op = this.peek().value;
+            this.advance();
+            left = { t: 'bin', op, l: left, r: this.parsePrimary() };
         }
 
         return left;

@@ -175,13 +175,15 @@ const validateModelFeel = (model: Model): boolean => {
         }
         const allowed = aggregate.state.fields.map((field) => field.name);
         allowed.push('status');
+        // The arithmetic gate needs the declared types, which the binder never had.
+        const types = Object.fromEntries(aggregate.state.fields.map((field) => [field.name, field.jsonType]));
 
         for (const admit of aggregate.stateMachine.admits) {
             if (admit.when === null || admit.when === '') {
                 continue;
             }
             try {
-                for (const bindError of validateFeel(parseFeel(admit.when), allowed)) {
+                for (const bindError of validateFeel(parseFeel(admit.when), allowed, types)) {
                     errors.push(`${admit.command}.when "${admit.when}": ${bindError}`);
                 }
             } catch (e) {

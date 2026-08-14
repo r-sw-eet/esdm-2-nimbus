@@ -15,8 +15,17 @@ export const compileFeelToTs = (node: FeelNode, receiver = 'state'): string => {
             return `(${compileFeelToTs(node.l, receiver)} && ${compileFeelToTs(node.r, receiver)})`;
         case 'not':
             return `!(${compileFeelToTs(node.e, receiver)})`;
-        case 'bin':
-            return `(${compileFeelToTs(node.l, receiver)} ${tsOperator(node.op)} ${compileFeelToTs(node.r, receiver)})`;
+        case 'bin': {
+            const l = compileFeelToTs(node.l, receiver);
+            const r = compileFeelToTs(node.r, receiver);
+            // FEEL yields null on a zero divisor and null in a predicate is false; NaN carries
+            // that, since every comparison against NaN is false in JS.
+            if (node.op === '/') {
+                return `(${r} === 0 ? NaN : ${l} / ${r})`;
+            }
+
+            return `(${l} ${tsOperator(node.op)} ${r})`;
+        }
         case 'in':
             return `[${node.list.map((x) => compileFeelToTs(x, receiver)).join(', ')}].includes(${
                 compileFeelToTs(node.e, receiver)

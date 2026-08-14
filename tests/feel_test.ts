@@ -80,7 +80,30 @@ Deno.test('between and ranges desugar into two comparisons', () => {
     assertEquals(parseFeel('qty in [1..10]'), expected);
 });
 
-Deno.test('membership stays membership, and binary minus waits for arithmetic', () => {
+Deno.test('membership stays membership', () => {
     assertEquals(parseFeel('status in ["a", "b"]').t, 'in');
-    assertThrows(() => parseFeel('a - b'), FeelError);
+});
+
+Deno.test('arithmetic binds tighter than comparison, and * tighter than +', () => {
+    assertEquals(parseFeel('x = 1 + 2 * 3'), parseFeel('x = 1 + (2 * 3)'));
+    assertEquals(parseFeel('a - b > 1').t, 'bin');
+    assertEquals(compileFeelToTs(parseFeel('amount * qty >= 5000')), '((state.amount! * state.qty!) >= 5000)');
+});
+
+Deno.test('a zero divisor yields NaN, so the guard is false rather than Infinity', () => {
+    assertEquals(
+        compileFeelToTs(parseFeel('total / count > 1')),
+        '((state.count! === 0 ? NaN : state.total! / state.count!) > 1)',
+    );
+});
+
+Deno.test('the arithmetic gate rejects what the amendment says it should', () => {
+    const types = { amount: 'number', quantity: 'integer', status: 'string' };
+    const allowed = ['amount', 'quantity', 'status'];
+
+    assertEquals(validateFeel(parseFeel('amount * quantity >= 5000'), allowed, types), []);
+    assertEquals(validateFeel(parseFeel('status * 2 > 1'), allowed, types), [
+        'arithmetic on the string field "status"',
+    ]);
+    assertEquals(validateFeel(parseFeel('amount / 0 > 1'), allowed, types), ['division by a literal zero']);
 });

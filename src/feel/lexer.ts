@@ -6,7 +6,8 @@ export type Token = { type: 'num' | 'str' | 'name' | 'punc' | 'op' | 'eof'; valu
 /** Tokenizes the supported FEEL subset. */
 export const tokenize = (source: string): Token[] => {
     // Anchored, ordered alternation; longest operators first.
-    const pattern = /(\s+)|(\d+(?:\.\d+)?)|("[^"]*")|(\.\.)|(<=|>=|!=|=|<|>)|(-)|([()[\],])|([A-Za-z_][A-Za-z0-9_]*)/y;
+    const pattern =
+        /(\s+)|(\d+(?:\.\d+)?)|("[^"]*")|(\.\.)|(<=|>=|!=|=|<|>)|([-+*/])|([()[\],])|([A-Za-z_][A-Za-z0-9_]*)/y;
 
     const tokens: Token[] = [];
     let offset = 0;
