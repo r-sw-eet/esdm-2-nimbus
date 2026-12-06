@@ -5,6 +5,69 @@ import { mintedId } from './reaction.ts';
 
 export type Rec = Record<string, unknown>;
 
+/** How a step's write is guarded: an event advances the position, a timer keeps it and names its arming. */
+export type CommitGuard =
+    | { readonly kind: 'event'; readonly position: number }
+    | { readonly kind: 'timer'; readonly position: number; readonly timer: string; readonly armingId: string };
+
+/** Guard misses of one event step before it fails as transient: a lost race is retried, never counted. */
+export const COMMIT_RACES = 16;
+
+/** The stored `halted` of a live instance: null, missing (a null query matches it) or a legacy false. */
+const LIVE = { $in: [null, false] };
+
+/** 0006 section 5: one guarded update; `$push` adds this step's commands, so no lane replaces another's outbox.
+ * False on a guard miss or a duplicate key on the upsert: the caller rereads. */
+export const commitDocument = async (
+    collection: {
+        updateOne(
+            filter: Rec,
+            update: Rec,
+            options?: { upsert?: boolean },
+        ): Promise<{ matchedCount?: number; upsertedCount?: number }>;
+    },
+    step: Step,
+    guard: CommitGuard,
+): Promise<boolean> => {
+    // Outbox, its failure count, parking and halting belong to other lanes; a stale copy must not overwrite them.
+    const {
+        stepFailures: _stepFailures,
+        failingStep: _failingStep,
+        outbox: _outbox,
+        failures: _failures,
+        parked: _parked,
+        halted: _halted,
+        _id: _id,
+        ...fields
+    } = step.doc;
+    const filter: Rec = guard.kind === 'event'
+        ? {
+            _id: step.doc._id,
+            halted: LIVE,
+            $or: [{ position: { $lt: guard.position } }, { position: { $exists: false } }],
+        }
+        : {
+            _id: step.doc._id,
+            halted: LIVE,
+            // A record stored without a position reads as NO_POSITION; a null in the query matches the missing field.
+            position: guard.position === NO_POSITION ? { $in: [NO_POSITION, null] } : guard.position,
+            ['timers.' + guard.timer + '.armingId']: guard.armingId,
+        };
+    const update: Rec = { $set: fields };
+    if (step.commands.length > 0) update.$push = { outbox: { $each: step.commands } };
+    // A new record starts live with an outbox; an existing one keeps its own (a legacy `false` stays as stored).
+    if (guard.kind === 'event') {
+        update.$setOnInsert = step.commands.length > 0 ? { halted: null } : { halted: null, outbox: [] };
+    }
+    try {
+        const result = await collection.updateOne(filter, update, { upsert: guard.kind === 'event' });
+        return (result.matchedCount ?? 0) > 0 || (result.upsertedCount ?? 0) > 0;
+    } catch (error) {
+        if ((error as { code?: number }).code === 11000) return false;
+        throw error;
+    }
+};
+
 export type Timer = {
     readonly armingId: string;
     readonly due: string;

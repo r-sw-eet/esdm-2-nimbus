@@ -80,6 +80,34 @@ const settings = () => {
 
 const describe = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+// What the HTTP client says after its last "): ": a failed TLS handshake (certificate, version) or an answer
+// outside HTTP counts. A peer that closes or resets a connection, TLS or not, is the transport: an outage.
+const PROTOCOL_OR_HANDSHAKE =
+    /certificate|handshake|protocol ?version|received corrupt message|alert.*(HandshakeFailure|Certificate|UnknownCA|DecryptError|IllegalParameter|InsufficientSecurity)|invalid HTTP|invalid (status|header|chunk)|parse error/i;
+
+/** The text of an error, or null when it or a link of its cause chain cannot be read. */
+const readable = (error: unknown): string | null => {
+    try {
+        const chain: string[] = [];
+        for (let e = error; e != null && chain.length < 8; e = (e as { cause?: unknown }).cause) {
+            chain.push(describe(e));
+        }
+        return chain[0] ?? describe(error);
+    } catch {
+        return null;
+    }
+};
+
+/** A failed call or body read: fatal for a protocol violation, a failed handshake or an unreadable error. */
+const broken = (error: unknown, what: string): StoreFailure => {
+    const text = readable(error);
+    if (text === null) return new StoreFailure('refused', 'EventSourcingDB call failed with an unreadable error');
+    const detail = text.slice(text.lastIndexOf('): ') + 1);
+    return PROTOCOL_OR_HANDSHAKE.test(detail)
+        ? new StoreFailure('refused', 'EventSourcingDB answered outside the protocol: ' + text, { cause: error })
+        : new StoreFailure('unreachable', what + text, { cause: error });
+};
+
 const call = async (path: string, body: unknown, signal?: AbortSignal): Promise<Response> => {
     const { url, token } = settings();
     // Command calls use the same 10 s deadline as reads: every call gives up before a silent store can hang a request.
@@ -99,7 +127,7 @@ const call = async (path: string, body: unknown, signal?: AbortSignal): Promise<
         if (silent.signal.aborted) {
             throw new StoreFailure('unreachable', `EventSourcingDB sent nothing for ${STALL_MS} ms`);
         }
-        throw new StoreFailure('unreachable', 'EventSourcingDB is out of reach: ' + describe(error), { cause: error });
+        throw broken(error, 'EventSourcingDB is out of reach: ');
     }
     if (response.status === 200) {
         clearTimeout(timer);
@@ -134,9 +162,7 @@ async function* lines(response: Response): AsyncGenerator<string, void, void> {
                 chunk = await Promise.race([reader.read(), stalled]);
             } catch (error) {
                 if (error instanceof StoreFailure) throw error;
-                throw new StoreFailure('unreachable', 'EventSourcingDB closed the connection: ' + describe(error), {
-                    cause: error,
-                });
+                throw broken(error, 'EventSourcingDB closed the connection: ');
             } finally {
                 clearTimeout(timer);
             }
@@ -148,7 +174,8 @@ async function* lines(response: Response): AsyncGenerator<string, void, void> {
                 if (line !== '') yield line;
             }
         }
-        if (buffer.trim() !== '') yield buffer.trim();
+        // Every line the store sends ends in a newline: a rest without one is a body that ended early.
+        if (buffer.trim() !== '') throw new StoreFailure('unreachable', 'EventSourcingDB ended the body mid-line');
     } finally {
         await reader.cancel().catch(() => {});
     }

@@ -1,11 +1,18 @@
 import { assertEquals, assertNotEquals } from '@std/assert';
-import { addTime, type Definition, onEvent, onTimer } from '../src/adapter/nimbus/runtime/processManager.ts';
+import {
+    addTime,
+    commitDocument,
+    type Definition,
+    onEvent,
+    onTimer,
+} from '../src/adapter/nimbus/runtime/processManager.ts';
 import { mintedId } from '../src/adapter/nimbus/runtime/reaction.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import { planProcessManager } from '../src/model/pmPlan.ts';
 import { compilePm, pmDefinition } from '../src/adapter/nimbus/pmEmitter.ts';
 import { parseFeel } from '../src/feel/parser.ts';
+import { FakeCollection } from './fakeMongo.ts';
 
 const STARTED = 'trials.account.trial-started';
 const SUBSCRIBED = 'trials.account.subscribed';
@@ -155,4 +162,145 @@ Deno.test('the gate refuses a set of an unknown property and a foreign emit key'
     const errors = planProcessManager(broken as typeof pm, model).errors.join('\n');
     assertEquals(errors.includes('E5'), true);
     assertEquals(errors.includes('E6'), true);
+});
+
+Deno.test('a stale step neither drops a queued command nor resends a flushed one', async () => {
+    const RETURNED = 'trials.account.returned';
+    const raceDef: Definition = {
+        ...def,
+        feed: [...def.feed, RETURNED],
+        reactions: [
+            ...def.reactions.map((reaction) =>
+                reaction.event === SUBSCRIBED
+                    ? {
+                        ...reaction,
+                        emits: [{ command: 'charge-fine', type: 'charge-fine', identity: null }],
+                        emit: () => [{ id: 'race' }],
+                    }
+                    : reaction
+            ),
+            {
+                event: RETURNED,
+                timer: null,
+                condition: null,
+                set: () => ({ outcome: 'returned' }),
+                setTimers: [],
+                cancelTimers: [],
+                emits: [],
+                emit: null,
+            },
+        ],
+    };
+    const event = (position: number, type: string, extra: Record<string, unknown> = {}) => ({
+        id: `${position}`,
+        position,
+        type,
+        time: `2026-11-28T10:00:${String(position).padStart(2, '0')}.000Z`,
+        data: { id: 'race', ...extra },
+    });
+    const base = onEvent(raceDef, null, started(10, 'race', true), arm)!.doc;
+    const overdue = onEvent(raceDef, base, event(11, SUBSCRIBED, { plan: 'pro' }), arm)!;
+    // Read before the overdue step landed, so its copy of the outbox is empty.
+    const staleReturned = onEvent(raceDef, base, event(12, RETURNED), arm)!;
+    const outboxIds = () => collection.docs[0].outbox.map((command: { id: string }) => command.id);
+    const collection = new FakeCollection('pm_race');
+
+    assertEquals(await commitDocument(collection, overdue, { kind: 'event', position: 11 }), true);
+    assertEquals(await commitDocument(collection, staleReturned, { kind: 'event', position: 12 }), true);
+    assertEquals(outboxIds(), [overdue.commands[0].id]);
+
+    // Read before the flush, so its copy still holds the sent command.
+    // A live row as another worker read it: the command is still queued.
+    const readBeforeFlush = { ...staleReturned.doc, retired: false, retiredAt: null, outbox: overdue.doc.outbox };
+    const staleAfterFlush = onEvent(raceDef, readBeforeFlush, event(13, RETURNED), arm)!;
+    await collection.updateOne({ _id: 'race' }, { $pull: { outbox: { id: overdue.commands[0].id } } });
+    assertEquals(await commitDocument(collection, staleAfterFlush, { kind: 'event', position: 13 }), true);
+    assertEquals(outboxIds(), []);
+
+    // A step already applied is refused by the position guard and changes nothing.
+    assertEquals(await commitDocument(collection, staleReturned, { kind: 'event', position: 12 }), false);
+    assertEquals(collection.docs[0].position, 13);
+});
+
+const commitOf = async (collection: FakeCollection, step: ReturnType<typeof onEvent>, position: number) =>
+    await commitDocument(collection, step!, { kind: 'event', position });
+
+// Catches a step guard without the live check: a step on a halted instance moved it on instead of parking.
+Deno.test('a step on a halted instance misses both guards and changes nothing', async () => {
+    const collection = new FakeCollection('pm_halted');
+    const first = onEvent(def, null, started(1, 'h', true), arm)!;
+    assertEquals(await commitOf(collection, first, 1), true);
+    const halt = { error: 'x', command: null, event: { id: '9', type: 't' }, attempts: 3, since: 'now' };
+    await collection.updateOne({ _id: 'h' }, { $set: { halted: halt } });
+    const later = onEvent(def, first.doc, { ...started(2, 'h', true), type: SUBSCRIBED }, arm)!;
+    assertEquals(await commitOf(collection, later, 2), false, 'an event step went through on a halted instance');
+    const armingId = first.doc.timers['trial-end'].armingId;
+    const fired = onTimer(def, first.doc, 'trial-end', armingId, arm)!;
+    const guard = { kind: 'timer', position: 1, timer: 'trial-end', armingId } as const;
+    assertEquals(await commitDocument(collection, fired, guard), false, 'a timer fired on a halted instance');
+    assertEquals(collection.docs[0].position, 1);
+    assertEquals(collection.docs[0].outbox, []);
+    assertEquals(collection.docs[0].halted, halt);
+});
+
+// Catches a timer guard on the position alone: a timer step keeps the position, so two firings both matched.
+Deno.test('two workers firing the same due timer queue its command once', async () => {
+    const collection = new FakeCollection('pm_timer');
+    const first = onEvent(def, null, started(1, 't', true), arm)!;
+    await commitOf(collection, first, 1);
+    const armingId = first.doc.timers['trial-end'].armingId;
+    const guard = { kind: 'timer', position: 1, timer: 'trial-end', armingId } as const;
+    const one = onTimer(def, first.doc, 'trial-end', armingId, arm)!;
+    const two = onTimer(def, first.doc, 'trial-end', armingId, arm)!;
+    assertEquals(await commitDocument(collection, one, guard), true);
+    assertEquals(await commitDocument(collection, two, guard), false, 'the second firing of one arming went through');
+    assertEquals(collection.docs[0].outbox.length, 1);
+});
+
+// Catches a timer guard that needs a stored position: a record without one (another worker, an older release)
+// reads as position -1, and an exact match on -1 missed it forever, so its timer never fired.
+Deno.test('R6-1.timer-fires-on-record-without-position: the timer guard matches a missing position', async () => {
+    const collection = new FakeCollection('pm_no_position');
+    const first = onEvent(def, null, started(1, 'p', true), arm)!;
+    const armingId = first.doc.timers['trial-end'].armingId;
+    const { position: _position, ...planted } = first.doc;
+    collection.docs.push(planted as never);
+    const fired = onTimer(def, { ...first.doc, position: -1 }, 'trial-end', armingId, arm)!;
+    const guard = { kind: 'timer', position: -1, timer: 'trial-end', armingId } as const;
+    assertEquals(
+        await commitDocument(collection, fired, guard),
+        true,
+        'the timer of a record without position never fired',
+    );
+    assertEquals(collection.docs[0].outbox.length, 1);
+});
+
+// Catches a first record written without halted and outbox: readers that filter on them never saw it.
+Deno.test('a new record starts with halted null and an empty outbox', async () => {
+    const collection = new FakeCollection('pm_new');
+    assertEquals(await commitOf(collection, onEvent(def, null, started(1, 'n', true), arm), 1), true);
+    assertEquals(collection.docs[0].halted, null);
+    assertEquals(collection.docs[0].outbox, []);
+});
+
+// Catches a step that rewrites a legacy `halted: false` (or drops the outbox of a revived retired instance).
+Deno.test('a legacy halted false stays as stored and a revived instance keeps its unsent commands', async () => {
+    const collection = new FakeCollection('pm_legacy');
+    const owed = { id: 'trial-expiry:l:old:0', command: 'c', type: 't', data: {} };
+    collection.docs.push({
+        _id: 'l',
+        state: { id: 'l', paid: false, outcome: null },
+        position: 1,
+        retired: true,
+        retiredAt: 1,
+        timers: {},
+        nextDue: null,
+        outbox: [owed],
+        halted: false,
+    });
+    const revived = onEvent(def, { ...collection.docs[0], halted: null } as never, started(2, 'l', true), arm)!;
+    assertEquals(await commitOf(collection, revived, 2), true);
+    assertEquals(collection.docs[0].halted, false);
+    assertEquals(collection.docs[0].outbox, [owed]);
+    assertEquals(collection.docs[0].position, 2);
 });

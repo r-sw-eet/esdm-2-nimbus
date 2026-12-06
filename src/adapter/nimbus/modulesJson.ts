@@ -2,6 +2,7 @@
 
 import type { Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
+import { BLUEPRINT_VERSION, GENERATOR_VERSION } from '../../version.ts';
 import type { SubscriptionSpec } from './nimbusAdapter.ts';
 
 type Concern = 'always' | 'boundary' | 'process' | 'external' | 'search';
@@ -313,6 +314,8 @@ export const modulesJson = (input: ModulesInput): string => {
         {
             format: 'esdm-extensions.io/modules/v1',
             generator: 'esdm-2-nimbus',
+            generatorVersion: GENERATOR_VERSION,
+            blueprint: BLUEPRINT_VERSION,
             target: input.target,
             language: 'typescript',
             eventStore: input.eventStore,

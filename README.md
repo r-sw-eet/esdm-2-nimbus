@@ -1,6 +1,8 @@
 # esdm-2-nimbus
 
-Version: v0.2.0 (the wave 3 family release: merged library example, one numbers contract, all contract checks green)
+Version: v0.3.0 (blueprint 0.3: targeted process-manager lane writes, lanes that never die silently, versions in modules.json)
+
+Implements blueprint 0.3 ([esdm-extensions/blueprint](https://github.com/r-sw-eet/esdm-extensions/blob/main/blueprint/BLUEPRINT.md)).
 
 ## The ESDM generator family
 

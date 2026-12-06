@@ -62,7 +62,14 @@ const durably = async (write: () => Promise<unknown>): Promise<void> => {
             await write();
             return;
         } catch (error) {
-            if (classify(error) !== 'transient') throw error;
+            // Thrown on, it would end the lane with its event still open and the cursor frozen behind it.
+            if (classify(error) !== 'transient') {
+                getLogger().error({
+                    category: 'Subscriptions',
+                    message: 'a failure record was not stored',
+                    error: error as Error,
+                });
+            }
             await sleep(delay(attempt));
         }
     }
@@ -461,15 +468,24 @@ export const skipInstance = async (manager: string, instance: string, id: string
         // A halted timer firing is passed over by dropping that arming; left armed it would fire and halt again.
         const timers = { ...(doc.timers ?? {}) };
         const timer = h.event.type.startsWith('timer:') ? h.event.type.slice('timer:'.length) : null;
-        if (timer !== null && timers[timer]?.armingId === id) delete timers[timer];
-        await instances.updateOne({ _id: instance }, {
+        const dropped = timer !== null && timers[timer]?.armingId === id;
+        if (dropped) delete timers[timer];
+        // Only the arming and nextDue, and only while still halted: no step moved the timers since the read.
+        const result = await instances.updateOne({ _id: instance, halted: HALTED_INSTANCE }, {
             $set: {
                 halted: null,
-                timers,
-                nextDue: Object.values(timers).map((t) => t.due).sort()[0] ?? null,
+                ...(dropped ? { nextDue: Object.values(timers).map((t) => t.due).sort()[0] ?? null } : {}),
             },
-            $unset: { failures: '', stepFailures: '', failingStep: '' },
+            $unset: {
+                failures: '',
+                stepFailures: '',
+                failingStep: '',
+                ...(dropped ? { ['timers.' + timer]: '' } : {}),
+            },
         });
+        if (result.matchedCount !== 1) {
+            return { ok: false, code: 'NOT_HALTED', message: `instance ${instance} of ${manager} is not halted` };
+        }
     } else {
         return {
             ok: false,

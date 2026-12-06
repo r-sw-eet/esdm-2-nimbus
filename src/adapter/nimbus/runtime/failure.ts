@@ -44,11 +44,14 @@ const readStoreKind = (error: unknown): 'transient' | 'misconfigured' | null => 
 // An error that knows it is transient, such as an outbound call to a system that is out of reach.
 const saysTransient = (error: unknown): boolean => (error as { transient?: unknown } | null)?.transient === true;
 
+// An aborted call: the app has no shutdown that aborts a handler, so a stray abort is retried, never counted.
+const interrupted = (error: unknown): boolean => (error as { name?: unknown } | null)?.name === 'AbortError';
+
 /** Transient, a domain refusal, or fatal: the cause chain first, then the event store's own reading, then M4. */
 export const classify = (error: unknown): Kind => {
     for (const e of causes(error)) {
         const store = classifyEventStore(e) ?? readStoreKind(e);
-        if (store === 'transient' || (store === null && saysTransient(e))) return 'transient';
+        if (store === 'transient' || (store === null && (saysTransient(e) || interrupted(e)))) return 'transient';
         if (store !== null) return 'fatal';
     }
     if (isTransient(error)) return 'transient';
@@ -77,6 +80,20 @@ export const describe = (error: unknown): string =>
         })
         .join('; caused by ');
 
+/** The fixed text of a thrown value whose reading throws; the same in every generator. */
+export const UNREADABLE_ERROR = 'unreadable error';
+
+/** Any value can be thrown, and reading one can throw too: an unreadable one counts like any other failure. */
+export const reading = (error: unknown): { kind: Kind; text: string; logged: Error } => {
+    try {
+        const text = describe(error);
+        return { kind: classify(error), text, logged: error instanceof Error ? error : new Error(text) };
+    } catch {
+        const text = UNREADABLE_ERROR;
+        return { kind: 'fatal', text, logged: new Error(text) };
+    }
+};
+
 /** `troubled`: the event failed before it passed here, so its status and counts are still to be cleared. */
 export type Outcome<T> = { done: true; value: T; troubled: boolean } | { done: false };
 
@@ -100,23 +117,24 @@ export const valueOrHalt = async <T>(
             const owed = troubled || tries > 1 || failures > 0;
             if (settle && owed) await passed(id, event);
             return { done: true, value, troubled: owed };
-        } catch (error) {
-            const transient = classify(error) === 'transient';
+        } catch (thrown) {
+            const { kind, text, logged } = reading(thrown);
+            const transient = kind === 'transient';
             if (!transient) {
                 failures++;
                 if (failures >= DETERMINISTIC_ATTEMPTS) {
-                    await halt(id, event, describe(error), failures);
+                    await halt(id, event, text, failures);
                     getLogger().critical({
                         category: 'Subscriptions',
                         message:
                             `Subscription ${id} halted at event ${event.id} (${event.type}); ops retry ${id} tries it again`,
-                        error: error as Error,
+                        error: logged,
                     });
                     return { done: false };
                 }
-                await failed(id, event, describe(error), failures);
+                await failed(id, event, text, failures);
             } else {
-                await retrying(id, event, describe(error), failures);
+                await retrying(id, event, text, failures);
             }
             const pause = delay(tries);
             getLogger().warn({
@@ -124,7 +142,7 @@ export const valueOrHalt = async <T>(
                 message: `Subscription ${id} retries event ${event.id} in ${pause}ms (${
                     transient ? 'transient' : 'failure ' + failures + '/' + DETERMINISTIC_ATTEMPTS
                 })`,
-                error: error as Error,
+                error: logged,
             });
             await sleep(pause);
         }

@@ -4,8 +4,22 @@
 import { createCommand, getLogger, getRouter } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
-import { Definition, FeedEvent, freshInstance, InstanceDoc, key, onEvent, onTimer, Rec, Step, stored } from './core.ts';
-import { classify, delay, describe, DETERMINISTIC_ATTEMPTS, sleep } from '../shared/failure.ts';
+import {
+    COMMIT_RACES,
+    commitDocument,
+    CommitGuard,
+    Definition,
+    FeedEvent,
+    freshInstance,
+    InstanceDoc,
+    key,
+    onEvent,
+    onTimer,
+    Rec,
+    Step,
+    stored,
+} from './core.ts';
+import { delay, DETERMINISTIC_ATTEMPTS, reading, sleep } from '../shared/failure.ts';
 import {
     type EventRef,
     type HaltedProcess,
@@ -58,16 +72,14 @@ const withSlot = async <T>(task: () => Promise<T>): Promise<T> => {
 
 const newArmingId = () => crypto.randomUUID();
 
-/** 0006 section 5: state, timers, position, retirement and outbox in one document write. */
-export const commit = async (def: Definition, step: Step): Promise<void> => {
+/** 0006 section 5: state, timers, position, retirement and outbox in one guarded write. */
+export const commit = async (def: Definition, step: Step, guard: CommitGuard): Promise<boolean> => {
     for (const warning of step.warnings) {
         getLogger().warn({ category: def.name, message: warning });
     }
-    // The count of the command at the head of the outbox survives the step; only its own success clears it.
-    const { stepFailures: _stepFailures, failingStep: _failingStep, ...doc } = step.doc;
-    await (await instances(def)).replaceOne({ _id: step.doc._id }, doc, { upsert: true });
-    // A commit can bring the earliest due time forward: the wake follows it.
-    void armWake(def);
+    const applied = await commitDocument(await instances(def), step, guard);
+    if (applied) void armWake(def);
+    return applied;
 };
 
 /** Counts a failure that is not transient, apart from the step that failed; a first event's failure creates the instance. */
@@ -92,11 +104,18 @@ const strikeStep = async (
     return failures;
 };
 
-const forgive = async (def: Definition, instance: string): Promise<void> => {
-    await (await instances(def)).updateOne({ _id: instance, stepFailures: { $exists: true } }, {
+/** Clears the count of a step that went through; a count another step owns stays. */
+const forgive = async (def: Definition, instance: string, step: string): Promise<void> => {
+    await (await instances(def)).updateOne({ _id: instance, failingStep: step }, {
         $unset: { stepFailures: '', failingStep: '' },
     });
 };
+
+/** COMMIT_RACES guard misses in a row: transient, so the feed retries the event without counting it. */
+const racesLost = (instance: string, event: FeedEvent): Error =>
+    Object.assign(new Error(`instance ${instance} lost ${COMMIT_RACES} commit races in a row on ${event.id}`), {
+        transient: true,
+    });
 
 /**
  * 1002 section 12: an event for a halted instance waits in its inbox, in feed order. The instance is marked
@@ -121,17 +140,25 @@ const fresh = (def: Definition, instance: string): Rec => {
 
 /** Applies one event to its instance; a failure not known to be transient counts, the third halts the instance. */
 const apply = async (def: Definition, instance: string, event: FeedEvent): Promise<boolean> => {
-    for (;;) {
+    const stepId = 'event:' + event.id;
+    for (let races = 0;;) {
         const doc = await load(def, instance);
+        // Halted since the caller looked: the event waits in the inbox like every later one.
+        if (doc?.halted != null) {
+            await park(def, instance, event);
+            return false;
+        }
         let step: Step | null;
         try {
             step = onEvent(def, doc, event, newArmingId);
         } catch (error) {
-            const failures = await strikeStep(def, instance, doc, 'event:' + event.id);
+            // A stop or another transient failure is the lane's to retry; it is no failure of the step.
+            if (reading(error).kind === 'transient') throw error;
+            const failures = await strikeStep(def, instance, doc, stepId);
             if (failures >= DETERMINISTIC_ATTEMPTS) {
                 await park(def, instance, event);
                 await haltProcess(def.name, instance, {
-                    error: describe(error),
+                    error: reading(error).text,
                     command: null,
                     event: { id: event.id, type: event.type },
                     attempts: failures,
@@ -141,15 +168,17 @@ const apply = async (def: Definition, instance: string, event: FeedEvent): Promi
             getLogger().warn({
                 category: def.name,
                 message: `instance ${instance} failed on ${event.id}`,
-                error: error as Error,
+                error: reading(error).logged,
             });
             await sleep(delay(failures));
             continue;
         }
-        if (doc?.stepFailures !== undefined) await forgive(def, instance);
-        if (step === null) return false;
-        await commit(def, step);
-        return step.doc.outbox.length > 0;
+        if (step !== null && !await commit(def, step, { kind: 'event', position: event.position })) {
+            if (++races > COMMIT_RACES) throw racesLost(instance, event);
+            continue;
+        }
+        if (doc?.failingStep === stepId) await forgive(def, instance, stepId);
+        return step !== null && step.doc.outbox.length > 0;
     }
 };
 
@@ -174,13 +203,11 @@ export const send = async (
         }));
         return 'done';
     } catch (error) {
-        const kind = classify(error);
+        // Any thrown value counts on the instance, even one whose reading throws.
+        const { kind, text } = reading(error);
         // 1002 section 6: a domain refusal is the answer to the command, so the reaction is done.
         if (kind === 'refusal') {
-            getLogger().warn({
-                category: 'Processes',
-                message: `${outgoing.id} rejected: ${(error as Error).message}`,
-            });
+            getLogger().warn({ category: 'Processes', message: `${outgoing.id} rejected: ${text}` });
             return 'rejected';
         }
         return { failed: error, transient: kind === 'transient' };
@@ -204,7 +231,7 @@ export const dispatch = async (def: Definition, source: string, instance: string
                 if (failures >= DETERMINISTIC_ATTEMPTS) {
                     pauses.delete(outgoing.id);
                     await haltProcess(def.name, instance, {
-                        error: describe(sent.failed),
+                        error: reading(sent.failed).text,
                         command: { id: outgoing.id, type: outgoing.command },
                         event: null,
                         attempts: failures,
@@ -217,7 +244,7 @@ export const dispatch = async (def: Definition, source: string, instance: string
             getLogger().warn({
                 category: def.name,
                 message: `${outgoing.id} will be sent again in ${delay(attempts)}ms`,
-                error: sent.failed as Error,
+                error: reading(sent.failed).logged,
             });
             return;
         }
@@ -268,6 +295,10 @@ const drainInbox = async (def: Definition, source: string, instance: string): Pr
     const parked = await inbox.find({ instance }, { sort: { position: 1 }, limit: 100 }).toArray();
     if (parked.length === 0) {
         await (await instances(def)).updateOne({ _id: instance }, { $unset: { parked: '' } });
+        // Another worker may have parked an event since the read: the flag goes back so the next tick drains it.
+        if (await inbox.countDocuments({ instance }) > 0) {
+            await (await instances(def)).updateOne({ _id: instance }, { $set: { parked: true } });
+        }
         return;
     }
     for (const entry of parked) {
@@ -292,14 +323,16 @@ const fireDue = async (def: Definition, instance: string, now: string): Promise<
         .sort((a, b) => (a[1].due < b[1].due ? -1 : 1));
     let current: InstanceDoc | null = doc;
     for (const [name, timer] of due) {
+        const stepId = 'timer:' + name + ':' + timer.armingId;
         let step: Step | null;
         try {
             step = onTimer(def, current, name, timer.armingId, newArmingId);
         } catch (error) {
-            const failures = await strikeStep(def, instance, current, 'timer:' + name + ':' + timer.armingId);
+            if (reading(error).kind === 'transient') throw error;
+            const failures = await strikeStep(def, instance, current, stepId);
             if (failures >= DETERMINISTIC_ATTEMPTS) {
                 await haltProcess(def.name, instance, {
-                    error: describe(error),
+                    error: reading(error).text,
                     command: null,
                     event: { id: timer.armingId, type: 'timer:' + name },
                     attempts: failures,
@@ -307,9 +340,11 @@ const fireDue = async (def: Definition, instance: string, now: string): Promise<
             }
             return;
         }
-        if (step === null) continue;
-        await commit(def, step);
-        current = step.doc;
+        const guard = { kind: 'timer', position: doc.position, timer: name, armingId: timer.armingId } as const;
+        // A guard miss means another worker fired or moved the instance; this stale view must fire nothing more.
+        if (step !== null && !await commit(def, step, guard)) return;
+        if (current?.failingStep === stepId) await forgive(def, instance, stepId);
+        if (step !== null) current = step.doc;
     }
 };
 

@@ -186,6 +186,10 @@ export class FakeCollection {
             if (current === undefined || current === null || order(value, current) > 0) set(key, value);
         }
         for (const [key, by] of Object.entries(update.$inc ?? {})) doc[key] = (doc[key] ?? 0) + (by as number);
+        for (const [key, value] of Object.entries(update.$push ?? {})) {
+            const values = plain(value) && '$each' in value ? value.$each as unknown[] : [value];
+            doc[key] = [...(doc[key] ?? []), ...clone(values)];
+        }
         for (const [key, cond] of Object.entries(update.$pull ?? {})) {
             doc[key] = (doc[key] as Doc[]).filter((item) => !matches(item, cond as Doc));
         }
@@ -200,6 +204,10 @@ export class FakeCollection {
         if (!upsert) return { matchedCount: 0, modifiedCount: 0, upsertedCount: 0 };
         const fresh = Object.fromEntries(Object.entries(filter).filter(([k, v]) => !k.startsWith('$') && !plain(v)));
         this.change(fresh, update, true);
+        // Like the store: an upsert that misses its filter cannot insert an _id that already exists.
+        if (fresh._id !== undefined && this.docs.some((d) => same(d._id, fresh._id))) {
+            throw Object.assign(new Error('E11000 duplicate key'), { code: 11000 });
+        }
         // Like the store: an inserted row always gets an _id.
         this.docs.push(fresh._id === undefined ? { _id: `id-${++this.minted}`, ...fresh } : fresh);
         return { matchedCount: 0, modifiedCount: 0, upsertedCount: 1 };
