@@ -119,6 +119,14 @@ Deno.test('conditionals parse, bind and compile', () => {
     assertThrows(() => parseFeel('if a then b'), FeelError);
 });
 
+Deno.test('equality compares by type, never loosely', () => {
+    assertEquals(compileFeelToTs(parseFeel('paid = true')), '(state.paid! === true)');
+    assertEquals(compileFeelToTs(parseFeel('paid != false')), '(state.paid! !== false)');
+    assertEquals(compileFeelToTs(parseFeel('cancelledAt = null')), '(state.cancelledAt! === null)');
+    assertEquals(compileFeelToTs(parseFeel('cancelledAt != null')), '(state.cancelledAt! !== null)');
+    assertEquals(compileFeelToTs(parseFeel('label = "sent"')), "(state.label! === 'sent')");
+});
+
 Deno.test('unary minus compiles', () => {
     assertEquals(compileFeelToTs(parseFeel('-amount > 1')), '(-(state.amount!) > 1)');
 });

@@ -1,14 +1,39 @@
 {
   "version": "5",
   "specifiers": {
+    "jsr:@nimbus-cqrs/core@^2.1.2": "2.5.0",
+    "jsr:@nimbus-cqrs/hono@2.1.2": "2.1.2",
     "jsr:@std/assert@^1.0.6": "1.0.19",
     "jsr:@std/cli@^1.0.6": "1.0.32",
+    "jsr:@std/fmt@^1.0.10": "1.0.10",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
+    "jsr:@std/ulid@1": "1.0.0",
     "jsr:@std/yaml@^1.1.2": "1.1.2",
-    "npm:fast-xml-parser@^4.5.7": "4.5.7"
+    "npm:@opentelemetry/api@^1.9.1": "1.10.0",
+    "npm:fast-xml-parser@^4.5.7": "4.5.7",
+    "npm:hono@^4.12.23": "4.13.13",
+    "npm:zod@^4.4.3": "4.6.7"
   },
   "jsr": {
+    "@nimbus-cqrs/core@2.5.0": {
+      "integrity": "16d878b477f3b99ae875d21230794705164fe96bf53f6f134b78135c359ac7b0",
+      "dependencies": [
+        "jsr:@std/fmt",
+        "jsr:@std/ulid",
+        "npm:@opentelemetry/api",
+        "npm:zod"
+      ]
+    },
+    "@nimbus-cqrs/hono@2.1.2": {
+      "integrity": "f28f93dcf49f480cd97045cc35f5a2f8b2da4dad63d62578487995fb6f855661",
+      "dependencies": [
+        "jsr:@nimbus-cqrs/core",
+        "jsr:@std/ulid",
+        "npm:@opentelemetry/api",
+        "npm:hono"
+      ]
+    },
     "@std/assert@1.0.19": {
       "integrity": "eaada96ee120cb980bc47e040f82814d786fe8162ecc53c91d8df60b8755991e",
       "dependencies": [
@@ -21,14 +46,23 @@
         "jsr:@std/internal@^1.0.14"
       ]
     },
+    "@std/fmt@1.0.10": {
+      "integrity": "90dfba288802ac6de82fb31d0917eb9e4450b9925b954d5e51fc29ac07419db5"
+    },
     "@std/internal@1.0.14": {
       "integrity": "291516b3d4c35024d6ffbc0a9df5bf4c64116e05b50012cf846710152d2ffdf7"
+    },
+    "@std/ulid@1.0.0": {
+      "integrity": "d41c3d27a907714413649fee864b7cde8d42ee68437d22b79d5de4f81d808780"
     },
     "@std/yaml@1.1.2": {
       "integrity": "de612653c036749ba2044165e316f52412b0f0698afffb7ee80b5331d6d2abae"
     }
   },
   "npm": {
+    "@opentelemetry/api@1.10.0": {
+      "integrity": "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="
+    },
     "fast-xml-parser@4.5.7": {
       "integrity": "sha512-a6Qh1RMCNbSrU1+sAyAAZH3rTe+OaWJbNZIq0S+ifZciUUOQtlVxBJwoTUE2bYhysmG/RYyI5WJFIKdBahJdrQ==",
       "dependencies": [
@@ -36,8 +70,14 @@
       ],
       "bin": true
     },
+    "hono@4.13.13": {
+      "integrity": "sha512-CQ46U0ZkAGmbT/4UxdzzGJpacP2IeKgY4a5/tOI9AABbpOMfK739wfDXmv1usCk+3RkKj1hQy4/fjhiwa2xlrA=="
+    },
     "strnum@1.1.2": {
       "integrity": "sha512-vrN+B7DBIoTTZjnPNewwhx6cBA/H+IS7rfW68n7XxC1y7uoiGQBxaKzqucGUgavX15dJgiGztLJ8vxuEzwqBdA=="
+    },
+    "zod@4.6.7": {
+      "integrity": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
     }
   },
   "workspace": {

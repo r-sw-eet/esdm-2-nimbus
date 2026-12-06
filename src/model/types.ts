@@ -26,6 +26,8 @@ const CREATE_VERBS = [
     'raise',
     'issue',
     'request',
+    // "list a company" in a directory creates the listing.
+    'list',
 ];
 const DELETE_VERBS = ['delete', 'remove', 'archive', 'close', 'cancel', 'discard', 'withdraw'];
 
@@ -79,6 +81,7 @@ const buildField = (name: string, definition: unknown, required: boolean): Field
         false,
         nested,
         element,
+        def,
     );
 };
 
@@ -94,6 +97,8 @@ export class Field {
         // is why FEEL could not bind a path or a collection element - the parser was never it.
         readonly nested: Field[] = [],
         readonly element: Field | null = null,
+        // The raw JSON Schema of the property, for the keywords a query validates (min, max, enum).
+        readonly schema: Record<string, unknown> = {},
     ) {}
 
     withIdentity(isIdentity: boolean): Field {
@@ -106,6 +111,7 @@ export class Field {
             isIdentity,
             this.nested,
             this.element,
+            this.schema,
         );
     }
 
@@ -275,6 +281,7 @@ export class ReadModel {
         readonly paradigm: string | null,
         readonly columns: Schema,
         readonly projections: Projection[],
+        readonly annotations: Record<string, string> = {},
     ) {}
 
     projectsEvent(event: string): boolean {
@@ -289,6 +296,22 @@ export class Query {
         readonly boundedContext: string,
         readonly readModel: string,
         readonly parameters: Schema,
+        readonly annotations: Record<string, string> = {},
+        readonly constraints: NamedRule[] = [],
+        readonly result: Record<string, unknown> = {},
+    ) {}
+
+    /** A list query (0008 §1): `result.type: array`; anything else answers one row. */
+    get isList(): boolean {
+        return this.result['type'] === 'array';
+    }
+}
+
+/** A `namedRule` (core ESDM): a query constraint, a FEEL selector under 0008. */
+export class NamedRule {
+    constructor(
+        readonly name: string,
+        readonly rule: string,
     ) {}
 }
 
@@ -370,13 +393,139 @@ export class Feature {
     ) {}
 }
 
+/** One `consults` entry of a dynamic consistency boundary (0007): an event and its selector. */
+export class Consult {
+    constructor(
+        readonly boundedContext: string,
+        readonly aggregate: string,
+        readonly event: string,
+        readonly criteria: string,
+    ) {}
+}
+
+/** One `identifiedBy` entry of a dynamic consistency boundary. */
+export class BoundaryKey {
+    constructor(
+        readonly name: string,
+        readonly source: string,
+        readonly field: string | null,
+    ) {}
+}
+
+/** A core `dynamic-consistency-boundary`; FEEL semantics (0007) apply when `lang: feel` is set. */
+export class Boundary {
+    constructor(
+        readonly name: string,
+        readonly boundedContext: string,
+        readonly feel: boolean,
+        readonly keys: BoundaryKey[],
+        readonly consults: Consult[],
+        readonly invariants: NamedRule[],
+    ) {}
+}
+
+/** An event reference `{ boundedContext, aggregate, event }`. */
+export class EventRef {
+    constructor(
+        readonly boundedContext: string,
+        readonly aggregate: string,
+        readonly event: string,
+    ) {}
+}
+
+/** A command reference `{ boundedContext, aggregate, command }`. */
+export class CommandRef {
+    constructor(
+        readonly boundedContext: string,
+        readonly aggregate: string,
+        readonly command: string,
+    ) {}
+}
+
+export class PmTimer {
+    constructor(
+        readonly name: string,
+        readonly after: { value: number; unit: string } | null,
+        readonly at: string | null,
+    ) {}
+}
+
+export class PmReaction {
+    constructor(
+        readonly event: EventRef | null,
+        readonly timer: string | null,
+        readonly rule: string,
+        readonly setTimers: string[],
+        readonly cancelTimers: string[],
+        readonly emits: CommandRef[],
+    ) {}
+}
+
+/** A core `process-manager`; FEEL semantics (0006) apply when `lang: feel` is set. */
+export class ProcessManager {
+    constructor(
+        readonly name: string,
+        readonly feel: boolean,
+        readonly deliveryGuarantee: string,
+        readonly idempotencyOwner: string,
+        readonly correlationSource: string,
+        readonly correlationField: string,
+        readonly state: Schema,
+        readonly startsWhen: EventRef[],
+        readonly endsWhen: NamedRule[],
+        readonly timers: PmTimer[],
+        readonly reactions: PmReaction[],
+    ) {}
+}
+
+/** A core `external-system` catalog entry (0010 §1). */
+export class ExternalSystem {
+    constructor(
+        readonly name: string,
+        readonly direction: string,
+        readonly capabilities: string[],
+    ) {}
+}
+
+export class SideEffect {
+    constructor(
+        readonly type: string,
+        readonly externalSystem: string,
+        readonly rule: string,
+    ) {}
+}
+
+/** A core `event-handler`: side effects on handled events, no command. */
+export class EventHandler {
+    constructor(
+        readonly name: string,
+        readonly deliveryGuarantee: string,
+        readonly handles: EventRef[],
+        readonly sideEffects: SideEffect[],
+    ) {}
+}
+
+/** The 0010 wiring files, keyed by system; `errors` holds the E5 placement errors of the loader. */
+export interface Wiring {
+    outbound: Map<string, Record<string, unknown>>;
+    inbound: Map<string, Record<string, unknown>>;
+    errors: string[];
+}
+
 export class Model {
     constructor(
         readonly domain: string,
         readonly boundedContexts: BoundedContext[],
         readonly features: Feature[] = [],
         readonly policies: Policy[] = [],
+        readonly boundaries: Boundary[] = [],
+        readonly processManagers: ProcessManager[] = [],
+        readonly externalSystems: ExternalSystem[] = [],
+        readonly eventHandlers: EventHandler[] = [],
     ) {}
+
+    /** Set by the CLI from the wiring directory; empty means no wiring files (0010). */
+    wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [] };
 
     aggregate(boundedContext: string, name: string): Aggregate | null {
         for (const context of this.boundedContexts) {

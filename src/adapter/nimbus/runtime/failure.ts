@@ -1,0 +1,150 @@
+// M5 failure: the one rule every subscription, process manager and outbound handler follows (1002 sections 1, 2, 10).
+
+import { getLogger } from '@nimbus-cqrs/core';
+import { classify as classifyEventStore } from '../eventstore/store.ts';
+import { isMisconfigured as misconfiguredError, isRefusal, isTransient } from './errors.ts';
+import { type EventRef, failed, failuresOf, halt, passed, retrying } from './registry.ts';
+
+export type Kind = 'transient' | 'refusal' | 'fatal';
+
+/** Failures not known to be transient before the subscription halts. */
+export const DETERMINISTIC_ATTEMPTS = 3;
+export const INITIAL_DELAY_MS = 500;
+export const MAX_DELAY_MS = 30_000;
+
+const causes = (error: unknown): unknown[] => {
+    const chain: unknown[] = [];
+    for (let e = error; e !== undefined && e !== null && chain.length < 8; e = (e as { cause?: unknown }).cause) {
+        chain.push(e);
+    }
+    return chain;
+};
+
+// The read store's driver: a lost or refused connection, or a server that is going down or not yet up.
+const MONGO_UNREACHABLE =
+    /^Mongo(Network|NetworkTimeout|ServerSelection|NotConnected|PoolCleared|TopologyClosed|ServerClosed)Error$/;
+const MONGO_RETRY_LABELS = ['RetryableWriteError', 'TransientTransactionError', 'ResetPool', 'PoolRequstedRetry'];
+const MONGO_TRANSIENT_CODES = new Set([6, 7, 89, 91, 189, 9001, 10107, 11600, 11602, 13435, 13436]);
+// Unauthorized and AuthenticationFailed: credentials that no retry fixes; an index of the same name or keys
+// but another definition (IndexAlreadyExists, IndexOptionsConflict, IndexKeySpecsConflict) needs an operator.
+const MONGO_MISCONFIGURED_CODES = new Set([13, 18, 68, 85, 86]);
+
+const readStoreKind = (error: unknown): 'transient' | 'misconfigured' | null => {
+    const e = error as { name?: unknown; code?: unknown; hasErrorLabel?: (label: string) => boolean } | null;
+    if (e === null || typeof e !== 'object' || typeof e.name !== 'string' || !e.name.startsWith('Mongo')) return null;
+    if (typeof e.code === 'number' && MONGO_MISCONFIGURED_CODES.has(e.code)) return 'misconfigured';
+    if (MONGO_UNREACHABLE.test(e.name)) return 'transient';
+    if (typeof e.code === 'number' && MONGO_TRANSIENT_CODES.has(e.code)) return 'transient';
+    if (typeof e.hasErrorLabel === 'function' && MONGO_RETRY_LABELS.some((label) => e.hasErrorLabel!(label))) {
+        return 'transient';
+    }
+    return null;
+};
+
+// An error that knows it is transient, such as an outbound call to a system that is out of reach.
+const saysTransient = (error: unknown): boolean => (error as { transient?: unknown } | null)?.transient === true;
+
+/** Transient, a domain refusal, or fatal: the cause chain first, then the event store's own reading, then M4. */
+export const classify = (error: unknown): Kind => {
+    for (const e of causes(error)) {
+        const store = classifyEventStore(e) ?? readStoreKind(e);
+        if (store === 'transient' || (store === null && saysTransient(e))) return 'transient';
+        if (store !== null) return 'fatal';
+    }
+    if (isTransient(error)) return 'transient';
+    return isRefusal(error) ? 'refusal' : 'fatal';
+};
+
+/** A store set up wrong: wrong credentials, a missing database, a host that does not resolve at boot. */
+export const isMisconfigured = (error: unknown): boolean =>
+    causes(error).some((e) =>
+        classifyEventStore(e) === 'misconfigured' || readStoreKind(e) === 'misconfigured' || misconfiguredError(e)
+    );
+
+/** The pause before attempt `attempt + 1`: 500 ms doubling, capped at 30 s. */
+export const delay = (attempt: number): number => Math.min(MAX_DELAY_MS, INITIAL_DELAY_MS * 2 ** (attempt - 1));
+
+export const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The whole cause chain: a wrapper alone hides whether a lost race or a broken command stopped the feed.
+// A store or driver error code (SQLSTATE, ECONNREFUSED, ...) is named, so an operator sees what to fix.
+export const describe = (error: unknown): string =>
+    causes(error)
+        .map((e) => {
+            if (!(e instanceof Error)) return String(e);
+            const code = (e as { code?: unknown }).code;
+            return e.name + (typeof code === 'string' ? ' ' + code : '') + ': ' + e.message;
+        })
+        .join('; caused by ');
+
+/** `troubled`: the event failed before it passed here, so its status and counts are still to be cleared. */
+export type Outcome<T> = { done: true; value: T; troubled: boolean } | { done: false };
+
+/**
+ * Runs a step of a subscription until it passes. A transient failure is retried without end and neither counts
+ * nor forgives; any other failure counts (durably), and the DETERMINISTIC_ATTEMPTS-th halts the subscription.
+ * A step that is not the last of its event (the lane key) passes with `settle` false: the counts of the event,
+ * stored by an earlier run, stay until the event is handled.
+ */
+export const valueOrHalt = async <T>(
+    id: string,
+    event: EventRef,
+    step: () => T | Promise<T>,
+    settle = true,
+    troubled = false,
+): Promise<Outcome<T>> => {
+    let failures = failuresOf(id, event);
+    for (let tries = 1;; tries++) {
+        try {
+            const value = await step();
+            const owed = troubled || tries > 1 || failures > 0;
+            if (settle && owed) await passed(id, event);
+            return { done: true, value, troubled: owed };
+        } catch (error) {
+            const transient = classify(error) === 'transient';
+            if (!transient) {
+                failures++;
+                if (failures >= DETERMINISTIC_ATTEMPTS) {
+                    await halt(id, event, describe(error), failures);
+                    getLogger().critical({
+                        category: 'Subscriptions',
+                        message:
+                            `Subscription ${id} halted at event ${event.id} (${event.type}); ops retry ${id} tries it again`,
+                        error: error as Error,
+                    });
+                    return { done: false };
+                }
+                await failed(id, event, describe(error), failures);
+            } else {
+                await retrying(id, event, describe(error), failures);
+            }
+            const pause = delay(tries);
+            getLogger().warn({
+                category: 'Subscriptions',
+                message: `Subscription ${id} retries event ${event.id} in ${pause}ms (${
+                    transient ? 'transient' : 'failure ' + failures + '/' + DETERMINISTIC_ATTEMPTS
+                })`,
+                error: error as Error,
+            });
+            await sleep(pause);
+        }
+    }
+};
+
+/** valueOrHalt for the last step of an event: false once the subscription halted. */
+export const handleOrHalt = async (
+    id: string,
+    event: EventRef,
+    step: () => unknown,
+    troubled = false,
+): Promise<boolean> => (await valueOrHalt(id, event, step, true, troubled)).done;
+
+/** The reference a failed read is shown under: the cursor it reads after (1002 section 10). */
+export const readAfter = (cursor: number | null): EventRef => ({
+    id: cursor === null ? 'start' : String(cursor),
+    type: 'read-after',
+});
+
+/** A read of the feed under the same rule, at the cursor: the step reopens the stream after a failure. */
+export const readOrHalt = <T>(id: string, cursor: number | null, read: () => Promise<T>): Promise<Outcome<T>> =>
+    valueOrHalt(id, readAfter(cursor), read);

@@ -32,13 +32,26 @@ export const zod = (field: Field): string => {
         case 'number':
             return 'z.number()';
         case 'array':
-            return 'z.array(z.unknown())';
+            return 'z.array(' + (field.element === null ? 'z.unknown()' : zod(field.element)) + ')';
         case 'object':
-            return 'z.record(z.string(), z.unknown())';
+            return field.nested.length === 0 ? 'z.record(z.string(), z.unknown())' : objectZod(field.nested);
         default:
             return 'z.unknown()';
     }
 };
+
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** Declared properties are checked, undeclared ones kept: JSON Schema admits additional properties by default. */
+const objectZod = (properties: Field[]): string =>
+    'z.looseObject({ ' +
+    properties
+        .map((p) =>
+            (IDENTIFIER.test(p.name) ? p.name : JSON.stringify(p.name)) + ': ' + zod(p) +
+            (p.required ? '' : '.optional()')
+        )
+        .join(', ') +
+    ' })';
 
 /** zod() plus the model-declared default — an absent field then parses to it (replay-safe). */
 export const zodWithDefault = (field: Field): string => {

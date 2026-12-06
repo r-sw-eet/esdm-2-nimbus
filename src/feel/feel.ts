@@ -19,6 +19,14 @@ export const validateFeel = (
     return errors;
 };
 
+/** The arithmetic gate alone, for sites that bind names their own way (0002 pipeline). */
+export const arithmeticFeel = (ast: FeelNode, fieldTypes: Record<string, string>): string[] => {
+    const errors: string[] = [];
+    arithmetic(ast, fieldTypes, errors);
+
+    return errors;
+};
+
 const ARITHMETIC = ['+', '-', '*', '/'];
 
 const ARITY: Record<string, number> = {
@@ -29,6 +37,7 @@ const ARITY: Record<string, number> = {
     'starts with': 2,
     'ends with': 2,
     'contains': 2,
+    'list contains': 2,
     'count': 1,
     'sum': 1,
 };
@@ -68,6 +77,10 @@ const arithmetic = (node: FeelNode, types: Record<string, string>, errors: strin
             arithmetic(node.collection, types, errors);
             arithmetic(node.predicate, types, errors);
             break;
+        case 'filter':
+            arithmetic(node.list, types, errors);
+            arithmetic(node.cond, types, errors);
+            break;
         case 'cond':
             arithmetic(node.c, types, errors);
             arithmetic(node.a, types, errors);
@@ -83,10 +96,16 @@ const arithmetic = (node: FeelNode, types: Record<string, string>, errors: strin
 };
 
 const operand = (node: FeelNode, types: Record<string, string>, errors: string[]): void => {
-    if (node.t === 'id') {
-        const type = types[node.name];
+    // `state.returned` and `event.dueAt` are typed by their qualified path, a bare name by itself.
+    const name = node.t === 'id'
+        ? node.name
+        : node.t === 'path' && node.target.t === 'id'
+        ? node.target.name + '.' + node.property
+        : null;
+    if (name !== null) {
+        const type = types[name];
         if (type === 'string' || type === 'boolean') {
-            errors.push(`arithmetic on the ${type} field "${node.name}"`);
+            errors.push(`arithmetic on the ${type} field "${name}"`);
         }
     }
     if (node.t === 'str' || node.t === 'bool') {
@@ -118,6 +137,11 @@ const bind = (node: FeelNode, allowed: string[], errors: string[]): void => {
             break;
         case 'path':
             bind(node.target, allowed, errors);
+            break;
+        case 'filter':
+            bind(node.list, allowed, errors);
+            // inside a filter the item's own properties are in scope, as `type` and `data` are in 0007
+            bind(node.cond, [...allowed, 'item', 'type', 'data'], errors);
             break;
         case 'quant':
             bind(node.collection, allowed, errors);

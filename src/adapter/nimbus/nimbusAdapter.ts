@@ -13,9 +13,83 @@ import type {
 } from '../../model/types.ts';
 import { camel, snake, studly } from '../../support/str.ts';
 import { Adapter, GeneratedProject } from '../adapter.ts';
+import { indexedFields, planQuery, type QueryPlan, searchConfig, type SearchPlan } from '../../model/queryPlan.ts';
 import { compileFeelToTs } from './feelTs.ts';
+import { modulesJson } from './modulesJson.ts';
+import { hiddenModule, plannedQueryModule, relImport, RUNTIME_PATH, runtimeSource } from './queryEmitter.ts';
+import { type BoundaryPlan, planBoundary } from '../../model/boundaryPlan.ts';
+import { BOUNDARIES_PATH, boundariesModule, BOUNDARY_STORE_PATH, esdbBoundaryStore } from './boundaryEmitter.ts';
+import { planProcessManager, type PmPlan } from '../../model/pmPlan.ts';
+import { PM_CORE_PATH, PM_ENGINE_PATH, pmCoreSource, pmDefinition, pmEngine } from './pmEmitter.ts';
+import { type HandlerPlan, planWiring, type WiringPlan } from '../../model/wiring.ts';
+import {
+    composeWithEnv,
+    EXTERNAL_CALLS_PATH,
+    EXTERNAL_ROUTES_PATH,
+    EXTERNAL_RUNTIME_PATH,
+    externalCalls,
+    externalHandler,
+    externalRoutes,
+    externalRuntimeSource,
+} from './externalEmitter.ts';
+import {
+    BODY_PATH,
+    bodyModule,
+    DECIDE_PATH,
+    decideModule,
+    type DecideStore,
+    REACTION_PATH,
+    reactionModule,
+} from './decideEmitter.ts';
 import { q } from './quote.ts';
 import { bsonType, defaultLiteral, tsType, zodWithDefault } from './types.ts';
+
+// The token of the local stack's store: EventSourcingDB wants 32 characters once its data is kept.
+const ESDB_LOCAL_TOKEN = 'dev-insecure-token-do-not-use-in-production';
+
+// Healthchecks probe every second while a service starts, every 30 s once it answers (Docker Engine 25 or later).
+const COMPOSE_HEALTH_CADENCE = `      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 1s
+`;
+
+const q2 = (text: string): string => JSON.stringify(text);
+
+/** A runtime module of the app, copied verbatim from ./runtime/ (real TypeScript, the same on both targets). */
+export const runtimeFile = (name: string): string =>
+    Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url));
+
+/** The shared runtime modules (1001 M4 to M9, M16) and where each lands in the app. */
+export const SHARED_RUNTIME: readonly [string, string][] = [
+    ['errors.ts', 'src/shared/errors.ts'],
+    ['failure.ts', 'src/shared/failure.ts'],
+    ['registry.ts', 'src/shared/registry.ts'],
+    ['cursor.ts', 'src/shared/cursor.ts'],
+    ['rows.ts', 'src/shared/rows.ts'],
+    ['subscription.ts', 'src/shared/subscription.ts'],
+    ['health.ts', 'src/shared/health.ts'],
+    ['heartbeat.ts', 'src/shared/heartbeat.ts'],
+    ['boot.ts', 'src/shared/boot.ts'],
+    ['ops.ts', 'src/ops.ts'],
+];
+
+export type SubscriptionKind = 'projection' | 'policy' | 'process' | 'handler';
+
+/** One M8 subscription as the generator plans it. */
+export interface SubscriptionSpec {
+    id: string;
+    kind: SubscriptionKind;
+    item: string;
+    start: 'beginning' | 'end';
+    subject: string;
+    types: string[];
+    /** The module with its key and handle functions, relative to src/. */
+    module: string;
+    key: string;
+    handle: string;
+}
 
 /**
  * Emits a runnable, dockerized Deno/TypeScript application that implements the
@@ -30,6 +104,13 @@ import { bsonType, defaultLiteral, tsType, zodWithDefault } from './types.ts';
  * swap the event store while reusing the whole model emission.
  */
 export class NimbusEventSourcingDbAdapter implements Adapter {
+    // 0008/0009 plans of the model being generated; a query without one keeps the legacy emission.
+    private plans = new Map<Query, QueryPlan>();
+    private boundaries: BoundaryPlan[] = [];
+    protected processManagers: PmPlan[] = [];
+    protected wiring: WiringPlan | null = null;
+    protected source = '';
+
     name(): string {
         return 'nimbus-eventsourcingdb';
     }
@@ -48,6 +129,63 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
         const project = new GeneratedProject();
 
+        this.plans = new Map();
+        for (const context of model.boundedContexts) {
+            for (const query of context.queries) {
+                const readModel = context.readModel(query.readModel);
+                const plan = readModel === null ? null : planQuery(query, readModel, this.primaryKey(readModel)).plan;
+                if (plan !== null) {
+                    this.plans.set(query, plan);
+                }
+            }
+        }
+        // 1001 M14 is part of every app, with or without a query that reads parameters.
+        project.add(RUNTIME_PATH, runtimeSource());
+        this.source = source;
+        this.wiring = planWiring(model).plan;
+        if (this.wiring !== null) {
+            project.add(EXTERNAL_RUNTIME_PATH, externalRuntimeSource());
+            project.add(REACTION_PATH, reactionModule());
+            project.add(EXTERNAL_CALLS_PATH, externalCalls(this.wiring));
+            if (this.wiring.routes.length > 0) project.add(EXTERNAL_ROUTES_PATH, externalRoutes(this.wiring, source));
+            for (const handler of this.wiring.handlers) {
+                const base = 'src/external/handlers/' + camel(handler.name);
+                project.add(
+                    base + '.handler.ts',
+                    externalHandler(handler, {
+                        imports: this.policyStoreImports().map((l) => l.replace("'../", "'../../")),
+                        eventVar: this.storeEventVar(),
+                        eventType: this.storeEventType(),
+                        toNimbus: this.toNimbusEventFn(),
+                    }),
+                );
+                project.add(base + '.feed.ts', this.externalFeedTs(handler));
+            }
+        }
+        this.processManagers = model.processManagers.map((pm) => planProcessManager(pm, model).plan)
+            .filter((p): p is PmPlan => p !== null);
+        if (this.processManagers.length > 0) {
+            project.add(PM_CORE_PATH, pmCoreSource());
+            project.add(PM_ENGINE_PATH, pmEngine());
+            project.add(REACTION_PATH, reactionModule());
+            for (const pm of this.processManagers) {
+                const base = 'src/process/' + camel(pm.name);
+                project.add(base + '.process.ts', pmDefinition(pm, base + '.process.ts'));
+                project.add(base + '.feed.ts', this.pmFeedTs(pm));
+            }
+        }
+        this.boundaries = model.boundaries.map((b) => planBoundary(b, model).plan)
+            .filter((p): p is BoundaryPlan => p !== null);
+        if (this.boundaries.length > 0) {
+            project.add(BOUNDARIES_PATH, boundariesModule(this.boundaries));
+            project.add(BOUNDARY_STORE_PATH, this.boundaryStoreTs());
+        }
+
+        if (model.boundedContexts.some((context) => context.aggregates.length > 0)) {
+            project.add(DECIDE_PATH, decideModule(this.decideStore()));
+            project.add(BODY_PATH, bodyModule());
+            project.add(REACTION_PATH, reactionModule());
+        }
         for (const context of model.boundedContexts) {
             for (const aggregate of context.aggregates) {
                 this.emitState(project, aggregate);
@@ -61,6 +199,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 this.emitCollection(project, context, readModel);
                 this.emitRepository(project, context, readModel);
                 this.emitProjection(project, context, readModel);
+                this.emitHidden(project, context, readModel);
             }
             for (const query of context.queries) {
                 this.emitQuery(project, context, query);
@@ -74,91 +213,275 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         this.emitDev(project, model, options);
         this.emitTests(project, model);
         this.emitBootstrap(project, model, appName);
+        if (this.wiring !== null) {
+            const files = project.files();
+            project.add('compose.yaml', composeWithEnv(files.get('compose.yaml') ?? '', this.wiring.envNames));
+            if (this.wiring.routes.length > 0) {
+                const http = files.get('src/http.ts') ?? '';
+                project.add(
+                    'src/http.ts',
+                    http
+                        .replace(
+                            "import httpDevRouter from './dev/http.ts';",
+                            "import httpDevRouter from './dev/http.ts';\nimport httpWebhookRouter from './external/routes.ts';",
+                        )
+                        .replace(
+                            '// Dev-only 0004 surface',
+                            "// Inbound webhooks of external systems (0010), token checked per route.\napp.route('/', httpWebhookRouter);\n\n// Dev-only 0004 surface",
+                        ),
+                );
+            }
+        }
+        // Last: it lists the files every module landed in.
+        project.add(
+            'modules.json',
+            modulesJson({
+                model,
+                appName,
+                target: this.targetName(),
+                eventStore: this.decideStore() === 'postgres' ? 'postgresql' : 'eventsourcingdb',
+                files: project.files(),
+                subscriptions: this.subscriptionSpecs(model),
+            }),
+        );
 
         return project;
     }
 
+    /** The target name of 1001 section 5 (`--target` of the CLI). */
+    protected targetName(): string {
+        return 'nimbus';
+    }
+
     // ---- store seam (override these to swap the event store) ---------------
 
-    /** Store + id imports of the create command handler. */
-    protected createHandlerHeader(): string[] {
+    /**
+     * The feed of a process manager (0006 section 4): the M8 subscription `pm_<name>_1`, keyed by instance, so
+     * instances step side by side while one instance stays in order.
+     */
+    private pmFeedTs(pm: PmPlan): string {
+        const fn = camel(pm.name);
+
+        return this.file([
+            "import { type StoreEvent, storeEventToNimbusEvent } from '../eventstore/store.ts';",
+            "import { Rec } from './core.ts';",
+            "import { handleFeedEvent } from './engine.ts';",
+            'import { ' + fn + "ProcessManager } from './" + fn + ".process.ts';",
+            '',
+            'const handle = handleFeedEvent(' + fn + 'ProcessManager, ' + q(this.source) + ');',
+            '',
+            'export const ' + fn + 'Feed = async (storeEvent: StoreEvent) => {',
+            '    const event = storeEventToNimbusEvent(storeEvent);',
+            '    await handle({',
+            '        id: event.id,',
+            '        position: Number(event.id),',
+            '        type: event.type,',
+            '        time: event.time,',
+            '        data: (event.data ?? {}) as Rec,',
+            '    });',
+            '};',
+            '',
+            '/** The instance an event belongs to: its lane, so one instance sees its events in order. */',
+            'export const ' + fn + 'FeedKey = (storeEvent: StoreEvent): string => {',
+            '    const event = storeEventToNimbusEvent(storeEvent);',
+            "    return 'instance:' + String(((event.data ?? {}) as Rec)[" + fn +
+            "ProcessManager.correlationField] ?? '');",
+            '};',
+        ]);
+    }
+
+    /** The feed of an event handler with external calls (0010): keyed by its source subject (1001 M16). */
+    private externalFeedTs(handler: HandlerPlan): string {
+        const fn = camel(handler.name) + 'Handler';
+
+        return this.file([
+            "import type { StoreEvent } from '../../eventstore/store.ts';",
+            'export { ' + fn + ' as ' + fn + "Feed } from './" + camel(handler.name) + ".handler.ts';",
+            '',
+            'export const ' + fn + 'FeedKey = (storeEvent: StoreEvent): string => storeEvent.subject;',
+        ]);
+    }
+
+    /** The store half of 0007: how a write reads a boundary instance and appends under its check. */
+    protected boundaryStoreTs(): string {
+        return esdbBoundaryStore();
+    }
+
+    /** True when the command appends an event that a FEEL boundary consults (0007 §3). */
+    private consultedBy(aggregate: Aggregate, command: Command): boolean {
+        return this.boundaries.some((b) =>
+            b.consults.some((c) =>
+                c.event.boundedContext === aggregate.boundedContext && c.event.aggregate === aggregate.name &&
+                command.publishes.includes(c.event.name)
+            )
+        );
+    }
+
+    /** A shell handler whose write goes through the boundary check, re-deciding on a lost race. */
+    private boundaryShellHandler(aggregate: Aggregate, command: Command): string[] {
+        const idProp = camel(aggregate.identityField);
+        const stateType = studly(aggregate.name) + 'State';
+        const fn = camel(command.name);
+        const cmdClass = studly(command.name);
+        const create = command.lifecycle === 'create';
+        const file = this.shellFile(aggregate, command);
+        const callerId = create && command.data.has(aggregate.identityField);
+        const lines = [
+            ...(create ? [] : [this.coreImport(this.absenceGuard(aggregate, command, '').length > 0)]),
+            ...(create ? [] : this.mutateHandlerHeader()),
+            ...(create
+                ? [
+                    'import { ' + (callerId ? 'assertSafeId, ' : '') +
+                    "caused, causationOf, mintedId, pristine } from '" +
+                    relImport(file, DECIDE_PATH) + "';",
+                ]
+                : [this.decideImport(file, false)]),
+            "import { mutateChecked } from '" + relImport(file, BOUNDARY_STORE_PATH) + "';",
+            'import { ' + cmdClass + 'Command, decide' + cmdClass + " } from '../../core/commands/" + fn +
+            ".command.ts';",
+        ];
+        if (create) {
+            lines.push('import { ' + stateType + " } from '../../core/domain/" + camel(aggregate.name) + ".state.ts';");
+        } else {
+            lines.push("import { fold } from '../../core/domain/" + camel(aggregate.name) + ".state.ts';");
+        }
+        lines.push('');
+        lines.push('export const run' + cmdClass + ' = async (command: ' + cmdClass + 'Command) => {');
+        if (callerId) lines.push('    assertSafeId(command.data.' + idProp + ');');
+        lines.push('    const causation = causationOf(command);');
+        if (create) {
+            // Minted once, outside the attempts: every re-decision names the same subject.
+            lines.push(
+                '    const state: ' + stateType + ' = { ' + idProp + ': ' +
+                    (callerId
+                        ? 'command.data.' + idProp + ' ?? mintedId(causationOf(command))'
+                        : 'mintedId(causationOf(command))') +
+                    ' };',
+            );
+        }
+        // A create decides without reading, so its attempt has nothing to await.
+        lines.push('    return await mutateChecked(' + q(command.name) + ', ' + (create ? '() => {' : 'async () => {'));
+        if (create) {
+            lines.push('        const events = caused(decide' + cmdClass + '(state, command), causation);');
+            lines.push('');
+            lines.push('        return Promise.resolve({');
+            lines.push('            events,');
+            lines.push('            preconditions: [pristine(events[0].subject)],');
+            lines.push('            result: { ' + idProp + ': state.' + idProp + ' },');
+            lines.push('        });');
+        } else {
+            lines.push(...this.decision(aggregate, command, '        '));
+        }
+        lines.push('    });');
+        lines.push('};');
+
+        return lines;
+    }
+
+    /** The store the emitted decide-then-append module targets. */
+    protected decideStore(): DecideStore {
+        return 'eventsourcingdb';
+    }
+
+    private shellFile(aggregate: Aggregate, command: Command): string {
+        return this.writeBase(aggregate) + '/shell/commands/' + camel(command.name) + '.command.ts';
+    }
+
+    private decideImport(file: string, withWrite: boolean): string {
+        const names = [
+            'alreadyDone',
+            'caused',
+            'causationOf',
+            ...(withWrite ? ['mutate'] : []),
+            'onVersion',
+            'replayed',
+            'subjectEvents',
+            'subjectId',
+            'type Version',
+            'versionOf',
+        ];
+
         return [
-            "import { writeEvents } from '@nimbus-cqrs/eventsourcingdb';",
-            "import { ulid } from '@std/ulid';",
-            "import { isSubjectPristine } from 'eventsourcingdb';",
+            'import {',
+            ...names.map((name) => '    ' + name + ','),
+            "} from '" + relImport(file, DECIDE_PATH) + "';",
+        ]
+            .join('\n');
+    }
+
+    /** Replays the subject and decides; the append holds only on the version this replay read. */
+    private decision(aggregate: Aggregate, command: Command, indent: string): string[] {
+        const idProp = camel(aggregate.identityField);
+        const ev = this.storeEventVar();
+
+        return [
+            // An id of another JSON kind has no events, so the mutate reads it as an unknown subject.
+            indent + 'const id = subjectId(command.data.' + idProp + ');',
+            indent + 'const loaded: Event[] = [];',
+            indent + 'let version: Version = null;',
+            indent + 'for await (',
+            indent + '    const ' + ev + ' of subjectEvents(',
+            indent + '        ' + q(this.subjectRoot(aggregate)) + ',',
+            indent + '        id,',
+            indent + '    )',
+            indent + ') {',
+            // 0017 rule 9: a reaction handled again after a restart must not take effect twice.
+            indent + '    if (replayed(' + ev + ', causation)) {',
+            indent + '        return alreadyDone({ ' + idProp + ': id });',
+            indent + '    }',
+            indent + '    loaded.push(' + this.toNimbusEventFn() + '(' + ev + '));',
+            indent + '    version = versionOf(' + ev + ');',
+            indent + '}',
+            ...this.absenceGuard(aggregate, command, indent),
+            indent + 'const state = fold(id, loaded);',
+            indent + 'const events = caused(decide' + studly(command.name) + '(state, command), causation);',
+            '',
+            indent + 'return {',
+            indent + '    events,',
+            indent + '    preconditions: [onVersion(events[0].subject, version)],',
+            indent + '    result: { ' + idProp + ': state.' + idProp + ' },',
+            indent + '};',
         ];
     }
 
-    /** Store imports of the replay-then-decide command handler. */
-    protected mutateHandlerHeader(): string[] {
-        return [
-            'import {',
-            '    eventSourcingDBEventToNimbusEvent,',
-            '    readEvents,',
-            '    writeEvents,',
-            "} from '@nimbus-cqrs/eventsourcingdb';",
-            "import { isSubjectPopulated } from 'eventsourcingdb';",
-        ];
+    /** The framework import of a replay-then-decide handler: the event type, and Exception for the absence guard. */
+    private coreImport(withException: boolean): string {
+        return 'import { ' + (withException ? 'Event, Exception' : 'Event') + " } from '@nimbus-cqrs/core';";
+    }
+
+    /** Store imports of the replay-then-decide command handler (the store calls live in decide.ts). */
+    private mutateHandlerHeader(): string[] {
+        return ["import { storeEventToNimbusEvent } from '../../../../../eventstore/store.ts';"];
     }
 
     /** Parameter name for a raw store event in handlers/projections/policies. */
-    protected storeEventVar(): string {
-        return 'esdbEvent';
+    private storeEventVar(): string {
+        return 'storeEvent';
     }
 
     /** Type of a raw store event as imported by projections/policies. */
-    protected storeEventType(): string {
-        return 'EventSourcingDBEvent';
+    private storeEventType(): string {
+        return 'StoreEvent';
     }
 
     /** Function converting a raw store event into a Nimbus event. */
-    protected toNimbusEventFn(): string {
-        return 'eventSourcingDBEventToNimbusEvent';
+    private toNimbusEventFn(): string {
+        return 'storeEventToNimbusEvent';
     }
 
     /** Store imports of a projection file (converter + raw event type). */
-    protected projectionStoreImports(): string[] {
-        return [
-            "import { eventSourcingDBEventToNimbusEvent } from '@nimbus-cqrs/eventsourcingdb';",
-            "import { Event as EventSourcingDBEvent } from 'eventsourcingdb';",
-        ];
+    private projectionStoreImports(): string[] {
+        return ["import { type StoreEvent, storeEventToNimbusEvent } from '../../../../eventstore/store.ts';"];
+    }
+
+    /** The key of an event no branch of a projection names: its stream. */
+    private rowKeyFallback(): string {
+        return this.storeEventVar() + '.subject';
     }
 
     /** Store imports of a policy file (converter + raw event type). */
-    protected policyStoreImports(): string[] {
-        return this.projectionStoreImports();
-    }
-
-    /** The read-model repository's projection-cursor accessor, if the store needs one. */
-    protected repositoryCursorLines(): string[] {
-        return [
-            '',
-            '    public async getLastProjectedEventId(): Promise<string> {',
-            '        const rows = await this.find({',
-            '            filter: {},',
-            '            limit: 1,',
-            '            skip: 0,',
-            '            sort: { revision: -1 },',
-            '        });',
-            '',
-            "        return rows[0]?.revision ?? '0';",
-            '    }',
-        ];
-    }
-
-    /** The projection file's resume-cursor exports, if the store needs them. */
-    protected projectionCursorExports(type: string, repoVar: string): string[] {
-        return [
-            '',
-            'export const get' + type + 'ProjectionLowerBound = async () => {',
-            '    const lastEventId = await ' + repoVar + '.getLastProjectedEventId();',
-            '',
-            '    return {',
-            '        id: lastEventId,',
-            "        type: lastEventId === '0' ? 'inclusive' : 'exclusive',",
-            '    };',
-            '};',
-        ];
+    private policyStoreImports(): string[] {
+        return ["import { type StoreEvent, storeEventToNimbusEvent } from '../eventstore/store.ts';"];
     }
 
     /** The frameworks whose built-in @opentelemetry/api spans the app carries. */
@@ -166,19 +489,290 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         return 'Hono / MongoDB / EventSourcingDB';
     }
 
-    /** Emit the store client/bootstrap file(s) wiring observers to handlers. */
-    protected emitStoreBootstrap(project: GeneratedProject, model: Model): void {
-        project.add('src/eventsourcingdb.ts', this.eventSourcingDbTs(model));
+    /** The store module (1001 M1) and the store's own files beside it. */
+    protected emitStoreBootstrap(project: GeneratedProject, _model: Model): void {
+        project.add('src/eventstore/store.ts', runtimeFile('esdbStore.ts'));
+        project.add('src/eventstore/legacy.ts', this.legacyCursorsTs());
     }
 
-    // ---- write: state reducer ---------------------------------------------
+    /** Where an earlier release kept each cursor: the Mongo collection projection_cursors. */
+    protected legacyCursorsTs(): string {
+        return `// Cursors of an earlier release, read once at boot and carried over to the ids of 1001 section 4.
+
+import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
+import { getEnv } from '@nimbus-cqrs/utils';
+import type { LegacyCursors } from '../shared/cursor.ts';
+
+const cursors = async () => {
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+
+    return db.collection<{ _id: string; position: number }>('projection_cursors');
+};
+
+/** A position below 0 was a reaction that started on an empty store. */
+export const legacyCursors: LegacyCursors = {
+    read: async (oldId) => {
+        const stored = await (await cursors()).findOne({ _id: oldId });
+        return stored === null ? undefined : stored.position < 0 ? null : stored.position;
+    },
+    drop: async (oldId) => {
+        await (await cursors()).deleteOne({ _id: oldId });
+    },
+};
+`;
+    }
+
+    /** The id a subscription had in an earlier release of this target, or null when it kept its id. */
+    protected legacyId(kind: SubscriptionKind, item: string): string | null {
+        switch (kind) {
+            case 'projection':
+                return 'rm_' + snake(item);
+            case 'policy':
+                return 'policy_' + snake(item);
+            case 'process':
+                return 'pm_' + snake(item);
+            case 'handler':
+                return 'handler_' + snake(item);
+        }
+    }
+
+    /** Every subscription of the app (1001 sections 4 and M8), in one order for wiring, names and modules.json. */
+    protected subscriptionSpecs(model: Model): SubscriptionSpec[] {
+        const specs: SubscriptionSpec[] = [];
+        for (const context of model.boundedContexts) {
+            for (const readModel of context.readModels) {
+                const type = studly(readModel.name);
+                specs.push({
+                    id: snake(readModel.name) + '_1',
+                    kind: 'projection',
+                    item: readModel.name,
+                    start: 'beginning',
+                    subject: this.projectionSubject(context, readModel),
+                    types: [...new Set(this.projectedEvents(context, readModel).map((e) => e.type))].sort(),
+                    module: './read/' + context.name + '/' + this.readModelDir(context, readModel) +
+                        '/projections/' + camel(readModel.name) + '.projection.ts',
+                    key: 'key' + type,
+                    handle: 'project' + type,
+                });
+            }
+        }
+        for (const policy of this.livePolicies(model)) {
+            const handleAgg = model.aggregate(policy.handleContext, policy.handleAggregate)!;
+            const type = studly(policy.name);
+            specs.push({
+                id: 'policy_' + snake(policy.name) + '_1',
+                kind: 'policy',
+                item: policy.name,
+                start: 'end',
+                subject: this.subjectRoot(handleAgg),
+                types: [handleAgg.event(policy.handleEvent)!.type],
+                module: './policies/' + camel(policy.name) + '.policy.ts',
+                key: 'key' + type,
+                handle: 'on' + type,
+            });
+        }
+        for (const pm of this.processManagers) {
+            const fn = camel(pm.name);
+            specs.push({
+                id: 'pm_' + snake(pm.name) + '_1',
+                kind: 'process',
+                item: pm.name,
+                start: 'end',
+                subject: '/',
+                types: [...new Set(pm.feed.map((e) => e.type))].sort(),
+                module: './process/' + fn + '.feed.ts',
+                key: fn + 'FeedKey',
+                handle: fn + 'Feed',
+            });
+        }
+        for (const handler of this.wiring?.handlers ?? []) {
+            const fn = camel(handler.name) + 'Handler';
+            specs.push({
+                id: 'handler_' + snake(handler.name) + '_1',
+                kind: 'handler',
+                item: handler.name,
+                start: 'end',
+                subject: '/',
+                types: [...handler.eventTypes].sort(),
+                module: './external/handlers/' + camel(handler.name) + '.feed.ts',
+                key: fn + 'FeedKey',
+                handle: fn + 'Feed',
+            });
+        }
+        return specs;
+    }
+
+    /** Policies whose trigger event and command exist; the others emit nothing. */
+    protected livePolicies(model: Model) {
+        return model.policies.filter((policy) => {
+            const handleAgg = model.aggregate(policy.handleContext, policy.handleAggregate);
+            const emitAgg = model.aggregate(policy.emitContext, policy.emitAggregate);
+            return handleAgg !== null && emitAgg !== null && handleAgg.event(policy.handleEvent) !== null &&
+                this.commandOf(emitAgg, policy.emitCommand) !== null;
+        });
+    }
+
+    /** `src/names.ts`: the ids an operator sees, apart from the code they name, so `ops` loads nothing else. */
+    private namesTs(model: Model): string {
+        const specs = this.subscriptionSpecs(model);
+        const renames = specs.flatMap((spec) => {
+            const from = this.legacyId(spec.kind, spec.item);
+            return from === null ? [] : [{ id: spec.id, from }];
+        });
+        return this.file([
+            '// The names of 1001 section 4 this app uses: subscription ids and process managers.',
+            '',
+            '/** Every subscription, as /health and `ops` show it. */',
+            'export const SUBSCRIPTION_IDS: readonly string[] = [',
+            ...specs.map((spec) => '    ' + q(spec.id) + ','),
+            '];',
+            '',
+            '/** Every process manager, by its model name. */',
+            'export const PROCESS_MANAGERS: readonly string[] = [',
+            ...this.processManagers.map((pm) => '    ' + q(pm.name) + ','),
+            '];',
+            '',
+            '/** Ids of an earlier release, carried over once so a rename never replays history. */',
+            'export const RENAMES: readonly { id: string; from: string }[] = [',
+            ...renames.map((r) => '    { id: ' + q(r.id) + ', from: ' + q(r.from) + ' },'),
+            '];',
+        ]);
+    }
+
+    /** `src/wiring.ts`: every M8 subscription of the app and the worker role that runs them. */
+    /** Every event type with its data schema: a stored event that breaks it is never applied (1002 section 15). */
+    private eventsTs(model: Model): string {
+        const events = model.aggregates()
+            .flatMap((aggregate) => aggregate.events.map((event) => ({ aggregate, event })))
+            .sort((a, b) => (a.event.type < b.event.type ? -1 : a.event.type > b.event.type ? 1 : 0));
+        const seen = new Set<string>();
+        const unique = events.filter(({ event }) => !seen.has(event.type) && seen.add(event.type) !== undefined);
+        const lines = [
+            "import { storeEventToNimbusEvent, type StoreEvent } from './eventstore/store.ts';",
+            "import { invalidInput } from './shared/errors.ts';",
+            ...unique.map(({ aggregate, event }) =>
+                'import { ' + camel(event.name) + 'EventDataSchema as ' + camel(aggregate.name + '-' + event.name) +
+                " } from './" + this.writeBase(aggregate).slice('src/'.length) + '/core/events/' + camel(event.name) +
+                ".event.ts';"
+            ),
+            '',
+            'const SCHEMAS: Record<string, { safeParse(data: unknown): { success: boolean; error?: unknown } }> = {',
+            ...unique.map(({ aggregate, event }) =>
+                '    ' + q(event.type) + ': ' + camel(aggregate.name + '-' + event.name) + ','
+            ),
+            '};',
+            '',
+            '/** A stored event whose data its type does not admit; it is never transient, so it counts and halts. */',
+            'export class MalformedEvent extends Error {',
+            "    override name = 'MalformedEvent';",
+            '}',
+            '',
+            'export const checkEvent = (event: StoreEvent): void => {',
+            '    const schema = SCHEMAS[event.type];',
+            '    if (schema === undefined) return;',
+            '    const parsed = schema.safeParse(storeEventToNimbusEvent(event).data);',
+            '    if (!parsed.success) {',
+            '        throw new MalformedEvent(`event ${event.id} (${event.type}) breaks its schema: ${String(parsed.error)}`);',
+            '    }',
+            '};',
+            '',
+            '/** The write side stores only what the readers decode: the same schema, checked before the append. */',
+            'export const checkWritten = (events: readonly { type: string; data: unknown }[]): void => {',
+            '    for (const event of events) {',
+            '        const parsed = SCHEMAS[event.type]?.safeParse(event.data);',
+            '        if (parsed !== undefined && !parsed.success) {',
+            '            throw invalidInput(`${event.type} breaks its event schema: ${String(parsed.error)}`, {',
+            "                errorCode: 'SCHEMA_MISMATCH',",
+            '                eventType: event.type,',
+            '            });',
+            '        }',
+            '    }',
+            '};',
+        ];
+        return this.file(lines);
+    }
+
+    private wiringTs(model: Model): string {
+        const specs = this.subscriptionSpecs(model);
+        const alias = (spec: SubscriptionSpec) => camel(spec.kind + '-' + spec.item);
+        const lines = [
+            "import { getLogger } from '@nimbus-cqrs/core';",
+            "import process from 'node:process';",
+            "import { head, type StoreEvent } from './eventstore/store.ts';",
+            "import { legacyCursors } from './eventstore/legacy.ts';",
+            "import { RENAMES } from './names.ts';",
+            "import { carryOver, ensure } from './shared/cursor.ts';",
+            "import { clearHeartbeat, startHeartbeat } from './shared/heartbeat.ts';",
+            "import { run, type Subscription } from './shared/subscription.ts';",
+            "import { checkEvent } from './events.ts';",
+            ...specs.map((spec) => 'import * as ' + alias(spec) + " from '" + spec.module + "';"),
+            ...this.processManagers.map((pm) =>
+                'import { ' + camel(pm.name) + "ProcessManager } from './process/" + camel(pm.name) +
+                ".process.ts';"
+            ),
+            ...(this.processManagers.length > 0 ? ["import { startProcessManager } from './process/engine.ts';"] : []),
+            '',
+            '/** Projections start at the beginning of the log; policies, process managers and handlers at its end. */',
+            'export const subscriptions: Subscription<StoreEvent>[] = [',
+        ];
+        for (const spec of specs) {
+            lines.push('    {');
+            lines.push('        id: ' + q(spec.id) + ',');
+            lines.push("        start: '" + spec.start + "',");
+            lines.push('        subject: ' + q(spec.subject) + ',');
+            lines.push('        types: [' + spec.types.map(q).join(', ') + '],');
+            lines.push('        key: ' + alias(spec) + '.' + spec.key + ',');
+            lines.push('        handle: ' + alias(spec) + '.' + spec.handle + ',');
+            lines.push('        check: checkEvent,');
+            lines.push('    },');
+        }
+        lines.push(
+            '];',
+            '',
+            '/** Fixes where every subscription starts before any of them runs (1001 M7 `ensure`). */',
+            'export const prepareSubscriptions = async (): Promise<void> => {',
+            '    await carryOver(RENAMES, legacyCursors);',
+            '    await ensure(subscriptions, head);',
+            '};',
+            '',
+            '/**',
+            ' * The worker role: every feed and process manager engine; a feed task never ends on its own, so one that',
+            ' * does ends the process, which the restart policy brings back.',
+            ' */',
+            'export const startWorker = async (): Promise<void> => {',
+            '    clearHeartbeat();',
+            '    await prepareSubscriptions();',
+            '    const heartbeat = startHeartbeat();',
+            '    for (const subscription of subscriptions) {',
+            '        run(subscription).catch((error) => {',
+            '            heartbeat.stop();',
+            '            getLogger().critical({',
+            "                category: 'Subscriptions',",
+            '                message: `The feed of ${subscription.id} ended`,',
+            '                error: error as Error,',
+            '            });',
+            '            process.exit(1);',
+            '        });',
+            '    }',
+            ...this.processManagers.map((pm) =>
+                '    startProcessManager(' + camel(pm.name) + 'ProcessManager, ' + q(this.source) + ');'
+            ),
+            '};',
+        );
+        return this.file(lines);
+    }
 
     private emitState(project: GeneratedProject, aggregate: Aggregate): void {
         const type = studly(aggregate.name) + 'State';
         const idProp = camel(aggregate.identityField);
         const sm = aggregate.stateMachine;
 
-        const imports = ["import { Event } from '@nimbus-cqrs/core';"];
+        const file = this.writeBase(aggregate) + '/core/domain/' + camel(aggregate.name) + '.state.ts';
+        const imports = [
+            "import { Event } from '@nimbus-cqrs/core';",
+            "import { illegalTransition } from '" + relImport(file, 'src/shared/errors.ts') + "';",
+        ];
         for (const event of aggregate.events) {
             imports.push(
                 'import { is' + studly(event.name) + "Event } from '../events/" + camel(event.name) + ".event.ts';",
@@ -197,7 +791,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         }
         lines.push('};');
         lines.push('');
-        lines.push('export const applyEventTo' + type + ' = (');
+        lines.push('export const evolve = (');
         lines.push('    state: ' + type + ',');
         lines.push('    event: Event,');
         lines.push('): ' + type + ' => {');
@@ -217,11 +811,25 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
         lines.push('    return state;');
         lines.push('};');
-
-        project.add(
-            this.writeBase(aggregate) + '/core/domain/' + camel(aggregate.name) + '.state.ts',
-            this.file(lines),
+        lines.push('');
+        lines.push('/** The state of one instance from its events, oldest first; no status while it has none. */');
+        lines.push(
+            'export const fold = (id: string, events: readonly Event[]): ' + type + ' =>',
         );
+        lines.push('    events.reduce<' + type + '>(evolve, { ' + idProp + ': id });');
+        lines.push('');
+        lines.push('export const subject = (id: string): string => `' + this.subjectRoot(aggregate) + '/${id}`;');
+        lines.push('');
+        lines.push('/** 0001: a command is admitted only while the instance is in one of its `from` states. */');
+        lines.push(
+            'export const admit = (command: string, state: { status?: string }, from: readonly string[]): void => {',
+        );
+        lines.push("    if (!from.includes(state.status ?? '')) {");
+        lines.push('        throw illegalTransition(command, state.status);');
+        lines.push('    }');
+        lines.push('};');
+
+        project.add(file, this.file(lines));
     }
 
     /** The `key: value,` reducer assignments for an event. */
@@ -303,7 +911,6 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
     private emitCoreCommands(project: GeneratedProject, aggregate: Aggregate): void {
         const idProp = camel(aggregate.identityField);
-        const subjectRoot = this.subjectRoot(aggregate);
 
         for (const command of aggregate.commands) {
             const event = aggregate.event(String(command.primaryEvent()));
@@ -322,8 +929,8 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 'import { commandSchema, createEvent' + (guard.needsException ? ', Exception' : '') +
                 " } from '@nimbus-cqrs/core';",
                 "import { z } from 'zod';",
-                'import { ' + studly(aggregate.name) + "State } from '../domain/" + camel(aggregate.name) +
-                ".state.ts';",
+                'import { ' + (guard.admits ? 'admit, ' : '') + studly(aggregate.name) + 'State, subject } from ' +
+                "'../domain/" + camel(aggregate.name) + ".state.ts';",
                 'import {',
                 '    ' + eventConst + ',',
                 '    ' + eventClass + 'Event,',
@@ -336,8 +943,13 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('');
             lines.push('export const ' + fn + 'InputSchema = z.object({');
             for (const field of command.data) {
-                const z = zodWithDefault(field) + (field.required || field.hasDefault ? '' : '.optional()');
-                lines.push('    ' + camel(field.name) + ': ' + z + ',');
+                // The identity keeps only its presence in the schema: a wrong-typed value is judged by
+                // assert_safe_id on a create (INVALID_ID) or read as an unknown subject on a mutate.
+                const z = field.name === aggregate.identityField ? 'z.json()' : zodWithDefault(field);
+                lines.push(
+                    '    ' + camel(field.name) + ': ' + z + (field.required || field.hasDefault ? '' : '.optional()') +
+                        ',',
+                );
             }
             lines.push('});');
             lines.push('');
@@ -347,7 +959,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('});');
             lines.push('export type ' + cmdClass + 'Command = z.infer<typeof ' + fn + 'CommandSchema>;');
             lines.push('');
-            lines.push('export const ' + fn + ' = (');
+            lines.push('export const decide' + cmdClass + ' = (');
             lines.push('    state: ' + studly(aggregate.name) + 'State,');
             lines.push('    command: ' + cmdClass + 'Command,');
             lines.push('): [' + eventClass + 'Event] => {');
@@ -358,7 +970,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('        type: ' + eventConst + ',');
             lines.push('        source: command.source,');
             lines.push('        correlationid: command.correlationid,');
-            lines.push('        subject: `' + subjectRoot + '/${state.' + idProp + '}`,');
+            lines.push('        subject: subject(state.' + idProp + '),');
             lines.push('        data: {');
             for (const assign of this.eventData(aggregate, command, event)) {
                 lines.push('            ' + assign);
@@ -397,30 +1009,26 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
      * Decider guards from the state machine (0001) and FEEL preconditions (0002),
      * compiled to TypeScript. Create commands carry no guards.
      */
-    private guard(aggregate: Aggregate, command: Command): { lines: string[]; needsException: boolean } {
+    private guard(
+        aggregate: Aggregate,
+        command: Command,
+    ): { lines: string[]; needsException: boolean; admits: boolean } {
         if (command.lifecycle === 'create' || aggregate.stateMachine === null) {
-            return { lines: [], needsException: false };
+            return { lines: [], needsException: false, admits: false };
         }
         const admit = aggregate.stateMachine.admitFor(command.name);
         if (admit === null) {
-            return { lines: [], needsException: false };
+            return { lines: [], needsException: false, admits: false };
         }
 
         const lines: string[] = [];
-        if (admit.from.length > 0) {
+        const admits = admit.from.length > 0;
+        if (admits) {
             const fromList = admit.from.map((s) => q(s)).join(', ');
-            lines.push('    if (![' + fromList + "].includes(state.status ?? '')) {");
-            lines.push('        throw new Exception(');
-            lines.push('            ' + q('CONFLICT') + ',');
-            lines.push('            `' + command.name + ' is not allowed while "${state.status}"`,');
-            lines.push(
-                '            { errorCode: ' + q('ILLEGAL_TRANSITION') + ', command: ' + q(command.name) + ' },',
-            );
-            lines.push('            409,');
-            lines.push('        );');
-            lines.push('    }');
+            lines.push('    admit(' + q(command.name) + ', state, [' + fromList + ']);');
             lines.push('');
         }
+        const checks = lines.length;
         if (admit.when !== null && admit.when !== '') {
             const expr = compileFeelToTs(parseFeel(admit.when));
             lines.push('    if (!(' + expr + ')) {');
@@ -434,7 +1042,33 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('');
         }
 
-        return { lines, needsException: lines.length > 0 };
+        return { lines, needsException: lines.length > checks, admits };
+    }
+
+    /** True when the decider's state-machine check already rejects a subject without events. */
+    private deciderRejectsAbsence(aggregate: Aggregate, command: Command): boolean {
+        return (aggregate.stateMachine?.admitFor(command.name)?.from.length ?? 0) > 0;
+    }
+
+    /**
+     * Rejects a mutate on a subject without events the way the state machine does ("undefined"),
+     * for commands no `from` list guards; the store precondition alone answers 500 or a store-specific 409.
+     */
+    private absenceGuard(aggregate: Aggregate, command: Command, indent: string): string[] {
+        if (this.deciderRejectsAbsence(aggregate, command)) {
+            return [];
+        }
+
+        return [
+            indent + 'if (version === null) {',
+            indent + '    throw new Exception(',
+            indent + '        ' + q('CONFLICT') + ',',
+            indent + '        ' + q(command.name + ' is not allowed while "undefined"') + ',',
+            indent + '        { errorCode: ' + q('ILLEGAL_TRANSITION') + ', command: ' + q(command.name) + ' },',
+            indent + '        409,',
+            indent + '    );',
+            indent + '}',
+        ];
     }
 
     // ---- write: shell command (handler) -----------------------------------
@@ -442,7 +1076,6 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
     private emitShellCommands(project: GeneratedProject, aggregate: Aggregate): void {
         const idProp = camel(aggregate.identityField);
         const stateType = studly(aggregate.name) + 'State';
-        const subjectRoot = this.subjectRoot(aggregate);
 
         for (const command of aggregate.commands) {
             const event = aggregate.event(String(command.primaryEvent()));
@@ -452,64 +1085,58 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             const fn = camel(command.name);
             const cmdClass = studly(command.name);
             const create = command.lifecycle === 'create';
+            const file = this.shellFile(aggregate, command);
 
             let lines: string[];
-            if (create) {
+            if (this.consultedBy(aggregate, command)) {
+                lines = this.boundaryShellHandler(aggregate, command);
+            } else if (create) {
+                const callerId = command.data.has(aggregate.identityField);
                 lines = [
-                    ...this.createHandlerHeader(),
-                    'import { ' + fn + ', ' + cmdClass + "Command } from '../../core/commands/" + fn +
+                    'import { ' + (callerId ? 'assertSafeId, ' : '') +
+                    "caused, causationOf, create, mintedId } from '" +
+                    relImport(file, DECIDE_PATH) + "';",
+                    'import { ' + cmdClass + 'Command, decide' + cmdClass + " } from '../../core/commands/" + fn +
                     ".command.ts';",
                     'import { ' + stateType + " } from '../../core/domain/" + camel(aggregate.name) + ".state.ts';",
                     '',
-                    'export const ' + fn + 'CommandHandler = async (command: ' + cmdClass + 'Command) => {',
-                    // A caller-assigned identity makes the create idempotent (a re-issued id hits
-                    // isSubjectPristine); an absent or omitted identity field falls back to minting.
+                    'export const run' + cmdClass + ' = async (command: ' + cmdClass + 'Command) => {',
+                    ...(callerId ? ['    assertSafeId(command.data.' + idProp + ');', ''] : []),
+                    // A caller-assigned identity makes the create idempotent (a re-issued id answers
+                    // 409 SUBJECT_NOT_PRISTINE); an absent or omitted identity field falls back to minting.
                     '    const state: ' + stateType + ' = { ' + idProp + ': ' +
-                    (command.data.has(aggregate.identityField) ? 'command.data.' + idProp + ' ?? ulid()' : 'ulid()') +
+                    (callerId
+                        ? 'command.data.' + idProp + ' ?? mintedId(causationOf(command))'
+                        : 'mintedId(causationOf(command))') +
                     ' };',
                     '',
-                    '    const events = ' + fn + '(state, command);',
+                    '    const events = caused(decide' + cmdClass + '(state, command), causationOf(command));',
                     '',
-                    '    await writeEvents(events, [isSubjectPristine(events[0].subject)]);',
+                    '    await create(events);',
                     '',
                     '    return { ' + idProp + ': state.' + idProp + ' };',
                     '};',
                 ];
             } else {
+                const tracked = this.absenceGuard(aggregate, command, '').length > 0;
                 lines = [
+                    this.coreImport(tracked),
                     ...this.mutateHandlerHeader(),
-                    'import { ' + fn + ', ' + cmdClass + "Command } from '../../core/commands/" + fn +
+                    this.decideImport(file, true),
+                    'import { ' + cmdClass + 'Command, decide' + cmdClass + " } from '../../core/commands/" + fn +
                     ".command.ts';",
-                    'import {',
-                    '    applyEventTo' + stateType + ',',
-                    '    ' + stateType + ',',
-                    "} from '../../core/domain/" + camel(aggregate.name) + ".state.ts';",
+                    "import { fold } from '../../core/domain/" + camel(aggregate.name) + ".state.ts';",
                     '',
-                    'export const ' + fn + 'CommandHandler = async (command: ' + cmdClass + 'Command) => {',
-                    '    let state: ' + stateType + ' = { ' + idProp + ': command.data.' + idProp + ' };',
-                    '',
-                    '    for await (',
-                    '        const ' + this.storeEventVar() + ' of readEvents(',
-                    '            `' + subjectRoot + '/${command.data.' + idProp + '}`,',
-                    '            { recursive: false },',
-                    '        )',
-                    '    ) {',
-                    '        state = applyEventTo' + stateType + '(',
-                    '            state,',
-                    '            ' + this.toNimbusEventFn() + '(' + this.storeEventVar() + '),',
-                    '        );',
-                    '    }',
-                    '',
-                    '    const events = ' + fn + '(state, command);',
-                    '',
-                    '    await writeEvents(events, [isSubjectPopulated(events[0].subject)]);',
-                    '',
-                    '    return { ' + idProp + ': state.' + idProp + ' };',
+                    'export const run' + cmdClass + ' = async (command: ' + cmdClass + 'Command) => {',
+                    '    const causation = causationOf(command);',
+                    '    return await mutate(' + q(command.name) + ', async () => {',
+                    ...this.decision(aggregate, command, '        '),
+                    '    });',
                     '};',
                 ];
             }
 
-            project.add(this.writeBase(aggregate) + '/shell/commands/' + fn + '.command.ts', this.file(lines));
+            project.add(file, this.file(lines));
         }
     }
 
@@ -524,7 +1151,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('    ' + cmdConst + ',');
             lines.push('    ' + fn + 'CommandSchema,');
             lines.push("} from '../../core/commands/" + fn + ".command.ts';");
-            lines.push('import { ' + fn + "CommandHandler } from './" + fn + ".command.ts';");
+            lines.push('import { run' + studly(command.name) + " } from './" + fn + ".command.ts';");
         }
         lines.push('');
         lines.push('export const ' + register + ' = () => {');
@@ -535,7 +1162,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             const cmdConst = snake(command.name).toUpperCase() + '_COMMAND_TYPE';
             lines.push('    router.register(');
             lines.push('        ' + cmdConst + ',');
-            lines.push('        ' + fn + 'CommandHandler,');
+            lines.push('        run' + studly(command.name) + ',');
             lines.push('        ' + fn + 'CommandSchema,');
             lines.push('    );');
             lines.push('');
@@ -555,6 +1182,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             "import { createCommand, getRouter } from '@nimbus-cqrs/core';",
             "import { getCorrelationId } from '@nimbus-cqrs/hono';",
             "import { Hono } from 'hono';",
+            "import { commandBody } from '" + relImport(this.writeBase(aggregate) + '/shell/http.ts', BODY_PATH) + "';",
         ];
         for (const command of aggregate.commands) {
             const fn = camel(command.name);
@@ -572,7 +1200,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             const cmdClass = studly(command.name);
             const cmdConst = snake(command.name).toUpperCase() + '_COMMAND_TYPE';
             lines.push("httpCommandRouter.post('/" + command.name + "', async (c) => {");
-            lines.push('    const body = await c.req.json();');
+            lines.push('    const body = await commandBody(c);');
             lines.push('    const correlationId = getCorrelationId(c);');
             lines.push('');
             lines.push('    const command = createCommand<' + cmdClass + 'Command>({');
@@ -595,10 +1223,14 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
     // ---- read: collection / repository / projection -----------------------
 
+    private collectionName(readModel: ReadModel): string {
+        return 'rm_' + snake(readModel.name);
+    }
+
     private emitCollection(project: GeneratedProject, context: BoundedContext, readModel: ReadModel): void {
         const type = studly(readModel.name);
         const collConst = snake(readModel.name).toUpperCase() + '_COLLECTION';
-        const collectionName = 'rm_' + snake(readModel.name);
+        const collectionName = this.collectionName(readModel);
         const pk = this.primaryKey(readModel);
 
         const lines = [
@@ -639,7 +1271,15 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         lines.push('    },');
         lines.push('    indexes: [');
         lines.push('        { key: { ' + camel(pk) + ': 1 }, unique: true },');
-        lines.push('        { key: { revision: 1 } },');
+        for (const field of this.indexedFields(context, readModel)) {
+            if (field !== pk) lines.push('        { key: { ' + camel(field) + ': 1 } },');
+        }
+        for (const index of this.sortIndexes(context, readModel)) lines.push('        { key: ' + index + ' },');
+        const search = this.hiddenSpec(context, readModel)?.search ?? null;
+        for (const field of search?.fields ?? []) {
+            lines.push("        { key: { '_words." + field.name + "': 1 } },");
+            if (search!.second) lines.push("        { key: { '_second." + field.name + "': 1 } },");
+        }
         lines.push('    ],');
         lines.push('};');
 
@@ -662,7 +1302,13 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             '    MongoDBRepository,',
             "} from '@nimbus-cqrs/mongodb';",
             "import { getEnv } from '@nimbus-cqrs/utils';",
-            "import { Document, ObjectId } from 'mongodb';",
+            "import { Document, Filter, ObjectId } from 'mongodb';",
+            "import { delete as remove, update, upsert } from '" +
+            relImport(
+                this.readBase(context, readModel) + '/projections/' + file + '.repository.ts',
+                'src/shared/rows.ts',
+            ) +
+            "';",
             'import { ' + type + ', ' + collConst + " } from './" + file + ".collection.ts';",
             '',
             'class ' + repoClass + ' extends MongoDBRepository<' + type + '> {',
@@ -703,7 +1349,28 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         }
         lines.push('        };');
         lines.push('    }');
-        lines.push(...this.repositoryCursorLines());
+        lines.push('');
+        lines.push(
+            '    /** Writes the row of the key in one step, hidden fields included: it is never out of sight. */',
+        );
+        lines.push(
+            '    async replaceRow(filter: Filter<Document>, item: ' + type +
+                ', position: number, hidden: Document = {}): Promise<void> {',
+        );
+        lines.push('        // A stored row keeps its _id, a first row gets one from the store.');
+        lines.push('        const { _id: _minted, ...row } = this._mapEntityToDocument(item);');
+        lines.push('        await upsert(await this._getCollection(), filter, { ...row, ...hidden }, position);');
+        lines.push('    }');
+        lines.push('');
+        lines.push(
+            '    async updateRow(filter: Filter<Document>, fields: Document, position: number): Promise<void> {',
+        );
+        lines.push('        await update(await this._getCollection(), filter, fields, position);');
+        lines.push('    }');
+        lines.push('');
+        lines.push('    async deleteRow(filter: Filter<Document>, position: number): Promise<void> {');
+        lines.push('        await remove(await this._getCollection(), filter, position);');
+        lines.push('    }');
         lines.push('}');
         lines.push('');
         lines.push('export const ' + repoVar + ' = new ' + repoClass + '();');
@@ -732,6 +1399,20 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push("} from '" + this.eventImportFromRead(context, readModel, event) + "';");
         }
         lines.push('import { ' + type + " } from './" + file + ".collection.ts';");
+        const hidden = this.hiddenSpec(context, readModel) !== null;
+        if (hidden) {
+            const mutates = events.some((e) => e !== anchor && e.lifecycle !== 'delete');
+            const deletes = events.some((e) => e !== anchor && e.lifecycle === 'delete');
+            const searched = this.hiddenSpec(context, readModel)?.search != null;
+            const names = [
+                ...(anchor !== null ? [file + 'HiddenOf'] : []),
+                ...(mutates ? ['refresh' + type + 'Hidden'] : []),
+                ...(searched && (anchor !== null || deletes) ? ['write' + type + 'Words'] : []),
+            ];
+            if (names.length > 0) {
+                lines.push('import { ' + names.join(', ') + " } from './" + file + ".hidden.ts';");
+            }
+        }
         lines.push('import { ' + repoVar + " } from './" + file + ".repository.ts';");
         lines.push('');
         lines.push('export const ' + fn + ' = async (');
@@ -748,7 +1429,13 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
         for (const event of events) {
             lines.push('    if (is' + studly(event.name) + 'Event(event)) {');
-            lines.push(...this.projectionBranch(context, readModel, event, pk, event === anchor, type));
+            lines.push(...this.projectionBranch(context, readModel, event, pk, event === anchor, type, hidden));
+            if (hidden && event !== anchor && event.lifecycle !== 'delete') {
+                lines.push(
+                    '        await refresh' + type + 'Hidden(event.data.' +
+                        this.rowKeyCamel(context, readModel, event) + ');',
+                );
+            }
             lines.push('        return;');
             lines.push('    }');
             lines.push('');
@@ -759,9 +1446,129 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         lines.push('        message: `Unhandled event type ${(event as { type: string }).type}`,');
         lines.push('    });');
         lines.push('};');
-        lines.push(...this.projectionCursorExports(type, repoVar));
+        {
+            lines.push('');
+            lines.push(
+                '/** The row an event writes: events of one row apply in log order, other rows side by side. */',
+            );
+            lines.push(
+                'export const key' + studly(readModel.name) + ' = (' + this.storeEventVar() + ': ' +
+                    this.storeEventType() +
+                    '): string => {',
+            );
+            lines.push(
+                '    const event = ' + this.toNimbusEventFn() + '<' + (eventUnion !== '' ? eventUnion : 'never') + '>(',
+            );
+            lines.push('        ' + this.storeEventVar() + ',');
+            lines.push('    );');
+            for (const event of events) {
+                lines.push('    if (is' + studly(event.name) + 'Event(event)) {');
+                lines.push('        return String(event.data.' + this.rowKeyCamel(context, readModel, event) + ');');
+                lines.push('    }');
+            }
+            lines.push('');
+            lines.push('    return ' + this.rowKeyFallback() + ';');
+            lines.push('};');
+        }
 
         project.add(this.readBase(context, readModel) + '/projections/' + file + '.projection.ts', this.file(lines));
+    }
+
+    /** The event field that addresses the row, as `projectionBranch` picks it. */
+    private rowKeyCamel(context: BoundedContext, readModel: ReadModel, event: Event): string {
+        const pk = this.primaryKey(readModel);
+        const idField = this.aggregateOf(context, event.aggregate)?.identityField ?? pk;
+
+        return event.data.has(pk) ? camel(pk) : camel(idField);
+    }
+
+    /** One index per sort order a list offers, in the order the query sorts by, so a page is read, not sorted. */
+    private sortIndexes(context: BoundedContext, readModel: ReadModel): string[] {
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (const query of context.queries.filter((query) => query.readModel === readModel.name)) {
+            const plan = this.plans.get(query);
+            if (plan === undefined || !plan.list) continue;
+            for (const sort of plan.sorts) {
+                const keys = sort.keys.filter((k) => k.kind !== 'relevance' && k.kind !== 'distance');
+                if (keys.length === 0) continue;
+                // The same order as the runtime's mongoSort: sort copy, then the field, then the key.
+                const order: [string, number][] = [];
+                for (const k of keys) {
+                    if (k.kind === 'text') order.push(['_sort.' + camel(k.field), k.desc ? -1 : 1]);
+                    order.push([camel(k.field), k.desc ? -1 : 1]);
+                }
+                if (!keys.some((k) => k.field === plan.key && !k.desc)) order.push([camel(plan.key), 1]);
+                const text = (o: [string, number][]) => '{ ' + o.map(([f, d]) => q(f) + ': ' + d).join(', ') + ' }';
+                const index = text(order);
+                if (seen.has(index)) continue;
+                seen.add(index);
+                seen.add(text(order.map(([f, d]) => [f, -d])));
+                out.push(index);
+            }
+        }
+
+        return out;
+    }
+
+    /** The fields the read model's query constraints and lookups filter on, each to lead an index. */
+    private indexedFields(context: BoundedContext, readModel: ReadModel): string[] {
+        const plans = context.queries
+            .filter((query) => query.readModel === readModel.name)
+            .map((query) => this.plans.get(query))
+            .filter((plan): plan is QueryPlan => plan !== undefined);
+
+        return indexedFields(plans, readModel.paradigm === 'search-index');
+    }
+
+    /** Sort copies and search words a read model keeps out of sight (0008 §6, 0009 §8), or null. */
+    private hiddenSpec(
+        context: BoundedContext,
+        readModel: ReadModel,
+    ): { sortFields: string[]; search: SearchPlan | null } | null {
+        const sortFields = new Set<string>();
+        for (const query of context.queries) {
+            const plan = this.plans.get(query);
+            if (plan === undefined || query.readModel !== readModel.name) {
+                continue;
+            }
+            for (const sort of plan.sorts) {
+                for (const key of sort.keys) {
+                    if (key.kind === 'text') {
+                        sortFields.add(key.field);
+                    }
+                }
+            }
+        }
+        const search = searchConfig(readModel);
+        const searched = search !== null && search.fields.length > 0 &&
+            context.queries.some((query) => query.readModel === readModel.name && this.plans.has(query));
+        if (sortFields.size === 0 && !searched) {
+            return null;
+        }
+
+        return { sortFields: [...sortFields], search: searched ? search : null };
+    }
+
+    private emitHidden(project: GeneratedProject, context: BoundedContext, readModel: ReadModel): void {
+        const spec = this.hiddenSpec(context, readModel);
+        if (spec === null) {
+            return;
+        }
+        const base = this.readBase(context, readModel) + '/projections/' + camel(readModel.name);
+        project.add(
+            base + '.hidden.ts',
+            this.file(
+                hiddenModule(
+                    readModel,
+                    this.primaryKey(readModel),
+                    spec.sortFields,
+                    spec.search,
+                    base + '.hidden.ts',
+                    base + '.collection.ts',
+                ),
+            ),
+        );
     }
 
     /** The body of one `if (isXEvent(event)) { ... }` projection branch. */
@@ -772,6 +1579,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         pk: string,
         isAnchor: boolean,
         type: string,
+        hidden: boolean,
     ): string[] {
         const repoVar = camel(readModel.name) + 'Repository';
         const aggregate = this.aggregateOf(context, event.aggregate);
@@ -784,27 +1592,18 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         // aggregate id collides every row of one aggregate onto a single key.
         const keyCamel = event.data.has(pk) ? pkCamel : idCamel;
 
+        const searched = this.hiddenSpec(context, readModel)?.search != null;
+        const rowFilter = '{ ' + pkCamel + ': event.data.' + keyCamel + ' }';
         if (!isAnchor && event.lifecycle === 'delete') {
-            return [
-                '        const existing = await ' + repoVar + '.findOne({',
-                '            filter: { ' + pkCamel + ': event.data.' + keyCamel + ' },',
-                '        }).catch(() => null);',
-                '        if (existing) {',
-                '            await ' + repoVar + '.deleteOne({ item: existing });',
-                '        }',
-            ];
+            const drop = repoVar + '.deleteRow(' + rowFilter + ', Number(event.id))';
+            // The vocabulary of a searched row follows the row: it loses the words no other row holds.
+            return searched
+                ? ['        await write' + type + 'Words(event.data.' + keyCamel + ', () => ' + drop + ');']
+                : ['        await ' + drop + ';'];
         }
 
         if (isAnchor) {
             const out = [
-                // Replace semantics: re-emitting an anchor for an existing key (re-invite,
-                // re-verify) must not duplicate the row.
-                '        const stale = await ' + repoVar + '.findOne({',
-                '            filter: { ' + pkCamel + ': event.data.' + keyCamel + ' },',
-                '        }).catch(() => null);',
-                '        if (stale) {',
-                '            await ' + repoVar + '.deleteOne({ item: stale });',
-                '        }',
                 '        const item: ' + type + ' = {',
                 '            _id: new ObjectId().toString(),',
                 '            revision: event.id,',
@@ -823,7 +1622,22 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 }
             }
             out.push('        };');
-            out.push('        await ' + repoVar + '.insertOne({ item });');
+            // Replace semantics: re-emitting an anchor for an existing key (re-invite, re-verify) must not duplicate the row.
+            if (searched) {
+                out.push('        const hidden = ' + camel(readModel.name) + 'HiddenOf(item);');
+                out.push('        await write' + type + 'Words(');
+                out.push('            event.data.' + keyCamel + ',');
+                out.push(
+                    '            () => ' + repoVar + '.replaceRow(' + rowFilter + ', item, Number(event.id), hidden),',
+                );
+                out.push('        );');
+
+                return out;
+            }
+            out.push(
+                '        await ' + repoVar + '.replaceRow(' + rowFilter + ', item, Number(event.id)' +
+                    (hidden ? ', ' + camel(readModel.name) + 'HiddenOf(item)' : '') + ');',
+            );
 
             return out;
         }
@@ -839,18 +1653,17 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         }
 
         const out = [
-            '        await ' + repoVar + '.updateOne({',
-            '            filter: { ' + pkCamel + ': event.data.' + keyCamel + ' },',
-            '            update: {',
-            '                $set: {',
-            '                    revision: event.id,',
+            '        await ' + repoVar + '.updateRow(',
+            '            { ' + pkCamel + ': event.data.' + keyCamel + ' },',
+            '            {',
+            '                revision: event.id,',
         ];
         for (const set of sets) {
-            out.push(set);
+            out.push(set.slice(4));
         }
-        out.push('                },');
         out.push('            },');
-        out.push('        });');
+        out.push('            Number(event.id),');
+        out.push('        );');
 
         return out;
     }
@@ -860,6 +1673,24 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
     private emitQuery(project: GeneratedProject, context: BoundedContext, query: Query): void {
         const readModel = context.readModel(query.readModel);
         if (readModel === null) {
+            return;
+        }
+        const plan = this.plans.get(query);
+        if (plan !== undefined) {
+            const file = this.readBaseFor(context, readModel) + '/queries/' + camel(query.name) + '.query.ts';
+            project.add(
+                file,
+                this.file(plannedQueryModule({
+                    query,
+                    readModel,
+                    plan,
+                    queryType: this.queryType(context, query),
+                    file,
+                    collectionFile: this.readBase(context, readModel) + '/projections/' + camel(readModel.name) +
+                        '.collection.ts',
+                })),
+            );
+
             return;
         }
         const repoVar = camel(readModel.name) + 'Repository';
@@ -918,7 +1749,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         const register = 'register' + ctx + 'Queries';
         const queries = this.resolvableQueries(context);
 
-        const lines = ["import { getRouter } from '@nimbus-cqrs/core';"];
+        const lines = queries.length > 0 ? ["import { getRouter } from '@nimbus-cqrs/core';"] : [];
         for (const [query, readModel] of queries) {
             const fn = camel(query.name);
             const queryConst = snake(query.name).toUpperCase() + '_QUERY_TYPE';
@@ -931,8 +1762,10 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         }
         lines.push('');
         lines.push('export const ' + register + ' = () => {');
-        lines.push("    const router = getRouter('queryRouter');");
-        lines.push('');
+        if (queries.length > 0) {
+            lines.push("    const router = getRouter('queryRouter');");
+            lines.push('');
+        }
         for (const [query] of queries) {
             const fn = camel(query.name);
             const queryConst = snake(query.name).toUpperCase() + '_QUERY_TYPE';
@@ -952,8 +1785,12 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         const queries = this.resolvableQueries(context);
 
         const lines = [
-            "import { createQuery, getRouter } from '@nimbus-cqrs/core';",
-            "import { getCorrelationId } from '@nimbus-cqrs/hono';",
+            ...(queries.length > 0
+                ? [
+                    "import { createQuery, getRouter } from '@nimbus-cqrs/core';",
+                    "import { getCorrelationId } from '@nimbus-cqrs/hono';",
+                ]
+                : []),
             "import { Hono } from 'hono';",
         ];
         for (const [query, readModel] of queries) {
@@ -980,7 +1817,9 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('        type: ' + queryConst + ',');
             lines.push('        source: ' + q(source) + ',');
             lines.push('        correlationid: correlationId,');
-            if (byId) {
+            if (this.plans.has(query)) {
+                lines.push('        data: { params: c.req.queries() },');
+            } else if (byId) {
                 lines.push("        data: { id: c.req.query('id') ?? '' },");
             } else {
                 lines.push('        data: {},');
@@ -1013,7 +1852,9 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 continue;
             }
 
-            const fn = camel(policy.name) + 'Policy';
+            const fn = 'on' + studly(policy.name);
+            const keyFn = 'key' + studly(policy.name);
+            const subscriptionId = 'policy_' + snake(policy.name) + '_1';
             const eventClass = studly(event.name);
             const cmdClass = studly(command.name);
             const cmdConst = snake(command.name).toUpperCase() + '_COMMAND_TYPE';
@@ -1024,6 +1865,8 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             const lines = [
                 "import { createCommand, getLogger, getRouter } from '@nimbus-cqrs/core';",
                 ...this.policyStoreImports(),
+                "import { classify } from '../shared/failure.ts';",
+                "import { type Caused, causationId } from '../shared/reaction.ts';",
                 'import {',
                 '    is' + eventClass + 'Event,',
                 '    ' + eventClass + 'Event,',
@@ -1045,28 +1888,34 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 '        return;',
                 '    }',
                 '',
-                '    const command = createCommand<' + cmdClass + 'Command>({',
+                '    const command = createCommand<Caused<' + cmdClass + 'Command>>({',
                 '        type: ' + cmdConst + ',',
                 '        source: ' + q(source) + ',',
                 '        correlationid: event.correlationid,',
+                // 1002 section 9: the write side finds this command again when the event is handled twice.
+                '        causationid: causationId(' + q(subscriptionId) + ', event.id, 0),',
                 '        data: {',
             ];
             // A declared mapping (proposal 0005) wins per field; the rest falls back to the
             // convention below, which is what that proposal documents as the default.
             const mapping = policy.mapping === '' ? new Map() : parseMapping(policy.mapping);
+            /** What the event gives a command field, or null when nothing does and the default stands in. */
+            const fromEvent = (name: string): string | null => {
+                const assigned = mapping.get(name);
+                if (assigned !== undefined) {
+                    return compileFeelToTs(assigned, 'event.data');
+                }
+                if (name === targetIdName) {
+                    return 'event.data.' + handleIdCamel;
+                }
+
+                return event.data.has(name) ? 'event.data.' + camel(name) : null;
+            };
 
             for (const field of command.data) {
-                const fieldCamel = camel(field.name);
-                const assigned = mapping.get(field.name);
-                if (assigned !== undefined) {
-                    lines.push('            ' + fieldCamel + ': ' + compileFeelToTs(assigned, 'event.data') + ',');
-                } else if (field.name === targetIdName) {
-                    lines.push('            ' + fieldCamel + ': event.data.' + handleIdCamel + ',');
-                } else if (event.data.has(field.name)) {
-                    lines.push('            ' + fieldCamel + ': event.data.' + fieldCamel + ',');
-                } else {
-                    lines.push('            ' + fieldCamel + ': ' + defaultLiteral(field) + ',');
-                }
+                lines.push(
+                    '            ' + camel(field.name) + ': ' + (fromEvent(field.name) ?? defaultLiteral(field)) + ',',
+                );
             }
             lines.push('        },');
             lines.push('    });');
@@ -1074,13 +1923,54 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             lines.push('    try {');
             lines.push("        await getRouter('commandRouter').route(command);");
             lines.push('    } catch (error) {');
-            lines.push('        getLogger().error({');
+            lines.push(
+                '        // A domain refusal is final after one send; a lost race retries, anything else counts.',
+            );
+            lines.push("        if (classify(error) !== 'refusal') {");
+            lines.push('            throw error;');
+            lines.push('        }');
+            lines.push('        getLogger().warn({');
             lines.push('            category: ' + q(fn) + ',');
-            lines.push('            message: `Policy failed to dispatch ' + command.name + '`,');
+            lines.push(
+                '            message: `' + command.name + ' ${command.causationid} refused, the reaction is done`,',
+            );
             lines.push('            error: error as Error,');
             lines.push('        });');
             lines.push('    }');
             lines.push('};');
+            lines.push('');
+            // 1002 section 9: a policy is ordered by the aggregate its command acts on, not by the event's subject.
+            const identity = [...command.data].find((field) => field.name === emitAgg.identityField);
+            if (identity === undefined) {
+                lines.push(
+                    '/** The command mints its target, a subject no other event acts on: order holds per source subject. */',
+                );
+                lines.push(
+                    'export const ' + keyFn + ' = (' + this.storeEventVar() + ': ' + this.storeEventType() +
+                        '): string => ' + this.rowKeyFallback() + ';',
+                );
+            } else {
+                lines.push(
+                    '/** The aggregate the command acts on: its events are handled in stream order, other targets side by side. */',
+                );
+                lines.push(
+                    'export const ' + keyFn + ' = (' + this.storeEventVar() + ': ' + this.storeEventType() +
+                        '): string => {',
+                );
+                lines.push(
+                    '    const event = ' + this.toNimbusEventFn() + '<' + eventClass + 'Event>(' +
+                        this.storeEventVar() + ');',
+                );
+                lines.push('    if (!is' + eventClass + 'Event(event)) {');
+                lines.push('        return ' + this.rowKeyFallback() + ';');
+                lines.push('    }');
+                lines.push('');
+                // The same value the command above carries as its identity.
+                lines.push(
+                    '    return String(' + (fromEvent(identity.name) ?? defaultLiteral(identity)) + ');',
+                );
+                lines.push('};');
+            }
 
             project.add('src/policies/' + camel(policy.name) + '.policy.ts', this.file(lines));
         }
@@ -1242,6 +2132,11 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
             const queries: unknown[] = [];
             for (const query of context.queries) {
+                const plan = this.plans.get(query);
+                if (plan !== undefined) {
+                    queries.push(this.plannedCatalogEntry(base, query, plan));
+                    continue;
+                }
                 const params: unknown[] = [];
                 for (const field of query.parameters) {
                     params.push({ name: camel(field.name), type: field.jsonType });
@@ -1319,10 +2214,74 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             });
         }
 
-        const json = JSON.stringify({ domain: model.domain, contexts: contexts }, null, 4);
+        // Policies are first-class model reactions, just like the policy.* entries in modules.json.
+        // Keep them at the document root because they are not owned by one bounded-context catalog.
+        const catalog: Record<string, unknown> = {
+            domain: model.domain,
+            contexts: contexts,
+            policies: [...model.policies].map((policy) => policy.name).sort(),
+        };
+        if (this.wiring !== null) catalog['externalSystems'] = this.externalCatalog(model, this.wiring);
+        const json = JSON.stringify(catalog, null, 4);
 
         return "// The app's model catalog for the 0004 domain-console contract (GET /_dev/catalog).\n" +
             'export const catalog = ' + json + ';\n';
+    }
+
+    /** 0010 §4: per system its direction and wired state, so a reader sees every door the domain has. */
+    private externalCatalog(model: Model, wiring: WiringPlan): unknown[] {
+        return model.externalSystems.map((system) => {
+            const planned = wiring.systems.find((s) => s.name === system.name);
+            return {
+                name: system.name,
+                direction: system.direction,
+                calls: (planned?.calls ?? []).map((c) => ({
+                    capability: c.capability,
+                    method: c.method,
+                    path: c.path,
+                })),
+                stubs: planned?.stubs ?? [],
+                routes: wiring.routes
+                    .filter((r) => r.system === system.name)
+                    .map((r) => ({ capability: r.capability, path: r.path, command: r.command.name })),
+            };
+        });
+    }
+
+    /** 0008 §5 and 0009 §7: a query's catalog entry with its parameter limits and search settings. */
+    private plannedCatalogEntry(base: string, query: Query, plan: QueryPlan): Record<string, unknown> {
+        const entry: Record<string, unknown> = {
+            name: query.name,
+            path: base + '/' + query.name,
+            kind: plan.list ? 'list' : 'get',
+            params: plan.params.map((p) => ({
+                name: camel(p.name),
+                type: p.type,
+                required: p.required,
+                default: p.default ?? null,
+                maximum: p.maximum ?? null,
+                enum: p.enum ?? null,
+            })),
+            readModel: query.readModel,
+        };
+        if (plan.search !== null && plan.list) {
+            const s = plan.search;
+            entry['search'] = {
+                fields: s.fields.map((f) => ({ name: camel(f.name), weight: f.weight })),
+                settings: {
+                    prefix: s.prefix,
+                    typos: s.typos,
+                    secondSpelling: s.second,
+                    synonyms: s.synonyms,
+                    stemming: s.stemming ? 'light' : 'off',
+                    prefixes: s.branchFields,
+                },
+                facets: s.facets.map(camel),
+                near: s.near,
+            };
+        }
+
+        return entry;
     }
 
     /**
@@ -1436,58 +2395,27 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
             'export const bpmnSource = ' + JSON.stringify(bpmnSource) + ';\n';
     }
 
-    protected devHttpTs(): string {
-        return `import { isEventData, readEvents } from '@nimbus-cqrs/eventsourcingdb';
-import { Hono } from 'hono';
+    private devHttpTs(): string {
+        return `import { type Context, Hono } from 'hono';
+import { recent } from '../eventstore/store.ts';
 import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
 // Dev-only window onto the app for an external domain console (0004): the
 // model catalog, the authoring BPMN and the raw event stream. Not part of
-// the domain API — never expose it in production.
+// the domain API, never expose it in production.
 const httpDevRouter = new Hono();
 
-httpDevRouter.get('/_dev/catalog', (c) => {
-    return c.json(catalog);
-});
+const devCatalog = (c: Context) => c.json(catalog);
 
-httpDevRouter.get('/_dev/bpmn', (c) => {
-    return c.body(bpmnSource, 200, { 'Content-Type': 'application/xml' });
-});
+const devBpmn = (c: Context) => c.body(bpmnSource, 200, { 'Content-Type': 'application/xml' });
 
-type DevEventRow = {
-    id: string;
-    aggregate: string;
-    aggregate_id: string;
-    playhead: null;
-    event: string;
-    payload: unknown;
-    recorded_on: string;
-};
+// Newest 50 events, in the uniform 0004 row shape.
+const devEvents = async (c: Context) => c.json(await recent(50));
 
-httpDevRouter.get('/_dev/events', async (c) => {
-    // Newest 50 events, mapped to the uniform 0004 row shape. EventSourcingDB
-    // has no per-subject playhead, so that field stays null.
-    const rows: DevEventRow[] = [];
-    for await (const event of readEvents('/', { recursive: true })) {
-        const segments = event.subject.split('/');
-        rows.push({
-            id: event.id,
-            aggregate: segments[1] ?? '',
-            aggregate_id: segments[segments.length - 1] ?? '',
-            playhead: null,
-            event: event.type,
-            payload: isEventData(event.data) ? event.data.payload : event.data,
-            recorded_on: event.time.toISOString(),
-        });
-        if (rows.length > 50) {
-            rows.shift();
-        }
-    }
-    rows.reverse();
-
-    return c.json(rows);
-});
+httpDevRouter.get('/_dev/catalog', devCatalog);
+httpDevRouter.get('/_dev/bpmn', devBpmn);
+httpDevRouter.get('/_dev/events', devEvents);
 
 export default httpDevRouter;
 `;
@@ -1503,7 +2431,7 @@ export default httpDevRouter;
             }
 
             const stateType = studly(aggregate.name) + 'State';
-            const reducer = 'applyEventTo' + stateType;
+            const reducer = 'evolve';
             const idProp = camel(aggregate.identityField);
             const core = '../../src/write/' + aggregate.boundedContext + '/' + aggregate.name + '/core';
 
@@ -1570,7 +2498,7 @@ export default httpDevRouter;
             }
             for (const [fn, command] of [...commandFns].sort((a, b) => a[0].localeCompare(b[0]))) {
                 lines.push('import {');
-                lines.push('    ' + fn + ',');
+                lines.push('    decide' + studly(command.name) + ',');
                 lines.push('    ' + snake(command.name).toUpperCase() + '_COMMAND_TYPE,');
                 lines.push('    ' + studly(command.name) + 'Command,');
                 lines.push("} from '" + core + '/commands/' + fn + ".command.ts';");
@@ -1604,7 +2532,6 @@ export default httpDevRouter;
     ): string[] {
         const id = this.scenarioId(aggregate, scenario, event);
         const subject = this.subjectRoot(aggregate) + '/' + id;
-        const fn = camel(command.name);
         const cmdConst = snake(command.name).toUpperCase() + '_COMMAND_TYPE';
         const cmdType = studly(command.name) + 'Command';
 
@@ -1646,9 +2573,9 @@ export default httpDevRouter;
 
         // Assert: the emitted events, or a thrown domain rejection (409).
         if (scenario.isRejection()) {
-            lines.push('    assertThrows(() => ' + fn + '(state, command));');
+            lines.push('    assertThrows(() => decide' + studly(command.name) + '(state, command));');
         } else {
-            lines.push('    const events = ' + fn + '(state, command);');
+            lines.push('    const events = decide' + studly(command.name) + '(state, command);');
             lines.push('    assertEquals(events.length, ' + scenario.thenEvents.length + ');');
             // Subset-match each emitted event on the scenario-declared fields only:
             // the event also carries codegen-set fields (status transitions, defaulted
@@ -1722,83 +2649,22 @@ export default httpDevRouter;
         project.add('Dockerfile', this.dockerfile());
         project.add('compose.yaml', this.composeYaml(appName));
         project.add('README.md', this.appReadme(appName));
-        project.add('src/mongodb.ts', this.mongoTs(appName));
+        project.add('src/mongodb.ts', this.mongoTs(appName, model));
         project.add('src/http.ts', this.httpTs());
         project.add('src/otel.ts', this.otelTs(appName));
         project.add('src/main.ts', this.mainTs());
+        project.add('src/workers.ts', this.workersTs());
+        project.add('src/worker.ts', this.workerTs());
+        project.add('src/readiness.ts', this.readinessTs());
+        project.add('src/names.ts', this.namesTs(model));
+        project.add('src/wiring.ts', this.wiringTs(model));
+        project.add('src/events.ts', this.eventsTs(model));
+        for (const [name, path] of SHARED_RUNTIME) project.add(path, runtimeFile(name));
         this.emitStoreBootstrap(project, model);
     }
 
-    private eventSourcingDbTs(model: Model): string {
-        const observers: { subject: string; handler: string; lowerBound: string | null }[] = [];
-        const imports = [
-            "import { setupEventSourcingDBClient } from '@nimbus-cqrs/eventsourcingdb';",
-            "import { getEnv } from '@nimbus-cqrs/utils';",
-        ];
-
-        for (const context of model.boundedContexts) {
-            for (const readModel of context.readModels) {
-                const type = studly(readModel.name);
-                const rel = './read/' + context.name + '/' + this.readModelDir(context, readModel) + '/projections/' +
-                    camel(readModel.name) + '.projection.ts';
-                imports.push('import {');
-                imports.push('    get' + type + 'ProjectionLowerBound,');
-                imports.push('    project' + type + ',');
-                imports.push("} from '" + rel + "';");
-                observers.push({
-                    subject: this.projectionSubject(context, readModel),
-                    handler: 'project' + type,
-                    lowerBound: 'get' + type + 'ProjectionLowerBound',
-                });
-            }
-        }
-        for (const policy of model.policies) {
-            const handleAgg = model.aggregate(policy.handleContext, policy.handleAggregate);
-            const emitAgg = model.aggregate(policy.emitContext, policy.emitAggregate);
-            if (
-                handleAgg === null || emitAgg === null ||
-                handleAgg.event(policy.handleEvent) === null ||
-                this.commandOf(emitAgg, policy.emitCommand) === null
-            ) {
-                continue;
-            }
-            const fn = camel(policy.name) + 'Policy';
-            imports.push('import { ' + fn + " } from './policies/" + camel(policy.name) + ".policy.ts';");
-            observers.push({
-                subject: this.subjectRoot(handleAgg),
-                handler: fn,
-                lowerBound: null,
-            });
-        }
-
-        const lines = [...imports];
-        lines.push('');
-        lines.push('export const initEventSourcingDB = async () => {');
-        lines.push("    const env = getEnv({ variables: ['ESDB_URL', 'ESDB_API_TOKEN'] });");
-        lines.push('');
-        lines.push('    await setupEventSourcingDBClient({');
-        lines.push('        url: new URL(env.ESDB_URL),');
-        lines.push('        apiToken: env.ESDB_API_TOKEN,');
-        lines.push('        eventObservers: [');
-        for (const observer of observers) {
-            lines.push('            {');
-            lines.push('                subject: ' + q(observer.subject) + ',');
-            lines.push('                recursive: true,');
-            lines.push('                eventHandler: ' + observer.handler + ',');
-            if (observer.lowerBound !== null) {
-                lines.push('                // deno-lint-ignore no-explicit-any');
-                lines.push('                lowerBound: await ' + observer.lowerBound + '() as any,');
-            }
-            lines.push('            },');
-        }
-        lines.push('        ],');
-        lines.push('    });');
-        lines.push('};');
-
-        return this.file(lines);
-    }
-
-    protected mainTs(): string {
+    /** One entry point for every role (1001 M16): `api` serves HTTP, `worker` runs the feeds, `all` both. */
+    private mainTs(): string {
         return `import './otel.ts';
 import {
     getLogger,
@@ -1808,11 +2674,184 @@ import {
     setupLogger,
 } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
 import '@std/dotenv/load';
 import process from 'node:process';
-import { initEventSourcingDB } from './eventsourcingdb.ts';
+import { close as closeEventStore, connect } from './eventstore/store.ts';
 import { startHttpServer } from './http.ts';
+import { ensureIndexes, initMongoDB } from './mongodb.ts';
+import { initQueryRouter } from './read/queryRouter.ts';
+import { atBoot, probeStores, role } from './shared/boot.ts';
+import { startWorker } from './wiring.ts';
+import { startHttpWorkers } from './workers.ts';
+import { initCommandRouter } from './write/commandRouter.ts';
+
+setupLogger({
+    logLevel: parseLogLevel(process.env.LOG_LEVEL),
+    formatter: process.env.LOG_FORMAT === 'pretty'
+        ? prettyLogFormatter
+        : jsonLogFormatter,
+    useConsoleColors: process.env.LOG_FORMAT === 'pretty',
+});
+
+const appRole = role();
+
+connect();
+initMongoDB();
+await probeStores();
+await atBoot('readStore indexes', ensureIndexes);
+
+// Routers must exist before the feeds start (policies and process managers send commands).
+initCommandRouter();
+initQueryRouter();
+
+if (appRole !== 'api') {
+    await startWorker();
+}
+
+// With HTTP workers the main isolate keeps its loop for commits and, in role all, the feeds.
+const workers = appRole === 'worker' ? [] : startHttpWorkers();
+const server = appRole === 'worker' || workers.length > 0 ? null : startHttpServer();
+
+const shutdown = async (signal: string) => {
+    getLogger().info({ message: \`Received \${signal}, shutting down...\` });
+    for (const worker of workers) worker.terminate();
+    await server?.shutdown();
+    await closeEventStore();
+    await getMongoConnectionManager('default').close();
+    process.exit(0);
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+`;
+    }
+
+    /** Store wiring of each HTTP isolate in the main isolate. */
+    protected workerHooks(): { imports: string[]; onWorker: string[] } {
+        return { imports: [], onWorker: [] };
+    }
+
+    /** Starts the HTTP isolates beside the main one; one deno isolate runs JavaScript on one core. */
+    private workersTs(): string {
+        const hooks = this.workerHooks();
+        return `import { getLogger } from '@nimbus-cqrs/core';
+import process from 'node:process';
+${hooks.imports.map((line) => line + '\n').join('')}import { gatherListening } from './readiness.ts';
+
+// HTTP_WORKERS isolates serve requests beside the main one. Default: one per core of the container's
+// own share (APP_CPUS), at most 8 in all, never the host core count.
+export const httpWorkerCount = (): number => {
+    const raw = process.env.HTTP_WORKERS;
+    if (raw !== undefined && raw !== '') {
+        return Math.max(0, Number.parseInt(raw) || 0);
+    }
+
+    const cpus = Number.parseFloat(process.env.APP_CPUS ?? '') || 1;
+    return Math.max(0, Math.min(Math.ceil(cpus), 8) - 1);
+};
+
+export const startHttpWorkers = (): Worker[] => {
+    const count = httpWorkerCount();
+    const workers = Array.from({ length: count }, (_, i) => {
+        const worker = new Worker(new URL('./worker.ts', import.meta.url).href, {
+            type: 'module',
+            name: 'http-' + (i + 1),
+        });
+        worker.onerror = (event) => {
+            event.preventDefault();
+            getLogger().error({
+                category: 'HttpWorkers',
+                message: \`HTTP worker \${i + 1} failed: \${event.message}\`,
+            });
+        };
+${hooks.onWorker.map((line) => '        ' + line + '\n').join('')}
+        return worker;
+    });
+    gatherListening(workers);
+
+    return workers;
+};
+`;
+    }
+
+    /**
+     * Readiness: every HTTP isolate listens, and every subscription has its start fixed (the worker does that), so
+     * no command is taken before a feed that starts at the end knows where that end is.
+     */
+    private readinessTs(): string {
+        return `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
+import { getEnv } from '@nimbus-cqrs/utils';
+import { SUBSCRIPTION_IDS } from './names.ts';
+
+const scope = globalThis as unknown as {
+    postMessage(message: unknown): void;
+    addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+};
+
+// The main isolate serves alone without workers, so it is ready as soon as it listens.
+let listening = true;
+let worker = false;
+let started = SUBSCRIPTION_IDS.length === 0;
+
+const subscriptionsStarted = async (): Promise<boolean> => {
+    if (started) return true;
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+    const fixed = await db.collection<{ _id: string }>('subscriptions').countDocuments({ _id: { $in: [...SUBSCRIPTION_IDS] } });
+    started = fixed === SUBSCRIPTION_IDS.length;
+    return started;
+};
+
+/** Ready for traffic: every isolate listens and every subscription knows where it starts. */
+export const isReady = async (): Promise<boolean> => listening && await subscriptionsStarted().catch(() => false);
+
+/** Ready to answer /health: every isolate listens. */
+export const isListening = (): boolean => listening;
+
+/** In an HTTP worker, before it listens: not ready until every HTTP isolate listens. */
+export const awaitAllListening = (): void => {
+    listening = false;
+    worker = true;
+    scope.addEventListener('message', (event: MessageEvent) => {
+        if (event.data?.allListening === true) listening = true;
+    });
+};
+
+export const reportListening = (): void => {
+    if (worker) scope.postMessage({ listening: true });
+};
+
+/** In the main isolate: tells every worker once the last of them listens. */
+export const gatherListening = (workers: Worker[]): void => {
+    let count = 0;
+    for (const each of workers) {
+        each.addEventListener('message', (event: MessageEvent) => {
+            if (event.data?.listening !== true || ++count < workers.length) return;
+            for (const other of workers) other.postMessage({ allListening: true });
+        });
+    }
+};
+`;
+    }
+
+    /** Store lines of one HTTP isolate, after the routers. */
+    protected isolateStoreLines(): string[] {
+        return ['connect();'];
+    }
+
+    /** One HTTP isolate: routers and stores, no subscriptions. */
+    private workerTs(): string {
+        return `import './otel.ts';
+import {
+    jsonLogFormatter,
+    parseLogLevel,
+    prettyLogFormatter,
+    setupLogger,
+} from '@nimbus-cqrs/core';
+import process from 'node:process';
+import { ${this.isolateStoreImports().join(', ')} } from './eventstore/store.ts';
+import { startHttpServer } from './http.ts';
+import { awaitAllListening } from './readiness.ts';
 import { initMongoDB } from './mongodb.ts';
 import { initQueryRouter } from './read/queryRouter.ts';
 import { initCommandRouter } from './write/commandRouter.ts';
@@ -1825,47 +2864,19 @@ setupLogger({
     useConsoleColors: process.env.LOG_FORMAT === 'pretty',
 });
 
-// Wait for EventSourcingDB to accept connections before wiring observers.
-const waitForEventSourcingDB = async () => {
-    const env = getEnv({ variables: ['ESDB_URL', 'ESDB_API_TOKEN'] });
-    for (let attempt = 1; attempt <= 60; attempt++) {
-        try {
-            const res = await fetch(new URL('/api/v1/ping', env.ESDB_URL), {
-                headers: { authorization: \`Bearer \${env.ESDB_API_TOKEN}\` },
-            });
-            if (res.ok) {
-                return;
-            }
-        } catch (_error) {
-            // not ready yet
-        }
-        getLogger().info({ message: \`Waiting for EventSourcingDB (\${attempt})...\` });
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
-    throw new Error('EventSourcingDB did not become ready in time');
-};
-
 initMongoDB();
-
-// Routers must exist before observers (policies dispatch commands).
 initCommandRouter();
 initQueryRouter();
+${this.isolateStoreLines().join('\n')}
 
-await waitForEventSourcingDB();
-await initEventSourcingDB();
-
-const server = startHttpServer();
-
-const shutdown = async (signal: string) => {
-    getLogger().info({ message: \`Received \${signal}, shutting down...\` });
-    await server.shutdown();
-    await getMongoConnectionManager('default').close();
-    process.exit(0);
-};
-
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+awaitAllListening();
+startHttpServer();
 `;
+    }
+
+    /** The store functions one HTTP isolate calls. */
+    protected isolateStoreImports(): string[] {
+        return ['connect'];
     }
 
     private otelTs(appName: string): string {
@@ -1927,22 +2938,32 @@ if (endpoint) {
 `;
     }
 
-    protected httpTs(): string {
-        return `import { getLogger } from '@nimbus-cqrs/core';
-import { getEventSourcingDBClient } from '@nimbus-cqrs/eventsourcingdb';
+    /** The /health status key the previous release gave the event store. */
+    protected legacyEventStoreHealthKey(): string {
+        return 'eventSourcingDB';
+    }
+
+    private httpTs(): string {
+        return `import { Exception, getLogger } from '@nimbus-cqrs/core';
 import {
     correlationId,
     getCorrelationId,
     handleError,
     logger,
 } from '@nimbus-cqrs/hono';
-import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
-import { Hono } from 'hono';
+import { type Context, Hono, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
 import httpDevRouter from './dev/http.ts';
+import { probe as probeEventStore } from './eventstore/store.ts';
+import { PROCESS_MANAGERS, SUBSCRIPTION_IDS } from './names.ts';
+import { isListening, isReady, reportListening } from './readiness.ts';
 import httpQueryRouter from './read/http.ts';
+import { probeReadStore } from './shared/boot.ts';
+import { healthReport } from './shared/health.ts';
+import { classify, describe } from './shared/failure.ts';
+import { statuses } from './shared/registry.ts';
 import httpCommandRouter from './write/http.ts';
 
 export const app = new Hono();
@@ -1952,26 +2973,79 @@ app.use(logger({ enableTracing: true, tracerName: 'api' }));
 app.use(cors());
 app.use(secureHeaders({ crossOriginResourcePolicy: 'cross-origin' }));
 
-app.get('/health', async (c) => {
-    const mongoDbHealth = await getMongoConnectionManager().healthCheck();
+// Readiness waits for every HTTP isolate: connections opened earlier would stay on the few that listen.
+app.use('/health', async (c: Context, next: Next) => isListening() ? await next() : c.text('starting', 503));
+app.use('/_dev/catalog', async (c: Context, next: Next) => await isReady() ? await next() : c.text('starting', 503));
 
-    let eventSourcingDBHealth = 'OK';
+// A store that takes the connection but never answers must not hold /health past its caller's deadline.
+const HEALTH_READ_DEADLINE_MS = 2000;
+
+const within = <T>(read: () => Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('no answer within the health deadline')), HEALTH_READ_DEADLINE_MS);
+    });
+    return Promise.race([read(), deadline]).finally(() => clearTimeout(timer));
+};
+
+const answers = async (probe: () => Promise<void>): Promise<'OK' | 'ERROR'> => {
     try {
-        await getEventSourcingDBClient().ping();
+        await within(probe);
+        return 'OK';
     } catch (_error) {
-        eventSourcingDBHealth = 'ERROR';
+        return 'ERROR';
     }
+};
+
+const UNREAD = {
+    status: { subscriptions: 'ERROR', processes: 'ERROR' },
+    haltedSubscriptions: [],
+    haltedProcesses: [],
+    degraded: [],
+};
+
+// Read from the stores, never from a process's memory: the worker runs the feeds, this role only reads.
+const health = async (c: Context) => {
+    const [eventStore, readStore, report] = await Promise.all([
+        answers(probeEventStore),
+        answers(probeReadStore),
+        within(() => healthReport(SUBSCRIPTION_IDS, PROCESS_MANAGERS)).catch(() => UNREAD),
+    ]);
 
     return c.json({
         timestamp: new Date().toISOString(),
         correlationId: getCorrelationId(c),
         status: {
             httpApi: 'OK',
-            mongoDb: mongoDbHealth.status === 'healthy' ? 'OK' : 'ERROR',
-            eventSourcingDB: eventSourcingDBHealth,
+            eventStore,
+            readStore,
+            subscriptions: report.status.subscriptions,
+            processes: report.status.processes,
+            // The keys of the previous release, kept for one more.
+            mongoDb: readStore,
+            ${this.legacyEventStoreHealthKey()}: eventStore,
         },
+        haltedSubscriptions: report.haltedSubscriptions,
+        haltedProcesses: report.haltedProcesses,
+        degraded: report.degraded,
     });
-});
+};
+
+// Every event subscription with its state; a halted one names the event it stopped at.
+const healthSubscriptions = async (c: Context) => {
+    try {
+        return c.json({ subscriptions: await within(() => statuses(SUBSCRIPTION_IDS)) });
+    } catch (error) {
+        return c.json({
+            error: 'SERVICE_UNAVAILABLE',
+            message: 'the read store gave no subscription states: ' + String(error),
+            details: { errorCode: 'STORE_UNAVAILABLE' },
+        }, 503);
+    }
+};
+
+app.get('/health', health);
+app.get('/health/subscriptions', healthSubscriptions);
 
 // Commands (POST) and queries (GET) share one /{context}/{action} space, so a
 // client can't tell which backend is behind it.
@@ -1981,33 +3055,104 @@ app.route('/', httpQueryRouter);
 // Dev-only 0004 surface for an external domain console.
 app.route('/', httpDevRouter);
 
-app.onError(handleError);
+// Every refusal names its errorCode (0004 envelope); the framework's own input check names only the kind.
+app.onError((error, c) => {
+    if (error instanceof Exception && typeof error.details?.errorCode !== 'string') {
+        error.details = { errorCode: error.name, ...error.details };
+    }
+    // A store that cannot answer in time fails the request as unavailable, never as a bare 500 (1002 section 10).
+    if (!(error instanceof Exception) && classify(error) === 'transient') {
+        return c.json({
+            error: 'SERVICE_UNAVAILABLE',
+            message: 'a store gave no answer in time: ' + describe(error),
+            details: { errorCode: 'STORE_UNAVAILABLE' },
+        }, 503);
+    }
+    if (error instanceof Exception) return handleError(error, c);
+    getLogger().critical({ category: 'HttpApi', message: 'An unhandled error occurred', error });
+    return c.json({
+        error: 'INTERNAL_SERVER_ERROR',
+        message: 'Internal server error',
+        details: { errorCode: 'INTERNAL_SERVER_ERROR' },
+    }, 500);
+});
 
 export const startHttpServer = () => {
     const env = getEnv({ variables: ['HTTP_PORT'] });
     const port = Number.parseInt(env.HTTP_PORT);
 
+    // Every HTTP isolate listens on the same port; the kernel spreads connections over them.
     return Deno.serve({
         hostname: '0.0.0.0',
         port,
+        reusePort: true,
         onListen: ({ port, hostname }) => {
             getLogger().info({
                 category: 'HttpApi',
                 message: \`Started HTTP API on http://\${hostname}:\${port}\`,
             });
+            reportListening();
         },
     }, app.fetch);
 };
 `;
     }
 
-    private mongoTs(appName: string): string {
+    private mongoTs(appName: string, model: Model): string {
         const name = this.slugify(appName);
+        const imports: string[] = [];
+        const definitions: string[] = [];
+        const reconciles: string[] = [];
+        for (const context of model.boundedContexts) {
+            for (const readModel of context.readModels) {
+                const collConst = snake(readModel.name).toUpperCase() + '_COLLECTION';
+                imports.push(
+                    'import { ' + collConst + " } from './" +
+                        this.readBase(context, readModel).slice('src/'.length) + '/projections/' +
+                        camel(readModel.name) + ".collection.ts';",
+                );
+                definitions.push('    ' + collConst + ',');
+                if (this.hiddenSpec(context, readModel)?.search != null) {
+                    const reconcile = 'reconcile' + studly(readModel.name) + 'Words';
+                    imports.push(
+                        'import { ' + reconcile + " } from './" +
+                            this.readBase(context, readModel).slice('src/'.length) +
+                            '/projections/' + camel(readModel.name) + ".hidden.ts';",
+                    );
+                    reconciles.push(reconcile);
+                }
+            }
+        }
+        for (const pm of this.processManagers) {
+            definitions.push('    {');
+            definitions.push('        name: ' + q('pm_' + pm.name.replaceAll('-', '_')) + ',');
+            definitions.push('        indexes: [');
+            definitions.push('            { key: { nextDue: 1 } },');
+            definitions.push(
+                // Halts are rare: /health reads the range beside null; named apart from the partial index of earlier releases.
+                "            { key: { halted: 1 }, name: 'halted_any' },",
+            );
+            definitions.push(
+                "            { key: { 'outbox.0': 1 }, partialFilterExpression: { 'outbox.0': { $exists: true } } },",
+            );
+            definitions.push('            { key: { parked: 1 }, partialFilterExpression: { parked: true } },');
+            definitions.push('        ],');
+            definitions.push('    },');
+            // Parked events of a halted instance, taken in log order after the repair.
+            definitions.push('    {');
+            definitions.push('        name: ' + q('pm_' + pm.name.replaceAll('-', '_') + '_inbox') + ',');
+            definitions.push('        indexes: [{ key: { instance: 1, position: 1 } }],');
+            definitions.push('    },');
+        }
 
-        return `import { setupMongoConnectionManager } from '@nimbus-cqrs/mongodb';
+        return `import {
+    getMongoConnectionManager,
+    MongoCollectionDefinition,
+    setupMongoConnectionManager,
+} from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
 import { ServerApiVersion } from 'mongodb';
-
+${imports.join('\n')}${imports.length > 0 ? '\n' : ''}
 export const initMongoDB = () => {
     const env = getEnv({ variables: ['MONGO_URL'] });
 
@@ -2016,6 +3161,7 @@ export const initMongoDB = () => {
         uri: env['MONGO_URL'],
         options: {
             appName: '${name}',
+            maxPoolSize: 100,
             serverApi: {
                 version: ServerApiVersion.v1,
                 strict: false,
@@ -2024,17 +3170,61 @@ export const initMongoDB = () => {
         },
     });
 };
+
+const COLLECTIONS: MongoCollectionDefinition[] = [
+${definitions.join('\n')}${definitions.length > 0 ? '\n' : ''}];
+
+/** Creates every declared index before the projections write; creating an existing one is a no-op. */
+export const ensureIndexes = async () => {
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+    for (const definition of COLLECTIONS) {
+        if ((definition.indexes ?? []).length === 0) {
+            continue;
+        }
+        // A conflict with an index already there is a configuration error at boot, never skipped.
+        await db.collection(definition.name).createIndexes(definition.indexes!);
+    }
+${reconciles.map((reconcile) => '    await ' + reconcile + '();\n').join('')}};
 `;
     }
 
-    protected denoJson(hasTests: boolean): string {
+    /** The packages the event store module needs beside the shared ones. */
+    protected storePackages(): Record<string, string> {
+        return {};
+    }
+
+    private denoJson(hasTests: boolean): string {
+        const packages: Record<string, string> = {
+            '@nimbus-cqrs/core': 'jsr:@nimbus-cqrs/core@^2.1.2',
+            '@nimbus-cqrs/hono': 'jsr:@nimbus-cqrs/hono@^2.1.2',
+            '@nimbus-cqrs/mongodb': 'jsr:@nimbus-cqrs/mongodb@^2.1.2',
+            '@nimbus-cqrs/utils': 'jsr:@nimbus-cqrs/utils@^2.1.2',
+            '@opentelemetry/api': 'npm:@opentelemetry/api@^1.9.1',
+            '@opentelemetry/context-async-hooks': 'npm:@opentelemetry/context-async-hooks@^2.1.0',
+            '@opentelemetry/core': 'npm:@opentelemetry/core@^2.1.0',
+            '@opentelemetry/exporter-metrics-otlp-http': 'npm:@opentelemetry/exporter-metrics-otlp-http@^0.205.0',
+            '@opentelemetry/exporter-trace-otlp-http': 'npm:@opentelemetry/exporter-trace-otlp-http@^0.205.0',
+            '@opentelemetry/resources': 'npm:@opentelemetry/resources@^2.1.0',
+            '@opentelemetry/sdk-metrics': 'npm:@opentelemetry/sdk-metrics@^2.1.0',
+            '@opentelemetry/sdk-trace-base': 'npm:@opentelemetry/sdk-trace-base@^2.1.0',
+            ...(hasTests ? { '@std/assert': 'jsr:@std/assert@^1.0.6' } : {}),
+            '@std/dotenv': 'jsr:@std/dotenv@^0.225.6',
+            '@std/ulid': 'jsr:@std/ulid@^1.0.0',
+            'hono': 'npm:hono@^4.12.23',
+            'mongodb': 'npm:mongodb@7.1.1',
+            'zod': 'npm:zod@^4.3.6',
+            ...this.storePackages(),
+        };
+        const imports = Object.keys(packages).sort().map((name) => '        ' + q2(name) + ': ' + q2(packages[name]));
         const testTask = hasTests ? ',\n        "test": "deno test -A"' : '';
-        const assertImport = hasTests ? '\n        "@std/assert": "jsr:@std/assert@^1.0.6",' : '';
         return `{
     "tasks": {
-        "dev": "deno run -A --watch src/main.ts",
-        "start": "deno run -A src/main.ts"${testTask}
+        "dev": "APP_ROLE=all deno run -A --watch src/main.ts",
+        "start": "deno run -A src/main.ts",
+        "ops": "deno run -A src/ops.ts"${testTask}
     },
+    "unstable": ["net"],
     "lint": { "include": ["src/"] },
     "fmt": {
         "include": ["src/"],
@@ -2045,42 +3235,30 @@ export const initMongoDB = () => {
         "singleQuote": true
     },
     "imports": {
-        "@nimbus-cqrs/core": "jsr:@nimbus-cqrs/core@^2.1.2",
-        "@nimbus-cqrs/eventsourcingdb": "jsr:@nimbus-cqrs/eventsourcingdb@^2.1.2",
-        "@nimbus-cqrs/hono": "jsr:@nimbus-cqrs/hono@^2.1.2",
-        "@nimbus-cqrs/mongodb": "jsr:@nimbus-cqrs/mongodb@^2.1.2",
-        "@nimbus-cqrs/utils": "jsr:@nimbus-cqrs/utils@^2.1.2",
-        "@opentelemetry/api": "npm:@opentelemetry/api@^1.9.1",
-        "@opentelemetry/context-async-hooks": "npm:@opentelemetry/context-async-hooks@^2.1.0",
-        "@opentelemetry/core": "npm:@opentelemetry/core@^2.1.0",
-        "@opentelemetry/exporter-metrics-otlp-http": "npm:@opentelemetry/exporter-metrics-otlp-http@^0.205.0",
-        "@opentelemetry/exporter-trace-otlp-http": "npm:@opentelemetry/exporter-trace-otlp-http@^0.205.0",
-        "@opentelemetry/resources": "npm:@opentelemetry/resources@^2.1.0",
-        "@opentelemetry/sdk-metrics": "npm:@opentelemetry/sdk-metrics@^2.1.0",
-        "@opentelemetry/sdk-trace-base": "npm:@opentelemetry/sdk-trace-base@^2.1.0",${assertImport}
-        "@std/dotenv": "jsr:@std/dotenv@^0.225.6",
-        "@std/ulid": "jsr:@std/ulid@^1.0.0",
-        "eventsourcingdb": "npm:eventsourcingdb@^1.8.1",
-        "hono": "npm:hono@^4.12.23",
-        "mongodb": "npm:mongodb@7.1.1",
-        "zod": "npm:zod@^4.3.6"
+${imports.join(',\n')}
     }
 }
 `;
     }
 
-    protected envExample(): string {
+    /** The event store's settings, as `NAME=value` lines; the host is the compose service `eventstore`. */
+    protected eventStoreEnv(): [string, string][] {
+        return [['ESDB_URL', 'http://eventstore:3000'], ['ESDB_API_TOKEN', ESDB_LOCAL_TOKEN]];
+    }
+
+    private envExample(): string {
         return `NODE_ENV=development
 LOG_LEVEL=debug
 LOG_FORMAT=pretty
 
+# api (HTTP), worker (feeds and process managers) or all (both, for local debugging)
+APP_ROLE=all
 HTTP_PORT=3100
 
 MONGO_DB=app
-MONGO_URL=mongodb://mongo:27017
+MONGO_URL=mongodb://readstore:27017
 
-ESDB_URL=http://esdb:3000
-ESDB_API_TOKEN=secret
+${this.eventStoreEnv().map(([name, value]) => name + '=' + value).join('\n')}
 
 # OpenTelemetry: set the OTLP endpoint to export traces + metrics (off if unset)
 # OTEL_EXPORTER_OTLP_ENDPOINT=http://lgtm:4318
@@ -2095,58 +3273,107 @@ WORKDIR /app
 COPY deno.json deno.json
 COPY src src
 
-RUN deno cache src/main.ts
+RUN deno cache src/main.ts src/worker.ts src/ops.ts
+# The repair CLI of 1001 M16: docker compose exec worker ops status
+RUN printf '%s\\n' '#!/bin/sh' 'exec deno run -A --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\
+    && chmod +x /usr/local/bin/ops
 
 EXPOSE 3100
 CMD ["run", "-A", "src/main.ts"]
 `;
     }
 
-    protected composeYaml(_appName: string): string {
-        return `# Generated stack: esdb (EventSourcingDB event store + UI), mongo (read models),
-# api (Hono HTTP + in-process Nimbus projections).
-services:
-  esdb:
-    image: thenativeweb/eventsourcingdb:1.2.0
+    /** The compose service of the event store, under the name `eventstore` (1001 section 4). */
+    protected eventStoreService(): string {
+        return `  eventstore:
+    image: thenativeweb/eventsourcingdb:1.3.0
+    restart: unless-stopped
     command:
       - run
-      - --api-token=secret
-      - --data-directory-temporary
+      - --api-token=${ESDB_LOCAL_TOKEN}
+      # on a volume: a restarted store still holds every event the cursors in the read store point at
+      - --data-directory=/var/lib/esdb
       - --http-enabled
       - --https-enabled=false
       - --with-ui
     ports:
       - "3000:3000"
+    volumes:
+      - eventstore-data:/var/lib/esdb
+    healthcheck:
+      test: ["CMD", "eventsourcingdb", "diagnostics", "--url", "http://localhost:3000", "--api-token", "${ESDB_LOCAL_TOKEN}"]
+${COMPOSE_HEALTH_CADENCE}`;
+    }
 
-  mongo:
+    /** The volume that keeps the event store's data. */
+    protected eventStoreVolume(): string {
+        return 'eventstore-data';
+    }
+
+    /** The one-line summary of the event store in the compose header. */
+    protected eventStoreLabel(): string {
+        return 'EventSourcingDB event store + UI';
+    }
+
+    private composeYaml(appName: string): string {
+        const appService = (role: 'api' | 'worker') => {
+            const lines = [
+                '  ' + role + ':',
+                '    build: .',
+                // One tag for both roles: the worker runs the very image the api runs.
+                '    image: ${COMPOSE_PROJECT_NAME:-' + appName.toLowerCase().replace(/[^a-z0-9_.-]/g, '-') + '}-app',
+                '    restart: unless-stopped',
+                // Every app container gets the same share, so the api cannot starve the worker on a busy host.
+                '    cpus: "2"',
+                '    mem_limit: 1g',
+                '    environment:',
+                '      APP_ROLE: ' + role,
+                '      NODE_ENV: production',
+                '      LOG_LEVEL: info',
+                '      LOG_FORMAT: pretty',
+                ...(role === 'api' ? ['      HTTP_PORT: "3100"', '      APP_CPUS: "2"'] : []),
+                '      MONGO_DB: app',
+                '      MONGO_URL: "mongodb://readstore:27017"',
+                ...this.eventStoreEnv().map(([name, value]) => '      ' + name + ': "' + value + '"'),
+                '    # started is not ready: every role probes its stores at boot',
+                '    depends_on:',
+                '      eventstore:',
+                '        condition: service_healthy',
+                '      readstore:',
+                '        condition: service_healthy',
+                '    healthcheck:',
+                role === 'api'
+                    ? '      test: ["CMD", "deno", "eval", "const r = await fetch(\'http://127.0.0.1:3100/health\'); Deno.exit(r.status === 200 ? 0 : 1)"]'
+                    : '      # the heartbeat of the feeds; a halted feed still beats, a dead one does not\n' +
+                        '      test: ["CMD", "ops", "status", "--alive"]',
+                COMPOSE_HEALTH_CADENCE.trimEnd(),
+                ...(role === 'api' ? ['    ports:', '      - "8080:3100"'] : []),
+            ];
+            return lines.join('\n') + '\n';
+        };
+        return `# Generated stack: eventstore (${this.eventStoreLabel()}), readstore (MongoDB read models),
+# api (Hono HTTP: commands, queries, health) and worker (subscriptions, policies, process managers,
+# outbound handlers), one image in two roles.
+services:
+${this.eventStoreService()}
+  readstore:
     image: mongo:7
+    restart: unless-stopped
     ports:
       - "27018:27017"
     volumes:
-      - mongo-data:/data/db
-
-  api:
-    build: .
-    environment:
-      NODE_ENV: production
-      LOG_LEVEL: info
-      LOG_FORMAT: pretty
-      HTTP_PORT: "3100"
-      MONGO_DB: app
-      MONGO_URL: "mongodb://mongo:27017"
-      ESDB_URL: "http://esdb:3000"
-      ESDB_API_TOKEN: secret
-    depends_on:
-      - esdb
-      - mongo
-    ports:
-      - "8080:3100"
-
-# Domain console: this stack serves the 0004 dev contract (/_dev/*) — point the
+      - readstore-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+${COMPOSE_HEALTH_CADENCE}
+${appService('api')}
+${appService('worker')}
+# Domain console: this stack serves the 0004 dev contract (/_dev/*); point the
 # esdm-vue-reader viewer at http://localhost:8080 for commands / read models / events.
 
 volumes:
-  mongo-data:
+  ${this.eventStoreVolume()}:
+  readstore-data:
 `;
     }
 
@@ -2183,6 +3410,10 @@ curl -s -XPOST localhost:8080/<context>/<create-command> -d '{...}'
 curl -s localhost:8080/<context>/<list-query>
 curl -s 'localhost:8080/<context>/<get-query>?id=<id>'
 \`\`\`
+
+Every service restarts unless stopped, and the events stay on the volume \`esdb-data\`
+(\`docker compose down -v\` drops them). The API token in \`compose.yaml\` and
+\`.env.example\` is a local default: set your own, at least 32 characters, before deploying.
 
 ## Domain console
 
@@ -2296,7 +3527,7 @@ nothing from this app but the stream.
         return readModel.columns.fields[0]?.name ?? 'id';
     }
 
-    private projectedEvents(context: BoundedContext, readModel: ReadModel): Event[] {
+    protected projectedEvents(context: BoundedContext, readModel: ReadModel): Event[] {
         const events: Event[] = [];
         if (readModel.projections.length > 0) {
             for (const projection of readModel.projections) {

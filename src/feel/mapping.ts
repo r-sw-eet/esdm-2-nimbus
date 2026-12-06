@@ -40,11 +40,15 @@ export const parseMapping = (source: string): Map<string, FeelNode> => {
     return entries;
 };
 
-/** Binding errors for every value expression, prefixed with the key they came from. */
-export const validateMapping = (mapping: Map<string, FeelNode>, allowedFields: string[]): string[] => {
+/** Binding and arithmetic errors for every value expression, prefixed with the key they came from. */
+export const validateMapping = (
+    mapping: Map<string, FeelNode>,
+    allowedFields: string[],
+    fieldTypes: Record<string, string> = {},
+): string[] => {
     const errors: string[] = [];
     for (const [key, value] of mapping) {
-        for (const error of validateFeel(value, allowedFields)) {
+        for (const error of validateFeel(value, allowedFields, fieldTypes)) {
             errors.push(`${key}: ${error}`);
         }
     }
@@ -53,7 +57,7 @@ export const validateMapping = (mapping: Map<string, FeelNode>, allowedFields: s
 };
 
 /** Splits on top-level commas only, so a nested list or call keeps its own separators. */
-const splitTopLevel = (body: string): string[] => {
+export const splitTopLevel = (body: string): string[] => {
     const parts: string[] = [];
     let depth = 0;
     let inString = false;
@@ -78,7 +82,7 @@ const splitTopLevel = (body: string): string[] => {
 };
 
 /** The key separator, skipping any colon inside a nested expression or a string. */
-const colonAt = (entry: string): number => {
+export const colonAt = (entry: string): number => {
     let depth = 0;
     let inString = false;
 

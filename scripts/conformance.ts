@@ -3,19 +3,44 @@
  * ../esdm-extensions/conformance/README.md: generate own targets from the canonical
  * model, boot, execute the scenario, normalize, compare against the golden answers.
  *
- * Usage: deno run -A scripts/conformance.ts <app> [--keep] [--skip-gen]
+ * Usage: deno run -A scripts/conformance.ts <app> [--keep] [--skip-gen] [--record] [--only=<target>]
+ *
+ * --record (oracle mode): write the nimbus-postgres observations to the golden file, then compare nimbus.
  */
-import { parse as parseYaml, stringify as stringifyYaml } from '@std/yaml';
+import { parse as parseYaml, parseAll as parseYamlAll, stringify as stringifyYaml } from '@std/yaml';
 
 const REPO = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const WS = REPO.split('/').slice(0, -1).join('/');
 const EXT = `${WS}/esdm-extensions/conformance`;
 const WORK = `${REPO}/.c4work`;
 
-const TARGETS: Record<string, { target: string; slug: string; port: number }> = {
-    'nimbus': { target: 'nimbus-eventsourcingdb', slug: 'nimbus', port: 18110 },
-    'nimbus-postgres': { target: 'nimbus-postgres', slug: 'nimbus-postgres', port: 18111 },
+const TARGETS: Record<string, { target: string; slug: string; port: number; mock: number }> = {
+    'nimbus': { target: 'nimbus-eventsourcingdb', slug: 'nimbus', port: 18110, mock: 18114 },
+    'nimbus-postgres': { target: 'nimbus-postgres', slug: 'nimbus-postgres', port: 18111, mock: 18115 },
 };
+const WEBHOOK_SECRET = 'c4-webhook-secret';
+const MOCK_INTERNAL = 9000;
+// The outbound mock (0010 §5): every first call to a path answers 500, later ones 200.
+const MOCK_SOURCE = `const routes = JSON.parse(Deno.args[0]);
+const calls = new Map();
+let order = 0;
+Deno.serve({ hostname: '0.0.0.0', port: ${MOCK_INTERNAL} }, async (req) => {
+    const [system, ...rest] = new URL(req.url).pathname.replace(/^\\/+|\\/+$/g, '').split('/');
+    const path = rest.join('/');
+    if (req.method === 'GET') {
+        if (path !== 'calls') return Response.json({}, { status: 404 });
+        const seen = [...calls.values()].filter((c) => c.system === system).sort((a, b) => b.order - a.order);
+        return Response.json({ capability: seen[0]?.capability ?? null, attempts: seen[0]?.attempts ?? 0 });
+    }
+    await req.text();
+    const capability = (routes[system] ?? []).find((r) => r.method === req.method && r.path.replace(/^\\/+|\\/+$/g, '') === path)?.capability ?? path;
+    const entry = calls.get(system + ' ' + capability) ?? { system, capability, attempts: 0, order: 0 };
+    entry.attempts += 1;
+    entry.order = ++order;
+    calls.set(system + ' ' + capability, entry);
+    return Response.json({ ok: entry.attempts > 1 }, { status: entry.attempts === 1 ? 500 : 200 });
+});
+`;
 const API_INTERNAL = 3100;
 const READY_TIMEOUT = 600_000;
 const CONVERGE_TIMEOUT = 90_000;
@@ -30,10 +55,16 @@ async function sh(args: string[], cwd?: string): Promise<void> {
     }
 }
 
-async function http(port: number, method: string, path: string, body?: unknown): Promise<[number, unknown]> {
+async function http(
+    port: number,
+    method: string,
+    path: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+): Promise<[number, unknown]> {
     const res = await fetch(`http://127.0.0.1:${port}/${path}`, {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(15_000),
     });
@@ -93,6 +124,9 @@ interface Record_ {
     body: Json;
 }
 
+/** The rows of a query answer: the 0008 envelope's `items`, or a bare list. */
+const rowsOf = (resp: Json): Json[] => Array.isArray(resp) ? resp : Array.isArray(resp?.items) ? resp.items : [];
+
 async function runSteps(port: number, steps: Json[]): Promise<[Record_[], Record<string, string>]> {
     const captures: Record<string, string> = {};
     const out: Record_[] = [];
@@ -102,13 +136,13 @@ async function runSteps(port: number, steps: Json[]): Promise<[Record_[], Record
             let status = 0, resp: Json = null;
             while (true) {
                 [status, resp] = await http(port, 'GET', resolve(step.get, captures));
-                const ok = Array.isArray(resp) && resp.length >= (step.min_rows ?? 1);
+                const ok = rowsOf(resp).length >= (step.min_rows ?? 1);
                 if (!step.poll || ok || Date.now() > deadline) break;
                 await sleep(1000);
             }
-            if (step.capture !== undefined && Array.isArray(resp) && resp.length > 0) {
+            if (step.capture !== undefined && rowsOf(resp).length > 0) {
                 const field = step.capture_field ?? 'id';
-                const rows = sortRows(resp.filter((r) => r !== null && typeof r === 'object'));
+                const rows = sortRows(rowsOf(resp).filter((r) => r !== null && typeof r === 'object'));
                 const taken = new Set(Object.values(captures));
                 const fresh = rows.filter((r) => !taken.has(r[field]));
                 const val = (fresh.length ? fresh : rows)[0][field];
@@ -118,22 +152,133 @@ async function runSteps(port: number, steps: Json[]): Promise<[Record_[], Record
             continue;
         }
         const body = resolve(step.body ?? null, captures);
-        const [status, resp] = await http(port, 'POST', step.post, body);
-        if (step.capture !== undefined && resp !== null && typeof resp === 'object' && typeof resp.id === 'string') {
-            captures[step.capture] = resp.id;
+        const [status, resp]: [number, Json] = await http(port, 'POST', step.post, body);
+        // A create step without `capture` still mints a target-specific id; it is masked under the
+        // step's own name, or no golden could hold it.
+        if (resp !== null && typeof resp === 'object' && typeof resp.id === 'string') {
+            const name = step.capture ?? step.name;
+            if (step.capture !== undefined || !Object.values(captures).includes(resp.id)) captures[name] = resp.id;
         }
         out.push({ step: step.name, endpoint: `POST ${step.post}`, status, body: resp });
     }
     return [out, captures];
 }
 
+let mockPort: number | null = null;
+
 async function readCheckpoints(port: number, checkpoints: Json[], captures: Record<string, string>): Promise<Record_[]> {
     const out: Record_[] = [];
     for (const cp of checkpoints) {
-        const [status, resp] = await http(port, 'GET', resolve(cp.get, captures));
+        const path = resolve(cp.get, captures);
+        const [status, resp] = path.startsWith('mock/') && mockPort !== null
+            ? await http(mockPort, 'GET', path.slice('mock/'.length))
+            : await http(port, 'GET', path);
         out.push({ checkpoint: cp.name, endpoint: `GET ${cp.get}`, status, body: resp });
     }
     return out;
+}
+
+/** The scenario's own expectation of a checkpoint (expect / contains / count), if it has one. */
+function satisfied(cp: Json, status: number, body: Json): boolean {
+    if (cp.expect !== undefined) {
+        if (typeof cp.expect === 'number') return status === cp.expect;
+        return body !== null && typeof body === 'object' &&
+            Object.entries(cp.expect).every(([k, v]) => canonical(body[k]) === canonical(v as Json));
+    }
+    if (cp.contains !== undefined) return JSON.stringify(body).includes(String(cp.contains));
+    if (cp.count !== undefined) return Array.isArray(body) && body.length === cp.count;
+    return true;
+}
+
+/** The header an inbound route checks, from the scenario's wiring files. */
+async function signatureHeader(path: string): Promise<string> {
+    for (const doc of await wiringDocs('inbound')) {
+        for (const route of Object.values<Json>(doc.routes ?? {})) {
+            if (String(route.path ?? '').replace(/^\/+/, '') === path.replace(/^\/+/, '')) return route.token?.header ?? 'Authorization';
+        }
+    }
+    return 'X-Signature';
+}
+
+async function hmacHex(secret: string, raw: string): Promise<string> {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(raw)));
+    return [...sig].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Checkpoints that POST change state, so they run once, in order; each GET is re-read until it is
+ * stable and meets its expectation (or the converge timeout passes). */
+async function runSequential(port: number, checkpoints: Json[], captures: Record<string, string>): Promise<[Record_[], string[]]> {
+    const out: Record_[] = [];
+    const misses: string[] = [];
+    for (const cp of checkpoints) {
+        if (cp.post !== undefined) {
+            const body = resolve(cp.body ?? null, captures);
+            const headers: Record<string, string> = {};
+            if (cp.signed === true) headers[await signatureHeader(cp.post)] = await hmacHex(WEBHOOK_SECRET, JSON.stringify(body));
+            const [status, resp] = await http(port, 'POST', cp.post, body, headers);
+            out.push({ checkpoint: cp.name, endpoint: `POST ${cp.post}`, status, body: resp });
+        } else {
+            const deadline = Date.now() + CONVERGE_TIMEOUT;
+            let last: string | null = null;
+            let rec: Record_;
+            while (true) {
+                rec = (await readCheckpoints(port, [cp], captures))[0];
+                const snap = canonical(rec);
+                if ((snap === last && satisfied(cp, rec.status as number, rec.body)) || Date.now() > deadline) break;
+                last = snap;
+                await sleep(1000);
+            }
+            out.push(rec);
+        }
+        const done = out[out.length - 1];
+        if (!satisfied(cp, done.status as number, done.body)) misses.push(cp.name);
+    }
+    return [out, misses];
+}
+
+async function wiringDocs(side: 'inbound' | 'outbound'): Promise<Json[]> {
+    if (scenario.wiring === undefined) return [];
+    const dir = `${WS}/${scenario.wiring}/${side}`;
+    const docs: Json[] = [];
+    try {
+        for await (const entry of Deno.readDir(dir)) {
+            if (/\.ya?ml$/.test(entry.name) && entry.name.split('.').length === 2) {
+                docs.push({ system: entry.name.replace(/\.ya?ml$/, ''), ...(parseYaml(await Deno.readTextFile(`${dir}/${entry.name}`)) as Json) });
+            }
+        }
+    } catch { /* no wiring on this side */ }
+    return docs.sort((a, b) => (a.system < b.system ? -1 : 1));
+}
+
+/** system -> [{method, path, capability}] of the outbound calls, for the mock. */
+async function outboundRoutes(): Promise<Record<string, Json[]>> {
+    const out: Record<string, Json[]> = {};
+    for (const doc of await wiringDocs('outbound')) {
+        out[doc.system] = Object.entries<Json>(doc.calls ?? {}).map(([capability, c]) => ({
+            method: String(c.method ?? 'POST').toUpperCase(),
+            path: String(c.path ?? '/'),
+            capability,
+        }));
+    }
+    return out;
+}
+
+/** Points every outbound system at the mock and gives every inbound token the harness secret. */
+async function mockEnv(): Promise<Record<string, string>> {
+    const env: Record<string, string> = {};
+    for (const doc of await wiringDocs('outbound')) {
+        const url = `http://mock:${MOCK_INTERNAL}/${doc.system}`;
+        env[`${String(doc.system).toUpperCase().replace(/[^A-Z0-9]/g, '_')}_BASE_URL`] = url;
+        const declared = /^\$\{([A-Z0-9_]+)\}$/.exec(String(doc['base-url'] ?? ''));
+        if (declared !== null) env[declared[1]] = url;
+    }
+    for (const doc of await wiringDocs('inbound')) {
+        for (const route of Object.values<Json>(doc.routes ?? {})) {
+            if (route.token?.env) env[route.token.env] = WEBHOOK_SECRET;
+        }
+    }
+    return env;
 }
 
 async function converge(port: number, checkpoints: Json[], captures: Record<string, string>): Promise<Record_[]> {
@@ -153,17 +298,40 @@ async function converge(port: number, checkpoints: Json[], captures: Record<stri
     return await readCheckpoints(port, checkpoints, captures);
 }
 
+// 0008 §7: `items` of a query that declares no `sort` are a set, so they are compared sorted.
+let unsortedQueries = new Set<string>();
+
+async function loadUnsortedQueries(modelDir: string): Promise<Set<string>> {
+    const out = new Set<string>();
+    for await (const entry of Deno.readDir(modelDir)) {
+        if (!entry.isFile || !/\.ya?ml$/.test(entry.name)) continue;
+        for (const doc of parseYamlAll(await Deno.readTextFile(`${modelDir}/${entry.name}`)) as Json[]) {
+            if (doc?.kind !== 'query') continue;
+            if (doc.parameters?.properties?.sort === undefined) out.add(`${doc.scope?.boundedContext}/${doc.name}`);
+        }
+    }
+    return out;
+}
+
+function setItems(endpoint: string, body: Json): Json {
+    const path = endpoint.replace(/^[A-Z]+ /, '').split('?')[0];
+    if (body !== null && typeof body === 'object' && Array.isArray(body.items) && unsortedQueries.has(path)) {
+        return { ...body, items: sortRows(body.items) };
+    }
+    return body;
+}
+
 function normalizeAll(steps: Record_[], checkpoints: Record_[], captures: Record<string, string>) {
     const idmap: Record<string, string> = {};
     for (const [k, v] of Object.entries(captures)) idmap[v] = `«${k}»`;
     const nsteps = steps.map((o) => {
-        let body = normalize(o.body, idmap);
+        let body = setItems(o.endpoint, normalize(o.body, idmap));
         if (Array.isArray(body)) body = sortRows(body);
         return { ...o, body };
     });
     const ncps = checkpoints.map((o) => {
         let body = o.body;
-        if (o.checkpoint === 'events') {
+        if (o.checkpoint === 'events' || o.endpoint === 'GET _dev/events') {
             body = (Array.isArray(body) ? body : []).map((r: Json) => ({
                 aggregate: String(r.aggregate ?? '').toLowerCase(),
                 aggregateId: idmap[r.aggregate_id] ?? r.aggregate_id ?? null,
@@ -172,7 +340,7 @@ function normalizeAll(steps: Record_[], checkpoints: Record_[], captures: Record
                 payload: normalize(r.payload ?? null, idmap),
             }));
         } else {
-            body = normalize(body, idmap);
+            body = setItems(o.endpoint, normalize(body, idmap));
             if (Array.isArray(body)) body = sortRows(body);
         }
         return { ...o, body };
@@ -244,10 +412,18 @@ if (!app) {
 
 const scenario = parseYaml(await Deno.readTextFile(`${EXT}/scenarios/${app}.yaml`)) as Json;
 const registry = ((parseYaml(await Deno.readTextFile(`${EXT}/registry.yaml`)) as Json)?.divergences ?? []) as Json[];
-const golden = JSON.parse(await Deno.readTextFile(`${EXT}/golden/${app}.observations.json`));
+const record = flags.has('--record');
+const goldenPath = `${EXT}/golden/${app}.observations.json`;
+let golden = record ? null : await Deno.readTextFile(goldenPath).then(JSON.parse).catch(() => null);
+// The registry masks `playhead` on EventSourcingDB targets only, so the golden is recorded from the
+// Postgres target; the ESDB target is then compared against it in the same run.
+const only = [...flags].find((f) => f.startsWith('--only='))?.slice('--only='.length);
+const order = (record ? ['nimbus-postgres', 'nimbus'] : Object.keys(TARGETS)).filter((t) => !only || t === only);
+unsortedQueries = await loadUnsortedQueries(`${WS}/${scenario.model}`);
 
 let exitCode = 0;
-for (const [tname, tcfg] of Object.entries(TARGETS)) {
+for (const tname of order) {
+    const tcfg = TARGETS[tname];
     if (!scenario.targets.includes(tname)) {
         log(`${tname}: not in scenario targets — skipped`);
         continue;
@@ -261,11 +437,25 @@ for (const [tname, tcfg] of Object.entries(TARGETS)) {
         await Deno.remove(appdir, { recursive: true }).catch(() => {});
         await Deno.mkdir(appdir, { recursive: true });
         log(`${tname}: generating`);
-        await sh(['deno', 'task', 'gen', appdir, '--target', tcfg.target, '--model', `${WS}/${scenario.model}`, '--out', `${appdir}/generated`], REPO);
+        const wiring = scenario.wiring === undefined ? [] : ['--wiring', `${WS}/${scenario.wiring}`];
+        await sh(['deno', 'task', 'gen', appdir, '--target', tcfg.target, '--model', `${WS}/${scenario.model}`, '--out', `${appdir}/generated`, ...wiring], REPO);
         const compose = parseYaml(await Deno.readTextFile(`${stack}/compose.yaml`)) as Json;
         for (const [name, svc] of Object.entries<Json>(compose.services ?? {})) {
             if (name === 'api') svc.ports = [`127.0.0.1:${port}:${API_INTERNAL}`];
             else delete svc.ports;
+        }
+        if (scenario.wiring !== undefined) {
+            // Outbound calls run in the worker, inbound tokens are checked in the api.
+            for (const role of ['api', 'worker']) {
+                if (compose.services[role] !== undefined) Object.assign(compose.services[role].environment, await mockEnv());
+            }
+            await Deno.writeTextFile(`${stack}/c4mock.ts`, MOCK_SOURCE);
+            compose.services.mock = {
+                image: 'denoland/deno:2.9.2',
+                command: ['run', '-A', '/c4/c4mock.ts', JSON.stringify(await outboundRoutes())],
+                volumes: [`${stack}/c4mock.ts:/c4/c4mock.ts:ro`],
+                ports: [`127.0.0.1:${tcfg.mock}:${MOCK_INTERNAL}`],
+            };
         }
         await Deno.writeTextFile(`${stack}/compose.yaml`, stringifyYaml(compose));
     }
@@ -286,10 +476,32 @@ for (const [tname, tcfg] of Object.entries(TARGETS)) {
         }
         if (!ready) throw new Error(`${tname}: api not ready in ${READY_TIMEOUT / 1000}s`);
         log(`${tname}: running scenario`);
+        mockPort = scenario.wiring === undefined ? null : tcfg.mock;
         const [steps, captures] = await runSteps(port, scenario.steps);
-        const cps = await converge(port, scenario.checkpoints, captures);
+        let cps: Record_[];
+        let misses: string[] = [];
+        if (scenario.checkpoints.some((cp: Json) => cp.post !== undefined)) {
+            [cps, misses] = await runSequential(port, scenario.checkpoints, captures);
+        } else {
+            cps = await converge(port, scenario.checkpoints, captures);
+        }
+        for (const miss of misses) log(`${tname}: FAIL expectation of checkpoint ${miss}`);
+        if (misses.length > 0) exitCode = 1;
         const mine = normalizeAll(steps, cps, captures);
         await Deno.writeTextFile(`${appdir}/observations.json`, JSON.stringify(mine, null, 2));
+        if (record && golden === null) {
+            // Same bytes as the existing goldens: non-ASCII escaped, no trailing newline.
+            const ascii = JSON.stringify(mine, null, 2)
+                .replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+            await Deno.writeTextFile(goldenPath, ascii);
+            log(`${tname}: RECORDED ${goldenPath}`);
+            golden = mine;
+            continue;
+        }
+        if (golden === null) {
+            log(`${tname}: recorded, not compared: no golden (observations in ${appdir}/observations.json)`);
+            continue;
+        }
         const { failures, accepted } = compare(mine, golden, registry, tname);
         for (const d of accepted) log(`${tname}: registered divergence ${d.endpoint} ${d.field}`);
         for (const d of failures) log(`${tname}: FAIL ${d.endpoint} ${d.field}: golden=${d.golden} got=${d.got}`);
@@ -297,7 +509,9 @@ for (const [tname, tcfg] of Object.entries(TARGETS)) {
         if (failures.length > 0) exitCode = 1;
     } finally {
         if (!flags.has('--keep')) {
-            await sh(['docker', 'compose', '-p', project, '-f', `${stack}/compose.yaml`, 'down', '-v', '--remove-orphans']).catch((e) => log(`WARN teardown: ${e}`));
+            await sh(['docker', 'compose', '-p', project, '-f', `${stack}/compose.yaml`, 'down', '-v', '--remove-orphans', '--rmi', 'local']).catch((e) => log(`WARN teardown: ${e}`));
+            // `--rmi local` keeps tagged images, and both roles share the tag `<project>-app`.
+            await sh(['docker', 'image', 'rm', '-f', `${project}-app`]).catch((e) => log(`WARN image teardown: ${e}`));
         }
     }
 }

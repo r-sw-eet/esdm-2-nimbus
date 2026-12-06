@@ -84,27 +84,31 @@ Deno.test('emits the Postgres event-store module instead of the ESDB client', ()
             'src/eventstore/db.ts',
             'src/eventstore/events.ts',
             'src/eventstore/store.ts',
-            'src/eventstore/engine.ts',
-            'src/eventstore.ts',
+            'src/eventstore/legacy.ts',
         ]
     ) {
         assert(files.has(expected), `missing ${expected}`);
     }
     assertEquals(files.has('src/eventsourcingdb.ts'), false);
+    assertEquals(files.has('src/eventstore/engine.ts'), false);
 });
 
 Deno.test('command handlers append to the emitted store with preconditions', () => {
     const files = generate().files();
 
     const create = files.get('src/write/tasks/task/shell/commands/addTask.command.ts')!;
-    assertStringIncludes(create, "} from '../../../../../eventstore/store.ts';");
-    assertStringIncludes(create, 'isSubjectPristine');
+    assertStringIncludes(create, "import { caused, causationOf, create, mintedId } from '../../../../decide.ts';");
+    assertStringIncludes(create, 'await create(events);');
     assertEquals(create.includes('eventsourcingdb'), false);
+    assertStringIncludes(files.get('src/write/decide.ts')!, 'isSubjectPristine,');
 
     const mutate = files.get('src/write/tasks/task/shell/commands/completeTask.command.ts')!;
-    assertStringIncludes(mutate, "import { storeEventToNimbusEvent } from '../../../../../eventstore/events.ts';");
-    assertStringIncludes(mutate, 'isSubjectPopulated');
-    assertStringIncludes(mutate, 'storeEventToNimbusEvent(storeEvent),');
+    assertStringIncludes(mutate, "import { storeEventToNimbusEvent } from '../../../../../eventstore/store.ts';");
+    assertStringIncludes(mutate, 'preconditions: [onVersion(events[0].subject, version)],');
+    assertStringIncludes(mutate, 'loaded.push(storeEventToNimbusEvent(storeEvent));');
+    assertStringIncludes(mutate, 'const id = subjectId(command.data.taskId);');
+    assertStringIncludes(mutate, 'const state = fold(id, loaded);');
+    assertStringIncludes(files.get('src/write/decide.ts')!, 'isSubjectOnPlayhead(subject, version)');
 });
 
 Deno.test('projections consume store events and use no per-collection cursor', () => {
@@ -116,15 +120,16 @@ Deno.test('projections consume store events and use no per-collection cursor', (
 
     const repository = files.get('src/read/tasks/task-list/projections/taskList.repository.ts')!;
     assertEquals(repository.includes('getLastProjectedEventId'), false);
+    assertEquals(files.has('src/read/projectionCursor.ts'), false);
 });
 
 Deno.test('subscriptions wire projections with durable cursor ids', () => {
     const files = generate().files();
-    const eventStore = files.get('src/eventstore.ts')!;
+    const wiring = files.get('src/wiring.ts')!;
 
-    assertStringIncludes(eventStore, "id: 'task_list_1',");
-    assertStringIncludes(eventStore, "subject: '/task',");
-    assertStringIncludes(eventStore, 'eventHandler: projectTaskList,');
+    assertStringIncludes(wiring, "id: 'task_list_1',");
+    assertStringIncludes(wiring, "subject: '/task',");
+    assertStringIncludes(wiring, 'handle: projectionTaskList.projectTaskList,');
 });
 
 Deno.test('the event log is hash-chained in-database', () => {

@@ -2,21 +2,33 @@ import type { RawDocument } from './documentLoader.ts';
 import {
     Admit,
     Aggregate,
+    Boundary,
+    BoundaryKey,
     BoundedContext,
     Command,
+    CommandRef,
+    Consult,
     Event,
     EventExample,
+    EventHandler,
+    EventRef,
+    ExternalSystem,
     Feature,
     Field,
     Lifecycle,
     lifecycleFromName,
     Model,
+    NamedRule,
+    PmReaction,
+    PmTimer,
     Policy,
+    ProcessManager,
     Projection,
     Query,
     ReadModel,
     Scenario,
     Schema,
+    SideEffect,
     State,
     StateMachine,
     Transition,
@@ -195,6 +207,7 @@ export const createModel = (documents: RawDocument[]): Model => {
                 document['paradigm'] != null ? String(document['paradigm']) : null,
                 Schema.fromRaw(record(document['schema'])),
                 projections,
+                annotations(document),
             ),
         );
     }
@@ -210,6 +223,11 @@ export const createModel = (documents: RawDocument[]): Model => {
                 contextName,
                 String(document['readModel'] ?? ''),
                 Schema.fromRaw(record(document['parameters'])),
+                annotations(document),
+                list(document['constraints']).map((raw) =>
+                    new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['rule'] ?? ''))
+                ),
+                record(document['result']),
             ),
         );
     }
@@ -219,8 +237,117 @@ export const createModel = (documents: RawDocument[]): Model => {
         [...contexts.values()],
         parseFeatures(byKind.get('feature') ?? [], domainName),
         parsePolicies(byKind.get('policy') ?? [], domainName),
+        parseBoundaries(byKind.get('dynamic-consistency-boundary') ?? []),
+        parseProcessManagers(byKind.get('process-manager') ?? []),
+        (byKind.get('external-system') ?? []).map((d) =>
+            new ExternalSystem(String(d['name']), String(d['direction'] ?? ''), list(d['capabilities']).map(String))
+        ),
+        (byKind.get('event-handler') ?? []).map((d) =>
+            new EventHandler(
+                String(d['name']),
+                String(d['deliveryGuarantee'] ?? ''),
+                list(d['handles']).map(eventRef),
+                list(d['sideEffects']).map((raw) => {
+                    const r = record(raw);
+                    return new SideEffect(
+                        String(r['type'] ?? ''),
+                        String(r['externalSystem'] ?? ''),
+                        String(r['rule'] ?? ''),
+                    );
+                }),
+            )
+        ),
     );
 };
+
+const eventRef = (raw: unknown): EventRef => {
+    const r = record(raw);
+
+    return new EventRef(String(r['boundedContext'] ?? ''), String(r['aggregate'] ?? ''), String(r['event'] ?? ''));
+};
+
+const parseProcessManagers = (docs: RawDocument[]): ProcessManager[] =>
+    docs.map((document) => {
+        const correlated = record(document['correlatedBy']);
+        const timers = list(document['timers']).map((raw) => {
+            const t = record(raw);
+            const after = record(t['after']);
+
+            return new PmTimer(
+                String(t['name'] ?? ''),
+                t['after'] != null ? { value: Number(after['value'] ?? 0), unit: String(after['unit'] ?? '') } : null,
+                t['at'] != null ? String(t['at']) : null,
+            );
+        });
+        const reactions = list(document['reactions']).map((raw) => {
+            const r = record(raw);
+            const when = record(r['when']);
+
+            return new PmReaction(
+                'event' in when ? eventRef(when) : null,
+                when['timer'] != null ? String(when['timer']) : null,
+                String(r['rule'] ?? ''),
+                list(r['setTimers']).map(String),
+                list(r['cancelTimers']).map(String),
+                list(r['emits']).map((e) => {
+                    const c = record(e);
+
+                    return new CommandRef(
+                        String(c['boundedContext'] ?? ''),
+                        String(c['aggregate'] ?? ''),
+                        String(c['command'] ?? ''),
+                    );
+                }),
+            );
+        });
+
+        return new ProcessManager(
+            String(document['name']),
+            annotation(document, 'esdm-extensions.io/lang') === 'feel',
+            String(document['deliveryGuarantee'] ?? ''),
+            String(record(document['idempotency'])['owner'] ?? ''),
+            String(correlated['source'] ?? ''),
+            String(correlated['field'] ?? ''),
+            Schema.fromRaw(record(document['state'])),
+            list(document['startsWhen']).map(eventRef),
+            list(document['endsWhen']).map((raw) =>
+                new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['condition'] ?? ''))
+            ),
+            timers,
+            reactions,
+        );
+    });
+
+const parseBoundaries = (docs: RawDocument[]): Boundary[] =>
+    docs.map((document) =>
+        new Boundary(
+            String(document['name']),
+            String(record(document['scope'])['boundedContext'] ?? 'default'),
+            annotation(document, 'esdm-extensions.io/lang') === 'feel',
+            list(document['identifiedBy']).map((raw) => {
+                const key = record(raw);
+
+                return new BoundaryKey(
+                    String(key['name'] ?? ''),
+                    String(key['source'] ?? ''),
+                    key['field'] != null ? String(key['field']) : null,
+                );
+            }),
+            list(document['consults']).map((raw) => {
+                const consult = record(raw);
+
+                return new Consult(
+                    String(consult['boundedContext'] ?? ''),
+                    String(consult['aggregate'] ?? ''),
+                    String(consult['event'] ?? ''),
+                    String(consult['criteria'] ?? ''),
+                );
+            }),
+            list(document['invariants']).map((raw) =>
+                new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['rule'] ?? ''))
+            ),
+        )
+    );
 
 const parsePolicies = (policyDocs: RawDocument[], domainName: string): Policy[] => {
     const policies: Policy[] = [];
@@ -314,6 +441,11 @@ const annotation = (document: RawDocument, key: string): string | null => {
 
     return value == null ? null : String(value);
 };
+
+const annotations = (document: RawDocument): Record<string, string> =>
+    Object.fromEntries(
+        Object.entries(record(record(document['metadata'])['annotations'])).map(([k, v]) => [k, String(v)]),
+    );
 
 const record = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};

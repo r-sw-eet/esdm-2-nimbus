@@ -1,0 +1,276 @@
+// Process managers (proposal 0006): one step of an instance, as a pure function of its document
+// and the trigger. The engine around it commits the result atomically and dispatches the outbox.
+
+import { mintedId } from './reaction.ts';
+
+export type Rec = Record<string, unknown>;
+
+export type Timer = {
+    readonly armingId: string;
+    readonly due: string;
+};
+
+export type Outgoing = {
+    readonly id: string;
+    readonly command: string;
+    readonly type: string;
+    readonly data: Rec;
+};
+
+export type InstanceDoc = {
+    readonly _id: string;
+    readonly state: Rec;
+    /** Position of the last applied event; NO_POSITION before the first (EventSourcingDB numbers its first event 0). */
+    readonly position: number;
+    readonly retired: boolean;
+    readonly retiredAt: number | null;
+    readonly timers: Record<string, Timer>;
+    readonly nextDue: string | null;
+    readonly outbox: Outgoing[];
+    /** Null, or the halt record (1001 M11); an older document may hold the error text alone. */
+    readonly halted: Rec | string | boolean | null;
+    /** Failures of the head outbox entry; only its own success or an ops repair clears them. */
+    readonly failures?: number;
+    /** Failures of the step named by `failingStep`, stored apart from the step that failed. */
+    readonly stepFailures?: number;
+    /** The step `stepFailures` counts: `event:<id>` or `timer:<name>:<armingId>`; another step starts at one. */
+    readonly failingStep?: string;
+    /** True while events wait in the inbox of this instance (1002 section 12). */
+    readonly parked?: boolean;
+};
+
+export type EmitSpec = {
+    readonly command: string;
+    readonly type: string;
+    readonly identity: string | null;
+};
+
+export type Reaction = {
+    readonly event: string | null;
+    readonly timer: string | null;
+    readonly condition: ((state: Rec, event: Rec) => boolean) | null;
+    readonly set: ((state: Rec, event: Rec) => Rec) | null;
+    readonly setTimers: string[];
+    readonly cancelTimers: string[];
+    readonly emits: EmitSpec[];
+    readonly emit: ((state: Rec, event: Rec) => (Rec | null)[]) | null;
+};
+
+export type Definition = {
+    readonly name: string;
+    readonly correlationField: string;
+    readonly stateDefaults: Rec;
+    readonly hasCorrelationProperty: boolean;
+    readonly feed: string[];
+    readonly startsWhen: string[];
+    readonly endsWhen: ((state: Rec) => boolean)[];
+    readonly timers: Record<string, { after: { value: number; unit: string } | null; at: string | null }>;
+    readonly reactions: Reaction[];
+};
+
+export type FeedEvent = {
+    readonly id: string;
+    readonly position: number;
+    readonly type: string;
+    readonly time: string;
+    readonly data: Rec;
+};
+
+export type Step = {
+    readonly doc: InstanceDoc;
+    readonly commands: Outgoing[];
+    readonly warnings: string[];
+};
+
+/** Calendar arithmetic in UTC (0006 §7). */
+export const addTime = (iso: string, value: number, unit: string): string => {
+    const d = new Date(iso);
+    switch (unit) {
+        case 'seconds':
+            d.setUTCSeconds(d.getUTCSeconds() + value);
+            break;
+        case 'minutes':
+            d.setUTCMinutes(d.getUTCMinutes() + value);
+            break;
+        case 'hours':
+            d.setUTCHours(d.getUTCHours() + value);
+            break;
+        case 'days':
+            d.setUTCDate(d.getUTCDate() + value);
+            break;
+        case 'weeks':
+            d.setUTCDate(d.getUTCDate() + 7 * value);
+            break;
+        case 'months':
+            d.setUTCMonth(d.getUTCMonth() + value);
+            break;
+        case 'years':
+            d.setUTCFullYear(d.getUTCFullYear() + value);
+            break;
+    }
+    return d.toISOString();
+};
+
+const nextDue = (timers: Record<string, Timer>): string | null =>
+    Object.values(timers).map((t) => t.due).sort()[0] ?? null;
+
+/** The id of one outbox command: the process, the instance, its trigger and the index (0006 section 6). */
+export const outboxId = (process: string, instance: string, trigger: string, index: number): string =>
+    `${process}:${instance}:${trigger}:${index}`;
+
+/** The instance an event of the feed belongs to. */
+export const key = (def: Definition, event: FeedEvent): string => String(event.data[def.correlationField] ?? '');
+
+/** The position of an instance that applied no event yet: below every store position. */
+export const NO_POSITION = -1;
+
+/** A new instance before its first step. */
+export const freshInstance = (def: Definition, key: string): InstanceDoc => {
+    const state: Rec = { ...def.stateDefaults };
+    if (def.hasCorrelationProperty) state[def.correlationField] = key;
+    return {
+        _id: key,
+        state,
+        position: NO_POSITION,
+        retired: false,
+        retiredAt: null,
+        timers: {},
+        nextDue: null,
+        outbox: [],
+        halted: null,
+    };
+};
+
+/** A stored instance read as a fresh instance's where an older release left a field out (1001 M11). */
+export const stored = (def: Definition, raw: InstanceDoc | null): InstanceDoc | null => {
+    if (raw === null) return null;
+    const fresh = freshInstance(def, raw._id);
+    const timers = raw.timers ?? fresh.timers;
+    return {
+        ...raw,
+        state: { ...fresh.state, ...(raw.state ?? {}) },
+        position: raw.position ?? fresh.position,
+        retired: raw.retired ?? fresh.retired,
+        retiredAt: raw.retiredAt ?? fresh.retiredAt,
+        timers,
+        nextDue: raw.nextDue === undefined ? nextDue(timers) : raw.nextDue,
+        outbox: raw.outbox ?? fresh.outbox,
+        // `false` was never written by a release, but it says "not halted" as plainly as null does.
+        halted: raw.halted === false ? null : raw.halted ?? fresh.halted,
+    };
+};
+
+const normalized = (values: Rec): Rec => Object.fromEntries(Object.entries(values).map(([k, v]) => [k, v ?? null]));
+
+/** 0006 §2 steps 1 to 6 for one reaction (or none), from a trigger at `time` with id `trigger`. */
+const apply = (
+    def: Definition,
+    doc: InstanceDoc,
+    reaction: Reaction | undefined,
+    event: Rec,
+    time: string,
+    trigger: string,
+    retirePosition: number,
+    newArmingId: () => string,
+): Step => {
+    const warnings: string[] = [];
+    let state = doc.state;
+    const timers = { ...doc.timers };
+    const commands: Outgoing[] = [];
+    if (reaction !== undefined) {
+        if (reaction.condition !== null && reaction.condition(state, event) !== true) {
+            return { doc: { ...doc, timers, nextDue: nextDue(timers) }, commands, warnings };
+        }
+        const next = { ...state, ...normalized(reaction.set === null ? {} : reaction.set(state, event)) };
+        for (const name of reaction.cancelTimers) delete timers[name];
+        for (const name of reaction.setTimers) {
+            const timer = def.timers[name];
+            let due: string | null = null;
+            if (timer.after !== null) due = addTime(time, timer.after.value, timer.after.unit);
+            else if (timer.at !== null && next[timer.at] != null) due = new Date(String(next[timer.at])).toISOString();
+            if (due === null) {
+                warnings.push(`timer ${name} not armed: ${timer.at} is null`);
+                continue;
+            }
+            timers[name] = { armingId: newArmingId(), due };
+        }
+        const payloads = reaction.emit === null ? [] : reaction.emit(next, event);
+        payloads.forEach((data, index) => {
+            if (data === null) return;
+            const spec = reaction.emits[index];
+            const id = outboxId(def.name, doc._id, trigger, index);
+            const payload = { ...data };
+            if (spec.identity !== null && payload[spec.identity] == null) payload[spec.identity] = mintedId(id);
+            commands.push({ id, command: spec.command, type: spec.type, data: payload });
+        });
+        state = next;
+    }
+    const retired = def.endsWhen.some((holds) => holds(state) === true);
+    const kept = retired ? {} : timers;
+
+    return {
+        doc: {
+            ...doc,
+            state,
+            timers: kept,
+            nextDue: nextDue(kept),
+            retired,
+            retiredAt: retired ? retirePosition : doc.retiredAt,
+            outbox: [...doc.outbox, ...commands],
+        },
+        commands,
+        warnings,
+    };
+};
+
+/** 0006 §3 and §4: an event of the feed, or null when the instance ignores it. */
+export const onEvent = (
+    def: Definition,
+    doc: InstanceDoc | null,
+    event: FeedEvent,
+    newArmingId: () => string,
+): Step | null => {
+    if (!def.feed.includes(event.type)) return null;
+    const instance = key(def, event);
+    const start = def.startsWhen.includes(event.type);
+    let current = doc;
+    if (current !== null && current.halted != null) return null;
+    if (current !== null && !current.retired) {
+        if (event.position <= current.position) return null;
+    } else {
+        if (!start) return null;
+        if (current !== null && current.retiredAt !== null && event.position <= current.retiredAt) return null;
+        current = freshInstance(def, instance);
+    }
+    const reaction = def.reactions.find((r) => r.event === event.type);
+    const step = apply(
+        def,
+        current,
+        reaction,
+        event.data,
+        event.time,
+        String(event.position),
+        event.position,
+        newArmingId,
+    );
+
+    return { ...step, doc: { ...step.doc, position: event.position } };
+};
+
+/** 0006 §7: a firing, or null when it is stale (cancelled, re-armed, retired). */
+export const onTimer = (
+    def: Definition,
+    doc: InstanceDoc | null,
+    name: string,
+    armingId: string,
+    newArmingId: () => string,
+): Step | null => {
+    if (doc === null || doc.retired || doc.halted != null) return null;
+    const timer = doc.timers[name];
+    if (timer === undefined || timer.armingId !== armingId) return null;
+    const timers = { ...doc.timers };
+    delete timers[name];
+    const reaction = def.reactions.find((r) => r.timer === name);
+
+    return apply(def, { ...doc, timers }, reaction, {}, timer.due, armingId, doc.position, newArmingId);
+};

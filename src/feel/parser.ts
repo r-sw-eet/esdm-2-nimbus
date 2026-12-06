@@ -21,7 +21,9 @@ export type FeelNode =
     // `every x in xs satisfies p` and its `some` twin.
     | { t: 'quant'; every: boolean; variable: string; collection: FeelNode; predicate: FeelNode }
     // Arguments are what make date, duration, `starts with` and contains expressible at all.
-    | { t: 'call'; fn: string; args: FeelNode[] };
+    | { t: 'call'; fn: string; args: FeelNode[] }
+    // `events[type = "registered"]`: the items of a list for which the condition holds (0007 §2).
+    | { t: 'filter'; list: FeelNode; cond: FeelNode };
 
 const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum'];
 
@@ -199,10 +201,17 @@ class Parser {
         return left;
     }
 
-    /** `a.b` binds tighter than any operator. */
+    /** `a.b` and `a[condition]` bind tighter than any operator. */
     private parsePostfix(): FeelNode {
         let node = this.parsePrimary();
-        while (this.at('.')) {
+        while (this.at('.') || this.at('[')) {
+            if (this.at('[')) {
+                this.advance();
+                const cond = this.parseOr();
+                this.eat(']');
+                node = { t: 'filter', list: node, cond };
+                continue;
+            }
             this.advance();
             const property = this.peek().value;
             this.expectType('name');
@@ -221,6 +230,12 @@ class Parser {
             this.tokens[this.i + 2]?.value === '('
         ) {
             return `${lower} with`;
+        }
+        if (
+            lower === 'list' && this.tokens[this.i + 1]?.value.toLowerCase() === 'contains' &&
+            this.tokens[this.i + 2]?.value === '('
+        ) {
+            return 'list contains';
         }
         if (FUNCTIONS.includes(lower) && this.tokens[this.i + 1]?.value === '(') {
             return lower;

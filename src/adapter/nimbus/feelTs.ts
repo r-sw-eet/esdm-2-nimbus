@@ -114,6 +114,8 @@ const call = (node: { fn: string; args: FeelNode[] }, receiver: string, local: s
             return `String(${args[0]}).startsWith(String(${args[1]}))`;
         case 'ends with':
             return `String(${args[0]}).endsWith(String(${args[1]}))`;
+        case 'list contains':
+            return `(${args[0]} ?? []).includes(${args[1]})`;
         default:
             return `String(${args[0]}).includes(String(${args[1]}))`;
     }

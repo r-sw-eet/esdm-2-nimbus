@@ -109,7 +109,10 @@ Deno.test('emits the full application file tree', () => {
             'src/main.ts',
             'src/http.ts',
             'src/mongodb.ts',
-            'src/eventsourcingdb.ts',
+            'src/eventstore/store.ts',
+            'src/wiring.ts',
+            'src/names.ts',
+            'src/ops.ts',
             'deno.json',
             'compose.yaml',
             'Dockerfile',
@@ -137,10 +140,11 @@ Deno.test('guarded decider rejects illegal transitions with 409', () => {
     const files = generate().files();
     const decider = files.get('src/write/tasks/task/core/commands/deleteTask.command.ts')!;
 
-    assertStringIncludes(decider, "import { commandSchema, createEvent, Exception } from '@nimbus-cqrs/core';");
-    assertStringIncludes(decider, "    if (!['open'].includes(state.status ?? '')) {");
-    assertStringIncludes(decider, "            { errorCode: 'ILLEGAL_TRANSITION', command: 'delete-task' },");
-    assertStringIncludes(decider, '            409,');
+    assertStringIncludes(decider, "    admit('delete-task', state, ['open']);");
+    const state = files.get('src/write/tasks/task/core/domain/task.state.ts')!;
+    assertStringIncludes(state, "    if (!from.includes(state.status ?? '')) {");
+    assertStringIncludes(state, '        throw illegalTransition(command, state.status);');
+    assertStringIncludes(files.get('src/shared/errors.ts')!, "{ errorCode: 'ILLEGAL_TRANSITION', command }");
 
     // create commands carry no guards
     const create = files.get('src/write/tasks/task/core/commands/addTask.command.ts')!;
@@ -152,4 +156,33 @@ Deno.test('event source defaults to the esdm-extensions.io namespace', () => {
     const http = files.get('src/write/tasks/task/shell/http.ts')!;
 
     assertStringIncludes(http, "        source: 'https://esdm-extensions.io/todo',");
+});
+
+Deno.test('projections resume from the stored cursor of their subscription, not from the newest row', () => {
+    const files = generate().files();
+    const repository = files.get('src/read/tasks/task-list/projections/taskList.repository.ts')!;
+    const wiring = files.get('src/wiring.ts')!;
+
+    assertStringIncludes(files.get('src/shared/cursor.ts')!, '{ $max: { position } }');
+    assertEquals(repository.includes('getLastProjectedEventId'), false);
+    assertEquals(repository.includes('revision: -1'), false);
+    assertStringIncludes(wiring, "        id: 'task_list_1',\n        start: 'beginning',\n        subject: '/task',");
+    assertStringIncludes(
+        wiring,
+        '        key: projectionTaskList.keyTaskList,\n        handle: projectionTaskList.projectTaskList,',
+    );
+    assertEquals(wiring.includes('as any'), false);
+});
+
+Deno.test('emitted mongodb.ts pins the Mongo pool explicitly', () => {
+    const files = generate().files();
+
+    assertStringIncludes(files.get('src/mongodb.ts')!, 'maxPoolSize: 100');
+});
+
+Deno.test('modules.json is byte-stable across two runs', () => {
+    const first = generate().files().get('modules.json')!;
+    const second = generate().files().get('modules.json')!;
+
+    assertEquals(second, first);
 });
