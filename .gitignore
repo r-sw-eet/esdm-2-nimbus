@@ -14,4 +14,8 @@ examples/*/generated/
 .c4work/
 
 # Internal thinking stays out of a public repo (see ~/PhpstormProjects/CLAUDE.md)
-journal/
+/journal
+
+# Private working notes, never published
+/research
+/handoff.md
