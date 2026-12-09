@@ -1,6 +1,6 @@
 import { FeelError } from './lexer.ts';
 import { type FeelNode, parseFeel } from './parser.ts';
-import { validateFeel } from './feel.ts';
+import { checkFeel, type FeelScope } from './feel.ts';
 
 /**
  * A FEEL context literal - `{ requestId: id, name: customerName }` - as used by extension
@@ -40,21 +40,11 @@ export const parseMapping = (source: string): Map<string, FeelNode> => {
     return entries;
 };
 
-/** Binding and arithmetic errors for every value expression, prefixed with the key they came from. */
-export const validateMapping = (
-    mapping: Map<string, FeelNode>,
-    allowedFields: string[],
-    fieldTypes: Record<string, string> = {},
-): string[] => {
-    const errors: string[] = [];
-    for (const [key, value] of mapping) {
-        for (const error of validateFeel(value, allowedFields, fieldTypes)) {
-            errors.push(`${key}: ${error}`);
-        }
-    }
-
-    return errors;
-};
+/** The errors of every value expression, prefixed with the key they came from; `target` has the field types. */
+export const checkMapping = (mapping: Map<string, FeelNode>, scope: FeelScope, target: FeelScope = {}): string[] =>
+    [...mapping].flatMap(([key, value]) =>
+        checkFeel(value, scope, target[key] ?? 'value').map((error) => `${key}: ${error}`)
+    );
 
 /** Splits on top-level commas only, so a nested list or call keeps its own separators. */
 export const splitTopLevel = (body: string): string[] => {

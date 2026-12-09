@@ -5,6 +5,7 @@ import { parseLogLevel, setupLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import '@std/dotenv/load';
 import process from 'node:process';
+import { close as closeEventStore, connect, verify } from './eventstore/store.ts';
 import { initMongoDB } from './mongodb.ts';
 import { PROCESS_MANAGERS, SUBSCRIPTION_IDS } from './names.ts';
 import { classify, isMisconfigured } from './shared/failure.ts';
@@ -16,7 +17,7 @@ const USAGE = `usage: ops status [--alive]
        ops retry <subscription>
        ops skip <subscription> <eventId>
        ops retry-instance <pm> <instance>
-       ops skip-instance <pm> <instance> <commandId>`;
+       ops skip-instance <pm> <instance> <commandId>` + (verify === null ? '' : '\n       ops verify');
 
 const answer = (code: number, body: unknown): never => {
     console.log(JSON.stringify(body));
@@ -49,7 +50,7 @@ const opsStatus = async (rest: string[]): Promise<never> => {
     if (rest.length === 1 && rest[0] === '--alive') return await alive();
     if (rest.length !== 0) return usage();
     const report = await healthReport(SUBSCRIPTION_IDS, PROCESS_MANAGERS, null);
-    const ok = report.status.subscriptions === 'OK' && report.status.processes === 'OK';
+    const ok = Object.values(report.status).every((status) => status === 'OK');
     return answer(ok ? 0 : 1, report);
 };
 
@@ -96,12 +97,20 @@ const opsSkipInstance = async (rest: string[]): Promise<never> => {
     return answer(0, { skipped: pm, instance, command: done.command, event: done.event, inbox: done.inbox });
 };
 
+const opsVerify = async (rest: string[]): Promise<never> => {
+    if (rest.length !== 0 || verify === null) return usage();
+    connect();
+    const report = await verify();
+    return answer(report.intact ? 0 : 1, report);
+};
+
 const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {
     status: opsStatus,
     retry: opsRetry,
     skip: opsSkip,
     'retry-instance': opsRetryInstance,
     'skip-instance': opsSkipInstance,
+    verify: opsVerify,
 };
 
 const run = async (args: string[]): Promise<never> => {
@@ -114,13 +123,15 @@ const run = async (args: string[]): Promise<never> => {
 setupLogger({ logLevel: parseLogLevel('warn') });
 const args = process.argv.slice(2);
 if (args.length === 0) usage();
-if (!(args[0] === 'status' && args[1] === '--alive')) initMongoDB();
 try {
+    // The check of the event store needs no read store, the heartbeat needs no store at all.
+    if (args[0] !== 'verify' && !(args[0] === 'status' && args[1] === '--alive')) initMongoDB();
     await run(args);
 } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (isMisconfigured(error)) refuse(3, 'MISCONFIGURED', message);
-    refuse(3, 'STORE_UNAVAILABLE', classify(error) === 'transient' ? message : 'the read store failed: ' + message);
+    refuse(3, 'STORE_UNAVAILABLE', classify(error) === 'transient' ? message : 'the store failed: ' + message);
 } finally {
+    await closeEventStore().catch(() => {});
     await getMongoConnectionManager('default').close().catch(() => {});
 }

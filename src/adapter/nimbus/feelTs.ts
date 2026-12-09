@@ -1,133 +1,120 @@
-import type { FeelNode } from '../../feel/feel.ts';
+import { durationDays } from '../../feel/feel.ts';
+import type { FeelNode } from '../../feel/parser.ts';
+import type { Field } from '../../model/types.ts';
 import { camel } from '../../support/str.ts';
-import { literal } from './types.ts';
 import { q } from './quote.ts';
+import { literal } from './types.ts';
 
-/**
- * Compiles a FEEL AST node to a TypeScript expression. Guards read the write model `state`; a
- * reaction mapping (proposal 0005) reads the handled event, so the receiver is a parameter.
- */
-export const compileFeelToTs = (node: FeelNode, receiver = 'state', local: string | null = null): string => {
+/** The one FEEL runtime of the app: every site that compiles an expression calls it as `feel.<function>`. */
+export const FEEL_PATH = 'src/shared/feel.ts';
+
+export const FEEL_OPERATORS: Record<string, string> = {
+    '=': 'eq',
+    '!=': 'ne',
+    '<': 'lt',
+    '<=': 'le',
+    '>': 'gt',
+    '>=': 'ge',
+    '+': 'add',
+    '-': 'sub',
+    '*': 'mul',
+    '/': 'div',
+};
+
+const FUNCTIONS: Record<string, string> = {
+    'today': 'today',
+    'now': 'now',
+    'date': 'date',
+    'count': 'count',
+    'sum': 'sum',
+    'starts with': 'startsWith',
+    'ends with': 'endsWith',
+    'contains': 'contains',
+    'list contains': 'listContains',
+};
+
+/** What a name of the expression is in the emitted code at one site; undefined names nothing there. */
+export type Scope = (name: string) => string | undefined;
+
+/** A 0002 guard reads the fields of the aggregate state. */
+export const GUARD_SCOPE: Scope = (name) => 'state.' + camel(name);
+/** A 0005 mapping reads the payload of the handled event. */
+export const MAPPING_SCOPE: Scope = (name) => 'event.data.' + camel(name);
+/** A 0006 rule reads the two roots `state` and `event`. */
+export const PROCESS_SCOPE: Scope = (name) => name === 'state' || name === 'event' ? name : undefined;
+
+const within = (scope: Scope, names: Record<string, string>): Scope => (name) => names[name] ?? scope(name);
+
+/** Compiles a FEEL expression to a TypeScript expression over the names of `scope`. */
+const NULL_FREE = ['string', 'boolean', 'integer', 'number', 'array', 'object'];
+
+/** One entry of a payload mapping: a null for an optional field that has a type leaves the field out. */
+export const mappedField = (name: string, value: string, field: Field | null, key = q(name)): string =>
+    field === null || field.required || !NULL_FREE.includes(field.jsonType)
+        ? `${key}: ${value}`
+        : `...feel.given(${q(name)}, ${value})`;
+
+export const compileFeel = (node: FeelNode, scope: Scope, depth = 0): string => {
+    const c = (n: FeelNode) => compileFeel(n, scope, depth);
     switch (node.t) {
         case 'or':
-            return `(${compileFeelToTs(node.l, receiver, local)} || ${compileFeelToTs(node.r, receiver, local)})`;
         case 'and':
-            return `(${compileFeelToTs(node.l, receiver, local)} && ${compileFeelToTs(node.r, receiver, local)})`;
+            return `feel.${node.t}(${c(node.l)}, ${c(node.r)})`;
         case 'not':
-            return `!(${compileFeelToTs(node.e, receiver, local)})`;
+        case 'neg':
+            return `feel.${node.t}(${c(node.e)})`;
         case 'bin': {
-            const l = compileFeelToTs(node.l, receiver, local);
-            const r = compileFeelToTs(node.r, receiver, local);
-            // FEEL yields null on a zero divisor and null in a predicate is false; NaN carries
-            // that, since every comparison against NaN is false in JS.
-            if (node.op === '/') {
-                return `(${r} === 0 ? NaN : ${l} / ${r})`;
-            }
-            // `validUntil + duration("P14D")` is a date shift, not a sum.
-            if ((node.op === '+' || node.op === '-') && node.r.t === 'call' && node.r.fn === 'duration') {
-                const sign = node.op === '+' ? '' : '-';
-
-                return `new Date(Date.parse(${l}) + ${sign}(${r}) * 86400000).toISOString().slice(0, 10)`;
-            }
-
-            return `(${l} ${tsOperator(node.op)} ${r})`;
+            const shifted = (node.op === '+' || node.op === '-') && node.r.t === 'call' && node.r.fn === 'duration';
+            return shifted
+                ? `feel.shift(${c(node.l)}, ${node.op === '+' ? '' : '-'}${c(node.r)})`
+                : `feel.${FEEL_OPERATORS[node.op]}${node.time ? 'Time' : ''}(${c(node.l)}, ${c(node.r)})`;
         }
         case 'in':
-            return `[${node.list.map((x) => compileFeelToTs(x, receiver, local)).join(', ')}].includes(${
-                compileFeelToTs(node.e, receiver, local)
-            })`;
+            return `feel.within(${c(node.e)}, [${node.list.map(c).join(', ')}]${node.time ? ', feel.eqTime' : ''})`;
         case 'path':
-            // an object-typed field arrives as a plain object, so a property is a lookup
-            return `(${compileFeelToTs(node.target, receiver, local)} ?? {})[${JSON.stringify(node.property)}]`;
-        case 'quant':
-            return `${compileFeelToTs(node.collection, receiver, local)}.${
-                node.every ? 'every' : 'some'
-            }((${node.variable}) => ${compileFeelToTs(node.predicate, receiver, node.variable)})`;
-        case 'id':
-            // State fields are optional on the state type; the guard only runs on a
-            // populated aggregate, so assert non-null to satisfy the type-checker
-            // (runtime is unchanged — a missing field still compares falsy).
-            if (node.name === local) {
-                return local;
-            }
-
-            return receiver === 'state'
-                ? (node.name === 'status' ? "(state.status ?? '')" : `state.${camel(node.name)}!`)
-                : `${receiver}.${camel(node.name)}`;
+            return `feel.path(${c(node.target)}, ${q(node.property)})`;
+        case 'quant': {
+            // The underscore keeps a variable apart from the names and keywords of TypeScript.
+            const variable = '_' + node.variable;
+            const inner = within(scope, { [node.variable]: variable });
+            return `feel.${node.every ? 'every' : 'some'}(${c(node.collection)}, (${variable}) => ${
+                compileFeel(node.predicate, inner, depth)
+            })`;
+        }
+        case 'filter': {
+            const item = `item${depth}`;
+            if (node.names === undefined) throw new Error('a filter is checked before it is compiled');
+            const inner = within(scope, {
+                ...Object.fromEntries(node.names.map((name) => [name, `feel.path(${item}, ${q(name)})`])),
+                item,
+            });
+            return `feel.filter(${c(node.list)}, (${item}) => ${compileFeel(node.cond, inner, depth + 1)})`;
+        }
+        case 'id': {
+            const name = scope(node.name);
+            if (name === undefined) throw new Error(`"${node.name}" names nothing here`);
+            return name;
+        }
         case 'str':
-            return q(String(node.v));
+            return q(node.v);
         case 'num':
             return literal(node.v);
         case 'bool':
             return node.v ? 'true' : 'false';
         case 'null':
             return 'null';
-        case 'neg':
-            return `-(${compileFeelToTs(node.e, receiver, local)})`;
         case 'cond':
-            return `(${compileFeelToTs(node.c, receiver, local)} ? ${compileFeelToTs(node.a, receiver, local)} : ${
-                compileFeelToTs(node.b, receiver, local)
-            })`;
+            return `(feel.holds(${c(node.c)}) ? ${c(node.a)} : ${c(node.b)})`;
         case 'call':
-            return call(node, receiver, local);
-        default:
-            return 'null';
+            return node.fn === 'duration'
+                ? String(durationDays(node.args[0]))
+                : `feel.${FUNCTIONS[node.fn]}(${node.args.map(c).join(', ')}${node.time ? ', feel.eqTime' : ''})`;
     }
 };
 
-/**
- * A duration is always a literal, so its day count is computed here rather than by emitted code.
- * Weeks are days; months and years are not, since their length depends on the date.
- */
-export const durationDays = (node: FeelNode): number => {
-    if (node.t !== 'str') {
-        throw new Error('duration() takes a string literal');
-    }
-    const match = /^P(\d+)([DW])$/.exec(node.v);
-    if (match === null) {
-        throw new Error(`unsupported duration "${node.v}" - use P<n>D or P<n>W`);
-    }
+/** A predicate site (guard, invariant, condition): null counts as false. */
+export const compilePredicate = (node: FeelNode, scope: Scope): string => `feel.holds(${compileFeel(node, scope)})`;
 
-    return Number(match[1]) * (match[2] === 'W' ? 7 : 1);
-};
-
-/**
- * `date` is the identity on an ISO-8601 string, because this family already compares dates as ISO
- * strings; `duration` yields whole days, which is all the date shift needs.
- */
-const call = (node: { fn: string; args: FeelNode[] }, receiver: string, local: string | null): string => {
-    const args = node.args.map((a) => compileFeelToTs(a, receiver, local));
-    switch (node.fn) {
-        case 'today':
-            return 'new Date().toISOString().slice(0, 10)';
-        case 'now':
-            return 'new Date().toISOString()';
-        case 'date':
-            return `new Date(${args[0]}).toISOString().slice(0, 10)`;
-        case 'duration':
-            return String(durationDays(node.args[0]));
-        case 'count':
-            return `(${args[0]} ?? []).length`;
-        case 'sum':
-            return `(${args[0]} ?? []).reduce((t: number, v: number) => t + Number(v), 0)`;
-        case 'starts with':
-            return `String(${args[0]}).startsWith(String(${args[1]}))`;
-        case 'ends with':
-            return `String(${args[0]}).endsWith(String(${args[1]}))`;
-        case 'list contains':
-            return `(${args[0]} ?? []).includes(${args[1]})`;
-        default:
-            return `String(${args[0]}).includes(String(${args[1]}))`;
-    }
-};
-
-const tsOperator = (op: string): string => {
-    switch (op) {
-        case '=':
-            return '===';
-        case '!=':
-            return '!==';
-        default:
-            return op;
-    }
-};
+/** The import of the FEEL runtime when the emitted text calls it. */
+export const feelImport = (text: string, from: string): string[] =>
+    text.includes('feel.') ? [`import * as feel from '${from}';`] : [];

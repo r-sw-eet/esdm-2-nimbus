@@ -1,8 +1,8 @@
-import { parse as parseYaml } from '@std/yaml';
-import { FeelError } from '../feel/lexer.ts';
-import { type FeelNode, parseFeel } from '../feel/parser.ts';
+import { commonScope, FeelError, type FeelNode, type FeelScope, readFeel, scopeOf } from '../feel/feel.ts';
+import { parseMapping } from './documentLoader.ts';
 import { parseContext } from './pmPlan.ts';
-import type { Aggregate, Command, EventHandler, Model, Wiring } from './types.ts';
+import { compiledRules } from './rules.ts';
+import { type Aggregate, type Command, CommandRef, type Findings, type Model, type Wiring } from './types.ts';
 
 /** External systems in and out (proposal 0010): the wiring files, their lint, their plan. */
 
@@ -25,9 +25,13 @@ export interface CallPlan {
     capability: string;
     method: string;
     path: string;
+    /** The values of the `{name}` holes of the path. */
+    params: BodyField[];
     body: BodyField[];
     times: number;
     backoffMs: number;
+    /** Whether the log line of an attempt holds the answer of the system. */
+    logResponse: boolean;
 }
 
 export interface SystemPlan {
@@ -55,7 +59,8 @@ export interface RoutePlan {
 export interface HandlerPlan {
     name: string;
     eventTypes: string[];
-    calls: { system: string; capability: string; wired: boolean }[];
+    calls: { system: string; capability: string }[];
+    constraints: { name: string; node: FeelNode }[];
 }
 
 export interface WiringPlan {
@@ -67,7 +72,7 @@ export interface WiringPlan {
 
 /** `<model>/external-systems` or its sibling `<model>/../external-systems`, unless given. */
 export const loadWiring = async (modelDir: string, explicit: string | null): Promise<Wiring> => {
-    const wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [] };
+    const wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [], warnings: [] };
     const candidates = explicit !== null
         ? [explicit]
         : [`${modelDir}/external-systems`, `${modelDir}/../external-systems`];
@@ -80,6 +85,7 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
             }
         } catch { /* absent */ }
     }
+    if (dir === null && explicit !== null) throw new Error(`the wiring folder "${explicit}" does not exist`);
     if (dir === null) return wiring;
     const walk = async (path: string, rel: string): Promise<void> => {
         // Listing order is the file system's; the plan must not depend on it.
@@ -99,9 +105,11 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
                 wiring.errors.push(`0010 E5: wiring ${relPath} sits outside outbound/ or inbound/`);
                 continue;
             }
-            // Content files such as `welcome.mail.yaml` belong to other proposals.
-            if (entry.name.split('.').length > 2) continue;
-            const doc = rec(parseYaml(await Deno.readTextFile(full)));
+            if (entry.name.split('.').length > 2) {
+                wiring.warnings.push(`0010 W6: wiring ${relPath}: not named <system>.yaml, the file is not read`);
+                continue;
+            }
+            const doc = parseMapping(await Deno.readTextFile(full), `external-systems/${relPath}`);
             const system = String(doc['system'] ?? entry.name.replace(/\.ya?ml$/, ''));
             const side = parts[0] === 'outbound' ? wiring.outbound : wiring.inbound;
             if (side.has(system)) {
@@ -115,244 +123,403 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
     return wiring;
 };
 
-const envErrors = (where: string, name: unknown): string[] => {
-    if (name == null) return [`${where}: env is missing`];
-    const text = String(name);
-    if (text.includes('=') || text.length > 40 || SECRETISH.test(text) || !ENV_NAME.test(text)) {
-        return [`0010 E3: ${where}: env holds ${text.slice(0, 6)}..., which looks like a value, not an env var name`];
-    }
-    return [];
+const KEYS = {
+    outbound: ['system', 'description', 'base-url', 'auth', 'calls'],
+    auth: ['kind', 'env', 'header'],
+    call: ['description', 'method', 'path', 'params', 'body', 'retry', 'response'],
+    value: ['type', 'from', 'value'],
+    retry: ['times', 'backoff'],
+    response: ['log'],
+    inbound: ['system', 'description', 'routes'],
+    route: ['description', 'capability', 'path', 'token', 'payload', 'command', 'answer'],
+    token: ['kind', 'env', 'header'],
+    command: ['boundedContext', 'aggregate', 'dynamicConsistencyBoundary', 'name'],
+    answer: ['status', 'idempotent'],
 };
+const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const BODYLESS = ['GET', 'HEAD'];
+const FITS: Record<string, (value: unknown) => boolean> = {
+    string: (v) => typeof v === 'string',
+    integer: Number.isInteger,
+    number: (v) => typeof v === 'number',
+    boolean: (v) => typeof v === 'boolean',
+    array: Array.isArray,
+    object: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
+};
+const TYPES = Object.keys(FITS);
+const HOLE = /\{([^{}]*)\}/g;
 
-const backoffMs = (text: unknown): number => {
+/** Milliseconds of `2s`, `500ms` or `1m`; null for anything else. */
+const backoffMs = (text: unknown): number | null => {
     const m = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?\s*$/.exec(String(text ?? '0'));
-    if (m === null) return 0;
+    if (m === null) return null;
     const n = Number(m[1]);
     return m[2] === 'ms' ? n : m[2] === 'm' ? n * 60_000 : n * 1000;
 };
 
-const findCommand = (model: Model, ref: Rec): { aggregate: Aggregate; command: Command } | null => {
-    const aggregate = model.aggregate(String(ref['boundedContext'] ?? ''), String(ref['aggregate'] ?? ''));
-    const command = aggregate?.commands.find((c) => c.name === ref['name']) ?? null;
-    return aggregate !== null && command !== null ? { aggregate, command } : null;
-};
+class Wirer {
+    readonly errors: string[];
+    readonly warnings: string[];
+    readonly envNames = new Set<string>();
+    private readonly systems;
 
-/** The capability an external-call side effect runs: the system's only call, else the one its rule names. */
-export const handlerCall = (model: Model, system: string, rule: string): string | null => {
-    const calls = Object.keys(rec(rec(model.wiring.outbound.get(system))['calls']));
-    if (calls.length === 1) return calls[0];
-    const named = calls.filter((c) => rule.includes(c) || rule.includes(c.replaceAll('-', ' ')));
-    return named.length === 1 ? named[0] : null;
-};
+    constructor(private readonly model: Model) {
+        this.errors = [...model.wiring.errors];
+        this.warnings = [...model.wiring.warnings];
+        this.systems = new Map(model.externalSystems.map((s) => [s.name, s]));
+    }
 
-const handlerEvents = (model: Model, handler: EventHandler): string[] =>
-    handler.handles
-        .map((h) => model.aggregate(h.boundedContext, h.aggregate)?.event(h.event)?.type ?? null)
-        .filter((t): t is string => t !== null);
+    fail(code: string, where: string, message: string): void {
+        this.errors.push(`0010 ${code}: ${where}: ${message}`);
+    }
 
-/** The lint (E1 to E6, W1 to W3) and, when it is clean, the plan the emitter renders. */
-export const planWiring = (model: Model): { plan: WiringPlan | null; errors: string[]; warnings: string[] } => {
-    const errors = [...model.wiring.errors];
-    const warnings: string[] = [];
-    const systems = new Map(model.externalSystems.map((s) => [s.name, s]));
-    const envNames = new Set<string>();
-    const plan: WiringPlan = { systems: [], routes: [], handlers: [], envNames: [] };
-    const anyWiring = model.wiring.outbound.size + model.wiring.inbound.size > 0;
+    warn(code: string, where: string, message: string): void {
+        this.warnings.push(`0010 ${code}: ${where}: ${message}`);
+    }
 
-    for (const [side, files] of [['outbound', model.wiring.outbound], ['inbound', model.wiring.inbound]] as const) {
-        for (const [name, doc] of files) {
-            const where = `${side}/${name}.yaml`;
-            const system = systems.get(name);
-            if (system === undefined) {
-                errors.push(`0010 E1: ${where}: ${name} is not an external-system of the catalog`);
-                continue;
-            }
-            if (system.direction !== side && system.direction !== 'bidirectional') {
-                errors.push(`0010 E1: ${where}: ${name} is ${system.direction}, so it has no ${side} side`);
-            }
-            if (side === 'inbound') continue;
-            const auth = doc['auth'] ?? 'none';
-            let authPlan: SystemPlan['auth'] = null;
-            if (auth !== 'none') {
-                const a = rec(auth);
-                const kind = String(a['kind'] ?? '');
-                if (!['bearer', 'basic', 'header'].includes(kind)) {
-                    errors.push(`${where}: auth kind ${kind} is not bearer, basic or header`);
-                }
-                errors.push(...envErrors(`${where} auth`, a['env']));
-                if (kind === 'header' && a['header'] == null) errors.push(`${where}: auth kind header needs header:`);
-                authPlan = { kind, env: String(a['env'] ?? ''), header: String(a['header'] ?? '') };
-                envNames.add(authPlan.env);
-            }
-            const base = String(doc['base-url'] ?? '');
-            const baseVar = BASE_ENV.exec(base);
-            if (!/^https?:\/\//.test(base) && baseVar === null) {
-                errors.push(`${where}: base-url must be an absolute URL or \${ENV_NAME}`);
-            }
-            const baseEnv = baseVar !== null ? baseVar[1] : name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_BASE_URL';
-            envNames.add(baseEnv);
-            const calls: CallPlan[] = [];
-            for (const [capability, rawCall] of Object.entries(rec(doc['calls']))) {
-                const call = rec(rawCall);
-                if (!system.capabilities.includes(capability)) {
-                    errors.push(`0010 E2: ${where}: ${capability} is no capability of ${name}`);
-                }
-                const body: BodyField[] = [];
-                for (const [field, rawSpec] of Object.entries(rec(call['body']))) {
-                    const spec = rec(rawSpec);
-                    if (('from' in spec) === ('value' in spec)) {
-                        errors.push(`${where} ${capability}: body field ${field} needs from or value`);
-                        continue;
-                    }
-                    try {
-                        body.push({
-                            name: field,
-                            type: String(spec['type'] ?? 'string'),
-                            from: 'from' in spec ? parseFeel(String(spec['from'])) : null,
-                            value: spec['value'] ?? null,
-                        });
-                    } catch (e) {
-                        if (!(e instanceof FeelError)) throw e;
-                        errors.push(`${where} ${capability}: body field ${field}: ${e.message}`);
-                    }
-                }
-                const retry = rec(call['retry']);
-                if (call['retry'] == null) {
-                    warnings.push(`0010 W2: ${name}: ${capability} has no retry, one attempt only`);
-                }
-                calls.push({
-                    system: name,
-                    capability,
-                    method: String(call['method'] ?? 'POST').toUpperCase(),
-                    path: String(call['path'] ?? '/'),
-                    body,
-                    times: Math.max(1, Number(retry['times'] ?? 1)),
-                    backoffMs: backoffMs(retry['backoff']),
-                });
-            }
-            plan.systems.push({
-                name,
-                baseUrl: baseVar !== null ? '' : base,
-                baseEnv,
-                auth: authPlan,
-                calls,
-                stubs: [],
-            });
+    private keys(where: string, raw: unknown, known: string[]): void {
+        for (const key of Object.keys(rec(raw)).filter((k) => !known.includes(k))) {
+            this.fail('E10', where, `unknown key "${key}"`);
         }
     }
 
-    for (const [name, doc] of model.wiring.inbound) {
-        const system = systems.get(name);
-        if (system === undefined) continue;
-        for (const [routeName, rawRoute] of Object.entries(rec(doc['routes']))) {
-            const route = rec(rawRoute);
-            const at = `inbound/${name}.yaml route ${routeName}`;
-            const capability = String(route['capability'] ?? '');
+    private env(where: string, name: unknown): string {
+        if (name == null) {
+            this.fail('E7', where, 'env is missing');
+            return '';
+        }
+        const text = String(name);
+        if (text.includes('=') || text.length > 40 || SECRETISH.test(text) || !ENV_NAME.test(text)) {
+            this.fail('E3', where, `env holds ${text.slice(0, 6)}..., which looks like a value, not an env var name`);
+            return '';
+        }
+        this.envNames.add(text);
+        return text;
+    }
+
+    /** The system of a file, when the catalog has it and its direction allows the side. */
+    system(side: 'outbound' | 'inbound', name: string) {
+        const where = `${side}/${name}.yaml`;
+        const system = this.systems.get(name);
+        if (system === undefined) {
+            this.fail('E1', where, `"${name}" is not an external-system of the catalog`);
+            return null;
+        }
+        if (system.direction !== side && system.direction !== 'bidirectional') {
+            this.fail('E1', where, `"${name}" is ${system.direction}, so it has no ${side} side`);
+        }
+        return system;
+    }
+
+    private values(where: string, raw: unknown, scope: FeelScope): BodyField[] {
+        const fields: BodyField[] = [];
+        for (const [name, rawSpec] of Object.entries(rec(raw))) {
+            const at = `${where}.${name}`;
+            const spec = rec(rawSpec);
+            this.keys(at, spec, KEYS.value);
+            const type = String(spec['type'] ?? 'string');
+            if (!TYPES.includes(type)) this.fail('E7', at, `the type "${type}" is not known`);
+            if (('from' in spec) === ('value' in spec)) {
+                this.fail('E8', at, 'it needs either from or value');
+                continue;
+            }
+            if ('value' in spec) {
+                const value = spec['value'] ?? null;
+                if (value !== null && !FITS[type]?.(value)) {
+                    this.fail('E8', at, `the value ${JSON.stringify(value)} is not of the type "${type}"`);
+                }
+                fields.push({ name, type, from: null, value });
+                continue;
+            }
+            const { node, errors } = readFeel(String(spec['from']), scope);
+            for (const error of errors) this.fail('E8', at, error);
+            if (node !== null && errors.length === 0) fields.push({ name, type, from: node, value: null });
+        }
+        return fields;
+    }
+
+    outbound(name: string, doc: Rec, scopeFor: (capability: string) => FeelScope): SystemPlan | null {
+        const where = `outbound/${name}.yaml`;
+        const system = this.system('outbound', name);
+        if (system === null) return null;
+        this.keys(where, doc, KEYS.outbound);
+        const auth = doc['auth'] ?? 'none';
+        let authPlan: SystemPlan['auth'] = null;
+        if (auth !== 'none') {
+            const a = rec(auth);
+            this.keys(`${where} auth`, a, KEYS.auth);
+            const kind = String(a['kind'] ?? '');
+            if (!['bearer', 'basic', 'header'].includes(kind)) {
+                this.fail('E7', `${where} auth`, `the kind "${kind}" is not bearer, basic or header`);
+            }
+            if (kind === 'header' && a['header'] == null) {
+                this.fail('E7', `${where} auth`, 'the kind header needs the name of the header');
+            }
+            authPlan = { kind, env: this.env(`${where} auth`, a['env']), header: String(a['header'] ?? '') };
+        }
+        const base = String(doc['base-url'] ?? '');
+        const baseVar = BASE_ENV.exec(base);
+        if (!/^https?:\/\//.test(base) && baseVar === null) {
+            this.fail('E7', where, `the base-url "${base}" is neither an absolute URL nor \${ENV_NAME}`);
+        }
+        const baseEnv = baseVar !== null ? baseVar[1] : name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_BASE_URL';
+        this.envNames.add(baseEnv);
+
+        const calls = Object.entries(rec(doc['calls'])).map(([capability, rawCall]): CallPlan => {
+            const at = `${where} ${capability}`;
+            const call = rec(rawCall);
+            this.keys(at, call, KEYS.call);
             if (!system.capabilities.includes(capability)) {
-                errors.push(`0010 E2: ${at}: capability ${capability} is none of ${name}`);
+                this.fail('E2', at, `"${capability}" is no capability of "${name}"`);
             }
-            const token = rec(route['token']);
-            const kind = String(token['kind'] ?? '');
-            if (kind !== 'hmac' && kind !== 'bearer') errors.push(`${at}: token kind must be hmac or bearer`);
-            errors.push(...envErrors(`${at} token`, token['env']));
-            if (kind === 'hmac' && token['header'] == null) errors.push(`${at}: an hmac token needs header:`);
-            const path = String(route['path'] ?? '');
-            if (!path.startsWith(`/hooks/${name}/`)) errors.push(`${at}: the path must sit under /hooks/${name}/`);
-            const ref = rec(route['command']);
-            const isQuery = model.boundedContexts.some((c) =>
-                c.name === ref['boundedContext'] && c.queries.some((q) => q.name === ref['name'])
-            );
-            if (isQuery) {
-                errors.push(`0010 E6: ${at}: ${ref['name']} is a query, not a command`);
-                continue;
-            }
-            const found = findCommand(model, ref);
-            if (found === null) {
-                errors.push(`0010 E4: ${at}: ${ref['name']} is no command of the model`);
-                continue;
-            }
-            let payload: Map<string, FeelNode>;
-            try {
-                payload = new Map([...parseContext(String(route['payload'] ?? ''))].map(([k, v]) => [k, parseFeel(v)]));
-            } catch (e) {
-                if (!(e instanceof FeelError)) throw e;
-                errors.push(`0010 E4: ${at}: payload: ${e.message}`);
-                continue;
-            }
-            for (const key of payload.keys()) {
-                if (!found.command.data.has(key)) {
-                    errors.push(
-                        `0010 E4: ${at}: payload produces ${key}, which ${found.command.name} does not declare`,
-                    );
+            const method = String(call['method'] ?? 'POST').toUpperCase();
+            if (!METHODS.includes(method)) this.fail('E7', at, `the method "${method}" is not known`);
+            const path = String(call['path'] ?? '/');
+            if (!path.startsWith('/')) this.fail('E7', at, `the path "${path}" does not begin with a slash`);
+            const scope = scopeFor(capability);
+            const params = this.values(`${at} params`, call['params'], scope);
+            const given = Object.keys(rec(call['params']));
+            const holes = [...path.matchAll(HOLE)].map((m) => m[1]);
+            for (const hole of new Set(holes)) {
+                if (!given.includes(hole)) {
+                    this.fail('E8', at, `the path has the hole "{${hole}}" without an entry in params`);
                 }
             }
-            for (const field of found.command.data) {
-                if (field.required && !payload.has(field.name)) {
-                    errors.push(`0010 E4: ${at}: payload misses ${field.name}, required by ${found.command.name}`);
-                }
+            for (const param of given) {
+                if (!holes.includes(param)) this.fail('E8', at, `params has "${param}", the path has no such hole`);
             }
-            const answer = rec(route['answer']);
-            const idempotent = answer['idempotent'] === true;
-            if (!idempotent) warnings.push(`0010 W3: ${name}: route ${routeName} answers idempotent: false`);
-            const tokenPlan = {
-                kind,
-                env: String(token['env'] ?? ''),
-                header: String(token['header'] ?? 'Authorization'),
-            };
-            envNames.add(tokenPlan.env);
-            plan.routes.push({
-                name: routeName,
+            const body = this.values(`${at} body`, call['body'], scope);
+            if (body.length > 0 && BODYLESS.includes(method)) this.fail('E7', at, `${method} has no body`);
+            const retry = rec(call['retry']);
+            this.keys(`${at} retry`, retry, KEYS.retry);
+            if (call['retry'] == null) this.warn('W2', at, 'no retry, one attempt only');
+            const times = retry['times'] ?? 1;
+            if (!Number.isInteger(times) || Number(times) < 1) {
+                this.fail('E7', `${at} retry`, `times is "${times}", not a whole number from 1`);
+            }
+            const backoff = backoffMs(retry['backoff']);
+            if (backoff === null) {
+                this.fail('E7', `${at} retry`, `the backoff "${retry['backoff']}" is not like 500ms, 2s or 1m`);
+            }
+            const response = rec(call['response']);
+            this.keys(`${at} response`, response, KEYS.response);
+            const logged = response['log'] ?? false;
+            if (typeof logged !== 'boolean') this.fail('E7', `${at} response`, `log is "${logged}", not true or false`);
+
+            return {
                 system: name,
                 capability,
+                method,
                 path,
-                token: tokenPlan,
-                payload,
-                command: found.command,
-                aggregate: found.aggregate,
-                status: Number(answer['status'] ?? 200),
-                idempotent,
-            });
-        }
+                params,
+                body,
+                times: Number(times),
+                backoffMs: backoff ?? 0,
+                logResponse: logged === true,
+            };
+        });
+
+        return { name, baseUrl: baseVar !== null ? '' : base, baseEnv, auth: authPlan, calls, stubs: [] };
     }
 
-    for (const system of model.externalSystems) {
-        const calls = Object.keys(rec(rec(model.wiring.outbound.get(system.name))['calls']));
-        const routes = Object.values(rec(rec(model.wiring.inbound.get(system.name))['routes'])).map((r) =>
-            rec(r)['capability']
+    inbound(name: string, doc: Rec): RoutePlan[] {
+        const system = this.system('inbound', name);
+        if (system === null) return [];
+        this.keys(`inbound/${name}.yaml`, doc, KEYS.inbound);
+
+        return Object.entries(rec(doc['routes'])).flatMap(([route, raw]) => {
+            const plan = this.route(name, system.capabilities, route, rec(raw));
+            return plan === null ? [] : [plan];
+        });
+    }
+
+    private route(name: string, capabilities: string[], routeName: string, route: Rec): RoutePlan | null {
+        const at = `inbound/${name}.yaml ${routeName}`;
+        this.keys(at, route, KEYS.route);
+        const capability = String(route['capability'] ?? '');
+        if (!capabilities.includes(capability)) this.fail('E2', at, `"${capability}" is no capability of "${name}"`);
+        const token = rec(route['token']);
+        this.keys(`${at} token`, token, KEYS.token);
+        const kind = String(token['kind'] ?? '');
+        if (kind !== 'hmac' && kind !== 'bearer') this.fail('E7', at, `the token kind "${kind}" is not hmac or bearer`);
+        const env = this.env(`${at} token`, token['env']);
+        if (kind === 'hmac' && token['header'] == null) {
+            this.fail('E7', at, 'an hmac token needs the name of its header');
+        }
+        const path = String(route['path'] ?? '');
+        if (!path.startsWith(`/hooks/${name}/`)) {
+            this.fail('E7', at, `the path "${path}" does not sit under /hooks/${name}/`);
+        }
+        const answer = rec(route['answer']);
+        this.keys(`${at} answer`, answer, KEYS.answer);
+        const status = answer['status'] ?? 200;
+        if (!Number.isInteger(status) || Number(status) < 200 || Number(status) > 299) {
+            this.fail('E7', at, `the answer status "${status}" is not from 200 to 299`);
+        }
+        const idempotent = answer['idempotent'] ?? false;
+        if (typeof idempotent !== 'boolean') this.fail('E7', at, `idempotent is "${idempotent}", not true or false`);
+        if (idempotent !== true) {
+            this.warn('W3', at, 'it answers idempotent: false, so a repeated call sends the command again');
+        }
+
+        const ref = rec(route['command']);
+        this.keys(`${at} command`, ref, KEYS.command);
+        const context = String(ref['boundedContext'] ?? '');
+        if (
+            this.model.boundedContexts.some((c) => c.name === context && c.queries.some((q) => q.name === ref['name']))
+        ) {
+            this.fail('E6', at, `"${ref['name']}" is a query, not a command`);
+            return null;
+        }
+        const boundary = ref['dynamicConsistencyBoundary'];
+        const found = this.model.command(
+            new CommandRef(
+                context,
+                String(ref['aggregate'] ?? context),
+                String(ref['name'] ?? ''),
+                boundary == null ? null : String(boundary),
+            ),
         );
-        const stubs = system.capabilities.filter((c) => !calls.includes(c) && !routes.includes(c));
-        for (const c of stubs) warnings.push(`0010 W1: ${system.name}: ${c} has no call and no route, so it is a stub`);
-        const planned = plan.systems.find((s) => s.name === system.name);
-        if (planned !== undefined) planned.stubs = stubs;
-        else if (system.direction !== 'inbound' && stubs.length > 0) {
-            plan.systems.push({ name: system.name, baseUrl: '', baseEnv: '', auth: null, calls: [], stubs });
+        if (found === null) {
+            this.fail('E4', at, `"${ref['name']}" is no command of the model`);
+            return null;
         }
+        const payload = new Map<string, FeelNode>();
+        const types = scopeOf(found.command.data);
+        try {
+            const entries = parseContext(String(route['payload'] ?? ''));
+            for (const [key, text] of entries) {
+                if (!found.command.data.has(key)) {
+                    this.fail('E4', at, `the payload has "${key}", which "${found.command.name}" does not declare`);
+                }
+                // The body of a foreign system has no schema, so every name of it is open.
+                const { node, errors } = readFeel(text, { '*': { is: 'any' } }, types[key] ?? 'value');
+                for (const error of errors) this.fail('E4', at, `payload ${key}: ${error}`);
+                if (node !== null) payload.set(key, node);
+            }
+            for (const field of found.command.data) {
+                if (field.required && !field.hasDefault && !entries.has(field.name)) {
+                    this.fail('E4', at, `the payload misses "${field.name}", which "${found.command.name}" requires`);
+                }
+            }
+        } catch (e) {
+            if (!(e instanceof FeelError)) throw e;
+            this.fail('E4', at, `payload: ${e.message}`);
+            return null;
+        }
+
+        return {
+            name: routeName,
+            system: name,
+            capability,
+            path,
+            token: { kind, env, header: String(token['header'] ?? 'Authorization') },
+            payload,
+            command: found.command,
+            aggregate: found.aggregate,
+            status: Number(status),
+            idempotent: idempotent === true,
+        };
     }
 
-    for (const handler of model.eventHandlers) {
-        const calls: HandlerPlan['calls'] = [];
-        for (const effect of handler.sideEffects) {
-            if (effect.type !== 'external-call') continue;
-            if (!model.wiring.outbound.has(effect.externalSystem)) {
-                const system = systems.get(effect.externalSystem);
-                const only = system?.capabilities.length === 1 ? system.capabilities[0] : null;
-                if (only !== null) calls.push({ system: effect.externalSystem, capability: only, wired: false });
-                continue;
-            }
-            const capability = handlerCall(model, effect.externalSystem, effect.rule);
-            if (capability === null) {
-                errors.push(
-                    `0010: event handler ${handler.name}: cannot tell which call of ${effect.externalSystem} its side effect makes`,
-                );
-                continue;
-            }
-            calls.push({ system: effect.externalSystem, capability, wired: true });
+    /** What an external-call side effect runs: the only call of the system, else the one its rule names. */
+    private effectCall(handler: string, system: string, rule: string): string | null {
+        const catalog = this.systems.get(system);
+        if (catalog === undefined) {
+            this.fail('E9', `event handler "${handler}"`, `"${system}" is not an external-system of the catalog`);
+            return null;
         }
-        if (calls.length > 0 && anyWiring) {
-            plan.handlers.push({ name: handler.name, eventTypes: handlerEvents(model, handler), calls });
-        }
+        const wired = Object.keys(rec(rec(this.model.wiring.outbound.get(system))['calls']));
+        const calls = wired.length > 0 ? wired : catalog.capabilities;
+        if (calls.length === 1) return calls[0];
+        const named = calls.filter((c) => rule.includes(c) || rule.includes(c.replaceAll('-', ' ')));
+        if (named.length === 1) return named[0];
+        this.fail('E9', `event handler "${handler}"`, `its rule does not tell which call of "${system}" it makes`);
+        return null;
     }
 
-    plan.envNames = [...envNames].filter((e) => e !== '').sort();
-    return { plan: anyWiring ? plan : null, errors, warnings };
+    handlers(): { handlers: HandlerPlan[]; scopes: Map<string, FeelScope> } {
+        const handlers: HandlerPlan[] = [];
+        const uses = new Map<string, FeelScope[]>();
+        for (const handler of this.model.eventHandlers) {
+            const where = `event handler "${handler.name}"`;
+            const events = handler.handles.flatMap((ref) => {
+                const event = this.model.event(ref);
+                if (event === null) this.fail('E9', where, `the event "${ref.event}" does not exist`);
+                return event === null ? [] : [event];
+            });
+            const scopes = events.map((event) => scopeOf(event.data));
+            const scope = commonScope(scopes);
+            const calls = handler.sideEffects.flatMap((effect) => {
+                if (effect.type !== 'external-call') {
+                    this.warn('W4', where, `the side effect "${effect.rule}" of type other is not compiled`);
+                    return [];
+                }
+                const capability = this.effectCall(handler.name, effect.externalSystem, effect.rule);
+                if (capability === null) return [];
+                const key = `${effect.externalSystem}/${capability}`;
+                uses.set(key, [...(uses.get(key) ?? []), scope]);
+                return [{ system: effect.externalSystem, capability }];
+            });
+            const rules = compiledRules(where, 'constraint', handler.constraints, scopes);
+            this.errors.push(...rules.errors);
+            this.warnings.push(...rules.warnings);
+            if (calls.length > 0) {
+                handlers.push({
+                    name: handler.name,
+                    eventTypes: events.map((e) => e.type),
+                    calls,
+                    constraints: rules.rules,
+                });
+            }
+        }
+        return {
+            handlers,
+            scopes: new Map(
+                [...uses].map(([key, scopes]) => [key, { event: { is: 'object', of: commonScope(scopes) } }]),
+            ),
+        };
+    }
+
+    plan(): WiringPlan {
+        const { handlers, scopes } = this.handlers();
+        const systems: SystemPlan[] = [];
+        for (const [name, doc] of this.model.wiring.outbound) {
+            const plan = this.outbound(name, doc, (capability) => {
+                const scope = scopes.get(`${name}/${capability}`);
+                if (scope !== undefined) return scope;
+                this.warn('W5', `outbound/${name}.yaml ${capability}`, 'no event handler makes this call');
+                return { event: { is: 'any' }, command: { is: 'any' } };
+            });
+            if (plan !== null) systems.push(plan);
+        }
+        const routes = [...this.model.wiring.inbound].flatMap(([name, doc]) => this.inbound(name, doc));
+
+        for (const system of this.model.externalSystems) {
+            const planned = systems.find((s) => s.name === system.name);
+            const wired = [
+                ...(planned?.calls ?? []).map((c) => c.capability),
+                ...routes.filter((r) => r.system === system.name).map((r) => r.capability),
+            ];
+            const stubs = system.capabilities.filter((c) => !wired.includes(c));
+            for (const c of stubs) {
+                this.warn('W1', `external system "${system.name}"`, `"${c}" has no call and no route, so it is a stub`);
+            }
+            if (planned !== undefined) planned.stubs = stubs;
+            else if (system.direction !== 'inbound' && stubs.length > 0) {
+                systems.push({ name: system.name, baseUrl: '', baseEnv: '', auth: null, calls: [], stubs });
+            }
+        }
+
+        return { systems, routes, handlers, envNames: [...this.envNames].sort() };
+    }
+}
+
+/** The lint of 0010 and the plan the emitter renders; null when the model has no external system at all. */
+export const planWiring = (model: Model): Findings & { plan: WiringPlan | null } => {
+    const wirer = new Wirer(model);
+    const plan = wirer.plan();
+    const any = plan.systems.length + plan.routes.length + plan.handlers.length > 0;
+
+    return { plan: any ? plan : null, errors: wirer.errors, warnings: wirer.warnings };
 };

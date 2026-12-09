@@ -1,6 +1,7 @@
 import type { ConstraintPlan, Operand, QueryPlan, SearchPlan, Selector } from '../../model/queryPlan.ts';
 import type { Query, ReadModel } from '../../model/types.ts';
 import { camel, snake, studly } from '../../support/str.ts';
+import { FEEL_OPERATORS, FEEL_PATH, feelImport } from './feelTs.ts';
 import { q } from './quote.ts';
 
 // Emission of 0008 (query parameters) and 0009 (search index): the query handler, the
@@ -34,22 +35,45 @@ const MONGO_OPS: Record<string, string> = {
     '>=': '$gte',
 };
 
-/** A selector as a MongoDB filter expression over the parameters `p` (0008 §6). */
-export const selectorToMongo = (s: Selector): string => {
+const NEGATED: Record<string, string> = { '=': '!=', '!=': '=', '<': '>=', '<=': '>', '>': '<=', '>=': '<' };
+
+/**
+ * A selector as a MongoDB filter expression over the parameters `p` (0008 §6): the rows where it is true, or with
+ * `truth` false the rows where it is false. A row where it is null (an order or a list with null) is in neither.
+ */
+export const selectorToMongo = (s: Selector, truth = true): string => {
+    const param = (name: string) => `p.${camel(name)}`;
+    const field = (name: string, condition: string) => `{ ${camel(name)}: ${condition} }`;
     switch (s.k) {
-        case 'cmp':
-            return `{ ${camel(s.field)}: { ${MONGO_OPS[s.op]}: ${operand(s.value)} } }`;
+        case 'cmp': {
+            const op = truth ? s.op : NEGATED[s.op];
+            const ordered = op !== '=' && op !== '!=';
+            // FEEL orders numbers and texts alone, MongoDB orders null and booleans too.
+            if (ordered && 'literal' in s.value && (s.value.literal === null || typeof s.value.literal === 'boolean')) {
+                return 'given(false)';
+            }
+            return field(s.field, `{ ${MONGO_OPS[op]}: ${operand(s.value)} }`);
+        }
+        case 'given':
+            return `given(feel.${FEEL_OPERATORS[s.op]}(${param(s.param)}, ${JSON.stringify(s.value)}) === ${truth})`;
         case 'oneOf':
+            return field(s.field, `{ ${truth ? '$in' : '$nin'}: ${param(s.param)} as unknown[] }`);
         case 'holdsOneOf':
-            return `{ ${camel(s.field)}: { $in: p.${camel(s.param)} as unknown[] } }`;
+            return field(
+                s.field,
+                truth
+                    ? `{ $in: ${param(s.param)} as unknown[] }`
+                    : `{ $type: 'array', $nin: ${param(s.param)} as unknown[] }`,
+            );
         case 'holds':
-            return `{ ${camel(s.field)}: p.${camel(s.param)} }`;
+            return field(s.field, truth ? param(s.param) : `{ $type: 'array', $ne: ${param(s.param)} }`);
         case 'and':
-            return `{ $and: [${selectorToMongo(s.l)}, ${selectorToMongo(s.r)}] }`;
         case 'or':
-            return `{ $or: [${selectorToMongo(s.l)}, ${selectorToMongo(s.r)}] }`;
+            return `{ ${(s.k === 'and') === truth ? '$and' : '$or'}: [${selectorToMongo(s.l, truth)}, ${
+                selectorToMongo(s.r, truth)
+            }] }`;
         case 'not':
-            return `{ $nor: [${selectorToMongo(s.e)}] }`;
+            return selectorToMongo(s.e, !truth);
     }
 };
 
@@ -108,7 +132,9 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     // A key lookup filters on its key alone; only a search ranks over its own columns.
     const filtered = search || plan.keyLookup === null;
     const imports = ['type ParamSpec', 'type Params', 'parseParams', 'QueryRefusal'];
+    const constraints = filtered ? constraintLines(plan.constraints) : [];
     if (filtered) imports.push('type Constraint');
+    if (constraints.some((line) => line.includes('given('))) imports.push('given');
     if (!search && plan.keyLookup === null) imports.push('mongoFilter');
     if (plan.list) imports.push('type SortKey');
     if (plan.list && !search) imports.push('mongoSort');
@@ -131,12 +157,13 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         'import {',
         ...imports.map((i) => '    ' + i + ','),
         "} from '" + runtime + "';",
+        ...feelImport(constraints.join('\n'), relImport(ctx.file, FEEL_PATH)),
         '',
         'export const ' + queryConst + ' = ' + q(ctx.queryType) + ';',
         '',
         'export const ' + fn + 'QuerySchema = querySchema.extend({',
         '    type: z.literal(' + queryConst + '),',
-        '    data: z.object({ params: z.record(z.string(), z.array(z.string())) }),',
+        '    data: z.object({ params: z.array(z.tuple([z.string(), z.string()])) }),',
         '});',
         'export type ' + queryClass + 'Query = z.infer<typeof ' + fn + 'QuerySchema>;',
         '',
@@ -146,7 +173,7 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         JSON.stringify(plan.params.map((p) => ({ ...p, name: camel(p.name) })), null, 4) +
         ';',
         '',
-        ...(filtered ? [...constraintLines(plan.constraints), ''] : []),
+        ...(filtered ? [...constraints, ''] : []),
     ];
     if (plan.list) {
         const sorts = Object.fromEntries(
@@ -237,6 +264,21 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     return lines;
 };
 
+// Raised when the sort copy, the word rule or the stemmer gives other values for the same text.
+const DERIVED_VERSION = 1;
+
+/** Names everything the stored sort copies and words depend on; weights, synonyms and facets apply at query time. */
+export const derivedDefinition = (sortFields: string[], search: SearchPlan | null): string => {
+    const parts = ['v' + DERIVED_VERSION];
+    if (sortFields.length > 0) parts.push('sort ' + sortFields.map(camel).join(','));
+    if (search !== null) {
+        parts.push('words ' + search.fields.map((field) => field.name).join(','));
+        if (search.second) parts.push('second');
+        if (search.stemming) parts.push('stem');
+    }
+    return parts.join(' ');
+};
+
 /** The hidden-field refresh of a read model: sort copies (0008 §6) and stored words (0009 §8). */
 export const hiddenModule = (
     readModel: ReadModel,
@@ -259,9 +301,13 @@ export const hiddenModule = (
         ]
         : ['type Doc', 'reindex'];
     const lines = [
+        "import { getLogger } from '@nimbus-cqrs/core';",
         "import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';",
         "import { getEnv } from '@nimbus-cqrs/utils';",
         'import { ' + imports.join(', ') + " } from '" + relImport(file, RUNTIME_PATH) + "';",
+        "import { type DerivedMarks, type UpgradeRows, upgradeRows } from '" + relImport(file, 'src/shared/rows.ts') +
+        "';",
+        "import { DERIVED_FIELDS } from '" + relImport(file, 'src/names.ts') + "';",
         'import { ' + collConst + " } from '" + relImport(file, collectionFile) + "';",
         '',
         'const SORT_FIELDS: string[] = ' + JSON.stringify(sortFields.map(camel)) + ';',
@@ -316,13 +362,29 @@ export const hiddenModule = (
         lines.push('};');
         lines.push('');
         lines.push('/** Makes the vocabulary equal to the words the rows hold; run before the projections write. */');
-        lines.push('export const reconcile' + type + 'Words = async () => {');
+        lines.push('const reconcile' + type + 'Words = async () => {');
         lines.push(...collection);
         lines.push(
             '    await reconcileWords(collection as unknown as SearchCollection, await ' + vocabulary + '(), SEARCH);',
         );
         lines.push('};');
     }
+    lines.push('');
+    lines.push(
+        '/** Gives the rows of an older release the derived fields of this one; run before the projections write. */',
+    );
+    lines.push('export const upgrade' + type + 'Rows = async () => {');
+    lines.push(...collection);
+    lines.push("    const marks = await getMongoConnectionManager().getCollection(env.MONGO_DB, 'derived_fields');");
+    lines.push('    await upgradeRows(');
+    lines.push('        collection as unknown as UpgradeRows,');
+    lines.push('        marks as unknown as DerivedMarks,');
+    lines.push('        DERIVED_FIELDS[' + collConst + '.name],');
+    lines.push('        ' + camel(readModel.name) + 'HiddenOf,');
+    lines.push('        ' + (search !== null ? 'reconcile' + type + 'Words' : '() => Promise.resolve()') + ',');
+    lines.push("        (message) => getLogger().info({ category: 'ReadModels', message }),");
+    lines.push('    );');
+    lines.push('};');
     lines.push('');
     lines.push('/** Rewrites the fields a query sorts or searches by, which never appear in an answer. */');
     lines.push('export const refresh' + type + 'Hidden = async (key: unknown) => {');
@@ -339,13 +401,17 @@ export const hiddenModule = (
         lines.push('        SEARCH,');
         lines.push('        String(key),');
         lines.push('        doc,');
-        lines.push('        () => collection.updateOne({ _id: doc._id }, { $set: hidden }),');
+        lines.push(
+            '        () => collection.updateOne({ _id: doc._id, _position: doc._position ?? null }, { $set: hidden }),',
+        );
         lines.push(
             '        () => collection.findOne({ _id: doc._id }, { projection: { _words: 1, _second: 1 } }),',
         );
         lines.push('    );');
     } else {
-        lines.push('    await collection.updateOne({ _id: doc._id }, { $set: hidden });');
+        lines.push(
+            '    await collection.updateOne({ _id: doc._id, _position: doc._position ?? null }, { $set: hidden });',
+        );
     }
     lines.push('};');
 

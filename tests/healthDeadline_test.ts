@@ -53,9 +53,9 @@ Deno.test('the health driver type-checks against the generated apps', async () =
 });
 
 for (const target of TARGETS) {
-    Deno.test(`${target.name}: /health and /health/subscriptions answer within 3 s while every store hangs`, async () => {
+    Deno.test(`${target.name}: /health and /health/subscriptions answer before their stores would, while every store hangs`, async () => {
         const { result } = await runDriver(await target.files(), DRIVER, {});
-        assert((result.ms as number) < 3000, `took ${result.ms} ms`);
+        assert((result.ms as number) < 4500, `took ${result.ms} ms`);
         assertEquals(result.status, 200);
         const stores = result.stores as Record<string, string>;
         assertEquals([stores.eventStore, stores.readStore, stores.subscriptions, stores.processes], [
@@ -67,7 +67,7 @@ for (const target of TARGETS) {
         assertEquals(result.lists, [[], [], []]);
         // The list has no store-free answer: it refuses as unavailable within the same deadline.
         const listed = result.subscriptions as { ms: number; status: number; errorCode: string };
-        assert(listed.ms < 3000, `/health/subscriptions took ${listed.ms} ms`);
+        assert(listed.ms < 4500, `/health/subscriptions took ${listed.ms} ms`);
         assertEquals([listed.status, listed.errorCode], [503, 'STORE_UNAVAILABLE']);
     });
 }

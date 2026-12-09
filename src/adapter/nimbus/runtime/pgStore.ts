@@ -4,12 +4,26 @@ import { Event, Exception } from '@nimbus-cqrs/core';
 import { metrics, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
-import type { PendingQuery, Row, TransactionSql } from 'postgres';
-import { ensureEventStoreSchema, getEngineSql, getSql, jsonb, setupEventStore } from './db.ts';
-import { rowToStoreEvent, StoreEvent, subjectToStream } from './events.ts';
-import { doesNotResolve, Misconfigured } from '../shared/errors.ts';
+import {
+    appends,
+    ensureEventStoreSchema,
+    feeds,
+    jsonb,
+    listener,
+    onRenewed,
+    read,
+    READ_DEADLINE_MS,
+    READ_ONLY,
+    ReadTimeout,
+    renew,
+    setupEventStore,
+    WRITE_DEADLINE_MS,
+} from './db.ts';
+import { EVENT_COLUMNS, rowToStoreEvent, StoreEvent, subjectToStream } from './events.ts';
+import { doesNotResolve, Misconfigured, OTHER_STORE } from '../shared/errors.ts';
 
 export { type StoreEvent, storeEventToNimbusEvent } from './events.ts';
+export { READ_DEADLINE_MS, ReadTimeout, WRITE_DEADLINE_MS };
 
 export type Precondition = {
     type: 'isSubjectPristine' | 'isSubjectPopulated' | 'isSubjectOnPlayhead' | 'isInstanceUnchangedSince';
@@ -42,7 +56,7 @@ export const isInstanceUnchangedSince = (
 
 // Serializes appends so rows become visible in id order - the subscription
 // engine tails `id > position` and must never see a gap fill in later.
-const APPEND_LOCK = 4711;
+export const APPEND_LOCK = 4711;
 
 const MESSAGES: Record<string, string> = {
     SUBJECT_NOT_PRISTINE: 'already has events',
@@ -59,45 +73,6 @@ const conflict = (code: string, subject: string): Exception =>
     );
 
 const streamOf = (subject: string) => ({ subject, ...subjectToStream(subject) });
-
-const checkPreconditions = async (
-    tx: TransactionSql,
-    preconditions: Precondition[],
-): Promise<void> => {
-    for (const precondition of preconditions) {
-        const { aggregate, aggregateId } = subjectToStream(
-            precondition.subject,
-        );
-        const [row] = await tx`
-            SELECT COALESCE(MAX(playhead), 0) AS playhead
-            FROM eventstore
-            WHERE aggregate = ${aggregate}
-                AND aggregate_id = ${aggregateId}
-        `;
-        const playhead = Number(row.playhead);
-
-        if (precondition.type === 'isSubjectPristine' && playhead > 0) {
-            throw conflict('SUBJECT_NOT_PRISTINE', precondition.subject);
-        }
-        if (precondition.type === 'isSubjectPopulated' && playhead === 0) {
-            throw conflict('SUBJECT_NOT_POPULATED', precondition.subject);
-        }
-        if (precondition.type === 'isSubjectOnPlayhead' && playhead !== precondition.playhead) {
-            throw conflict('CONCURRENCY_CONFLICT', precondition.subject);
-        }
-        if (precondition.type === 'isInstanceUnchangedSince') {
-            const [moved] = await tx`
-                SELECT 1 FROM eventstore s, jsonb_array_elements(${jsonb(precondition.clauses)}::jsonb) c
-                WHERE s.id > ${precondition.position ?? 0}
-                    AND s.event = c->>'type' AND s.payload @> (c->'data')
-                LIMIT 1
-            `;
-            if (moved !== undefined) {
-                throw conflict('CONCURRENCY_CONFLICT', 'a consistency boundary');
-            }
-        }
-    }
-};
 
 const causationOf = (event: Event): string | null => {
     const causation = (event as { causationid?: unknown }).causationid;
@@ -120,6 +95,8 @@ interface QueuedAppend {
     readonly events: Event[];
     readonly resolve: () => void;
     readonly reject: (error: unknown) => void;
+    /** When its caller stops waiting, the time in the queue included. */
+    readonly until: number;
 }
 
 /** Appends sharing one commit at most; PostgreSQL keeps 64 subtransactions per transaction in memory. */
@@ -146,24 +123,27 @@ const refusalOf = (failure: { state: string; message: string; detail: string | n
 
 const appendBatch = async (batch: QueuedAppend[]): Promise<void> => {
     try {
-        const [row] = await withinDeadline(
-            getSql()`
-            SELECT eventstore_append_batch(
-                ${jsonb(batch.map(appendItem))}::jsonb,
+        const [row] = await appends().call(
+            (sql) =>
+                sql`
+            SELECT eventstore_append_batch_v1(
+                ${jsonb(sql, batch.map(appendItem))}::jsonb,
                 ${APPEND_LOCK}::bigint
             ) AS results
         `,
-            WRITE_DEADLINE_MS,
+            Math.max(1, ...batch.map((item) => item.until - performance.now())),
         );
         const results = row.results as ({ state: string; message: string; detail: string | null } | null)[];
+        if (results.some((result) => result?.state === READ_ONLY)) renew();
         batch.forEach((item, i) => results[i] === null ? item.resolve() : item.reject(refusalOf(results[i]!)));
     } catch (error) {
-        if (batch.length === 1) {
-            batch[0].reject(error);
+        // After a lost connection nobody knows whether the batch is stored: sent again, it would refuse itself.
+        if (batch.length === 1 || classify(error) === 'transient') {
+            for (const item of batch) item.reject(error);
             return;
         }
         // The statement as a whole failed (a payload the store refuses): each append answers for itself.
-        for (const item of batch) await appendBatch([item]);
+        for (const item of batch) if (item.until > performance.now()) await appendBatch([item]);
     }
 };
 
@@ -172,9 +152,11 @@ const flushQueue = async (): Promise<void> => {
     flushing = true;
     try {
         while (queued.length > 0) {
+            // What nobody waits for any more leaves the queue meanwhile, so it is never sent.
+            if (appends().full) await appends().room();
             const batch = queued.slice(0, APPEND_BATCH);
             queued = queued.slice(APPEND_BATCH);
-            await appendBatch(batch);
+            if (batch.length > 0) await appendBatch(batch);
         }
     } finally {
         flushing = false;
@@ -184,7 +166,7 @@ const flushQueue = async (): Promise<void> => {
 // HTTP isolates hand their appends to the main isolate, so every writer of the process shares its commits.
 type Failure = {
     exception?: { name: string; message: string; details?: Record<string, unknown>; statusCode?: number };
-    error?: { message: string; code?: string; detail?: string };
+    error?: { message: string; code?: string; detail?: string; timeout?: boolean };
 };
 
 let delegated = false;
@@ -208,7 +190,15 @@ const failureOf = (error: unknown): Failure => {
         };
     }
     const e = error as { message?: string; code?: string; detail?: string };
-    return { error: { message: String(e?.message ?? error), code: e?.code, detail: e?.detail } };
+    return {
+        error: {
+            message: String(e?.message ?? error),
+            code: e?.code,
+            detail: e?.detail,
+            // A class is lost on the way to another isolate, and with it that the command may be tried again.
+            timeout: error instanceof ReadTimeout,
+        },
+    };
 };
 
 const errorOf = (failure: Failure): unknown =>
@@ -219,7 +209,7 @@ const errorOf = (failure: Failure): unknown =>
             failure.exception.details,
             failure.exception.statusCode,
         )
-        : Object.assign(new Error(failure.error?.message), {
+        : Object.assign(new (failure.error?.timeout ? ReadTimeout : Error)(failure.error?.message), {
             code: failure.error?.code,
             detail: failure.error?.detail,
         });
@@ -251,72 +241,58 @@ export const serveAppends = (worker: Worker): void => {
     });
 };
 
-export const writeEvents = async (
+export const writeEvents = (
     events: Event[],
     preconditions: Precondition[] = [],
-    // Runs under the append lock, so a check that reads the store sees every committed event.
-    guard?: (tx: TransactionSql) => Promise<void>,
-): Promise<void> => {
-    if (guard === undefined) {
-        // One round trip that may carry other appends: lock, preconditions, inserts and notify run in the database.
-        return new Promise((resolve, reject) => {
-            if (delegated) {
-                const id = ++delegatedId;
-                awaiting.set(id, { resolve, reject });
-                postToMain({ append: { id, preconditions, events } });
-                return;
-            }
-            queued.push({ preconditions, events, resolve, reject });
-            if (!flushing) flushQueue();
-        });
-    }
-
-    const committed = getSql().begin(async (tx) => {
-        await tx`SELECT pg_advisory_xact_lock(${APPEND_LOCK})`;
-        await checkPreconditions(tx, preconditions);
-        await guard(tx);
-        await tx`
-            SELECT eventstore_append(
-                '[]'::jsonb,
-                ${jsonb(appendRows(events))}::jsonb,
-                ${APPEND_LOCK}::bigint
-            )
-        `;
+): Promise<void> =>
+    // One round trip that may carry other appends: lock, preconditions, inserts and notify run in the database.
+    new Promise((resolve, reject) => {
+        if (delegated) {
+            const id = ++delegatedId;
+            awaiting.set(id, { resolve, reject });
+            postToMain({ append: { id, preconditions, events } });
+            return;
+        }
+        const timer = setTimeout(() => {
+            // Still in the queue: it is taken out, so it is never sent after its caller was told.
+            queued = queued.filter((waiting) => waiting !== item);
+            reject(new ReadTimeout(`the event store gave no answer within ${WRITE_DEADLINE_MS} ms`));
+        }, WRITE_DEADLINE_MS);
+        const item: QueuedAppend = {
+            preconditions,
+            events,
+            until: performance.now() + WRITE_DEADLINE_MS,
+            resolve: () => {
+                clearTimeout(timer);
+                resolve();
+            },
+            reject: (error) => {
+                clearTimeout(timer);
+                reject(error);
+            },
+        };
+        queued.push(item);
+        if (!flushing) void flushQueue();
     });
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const failure = new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(
-            () => reject(new ReadTimeout(`the event store gave no answer within ${WRITE_DEADLINE_MS} ms`)),
-            WRITE_DEADLINE_MS,
-        );
-    });
-    try {
-        await Promise.race([committed, failure]);
-    } finally {
-        clearTimeout(timer);
-    }
-};
 
 export async function* readEvents(
     subject: string,
     _options: { recursive: boolean } = { recursive: false },
 ): AsyncGenerator<StoreEvent, void, void> {
-    const sql = getSql();
     const { aggregate, aggregateId } = subjectToStream(subject);
 
     let position = 0n;
     while (true) {
-        const rows = await withinDeadline(
+        const rows = await read((sql) =>
             sql`
-            SELECT *
+            SELECT ${sql(EVENT_COLUMNS)}
             FROM eventstore
             WHERE id > ${position.toString()}
                 ${aggregate === '' ? sql`` : sql`AND aggregate = ${aggregate}`}
                 ${aggregateId === '' ? sql`` : sql`AND aggregate_id = ${aggregateId}`}
             ORDER BY id
             LIMIT 200
-        `,
-            READ_DEADLINE_MS,
+        `
         );
         if (rows.length === 0) {
             return;
@@ -376,10 +352,14 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
 export const causedBy = (event: StoreEvent): string | null => event.causationId;
 
 /** One step of a feed: the stream is open, or the next position with its event (null: only the position moved). */
-export type FeedItem<E> = { connected: true } | { position: number; event: E | null };
+export type FeedItem<E> =
+    | { connected: true }
+    | { position: number; hash: string | null; event: E | null; bytes: number };
 
-const FEED_PAGE = 100;
-const POLL_INTERVAL_MS = 2000;
+export const FEED_PAGE = 100;
+/** A page ends with the event that brings its payloads to this size, so old large events do not fill the memory. */
+export const FEED_PAGE_BYTES = 8_388_608;
+export const POLL_INTERVAL_MS = 2000;
 
 let waiters: (() => void)[] = [];
 // Counts NOTIFYs, so a wake that lands while a page is read is never slept through.
@@ -407,32 +387,12 @@ const waitForWake = (timeoutMs: number, seen: number, signal: AbortSignal): Prom
     });
 };
 
-/** A feed read that got no answer in time: transient, the feed retries it at its cursor. */
-export class ReadTimeout extends Error {
-    override name = 'ReadTimeout';
-}
-
-// While the store is gone a read waits behind every other feed's connection attempt on the shared pool; a bound
-// turns that silence into a failed read, so each feed shows `retrying` at its cursor instead of `running`.
-// The append bound is wider: a busy event loop can hold a healthy write past the read bound, and a store that
-// truly never answers must still release the queue as transient well inside the command's stall budget.
-const READ_DEADLINE_MS = 10_000;
-const WRITE_DEADLINE_MS = 20_000;
-
-const withinDeadline = <T extends readonly Row[]>(query: PendingQuery<T>, ms: number): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<never>((_, reject) => {
-        // Not cancelled: a cancel opens its own connection, and its failure would surface as an unhandled rejection.
-        timer = setTimeout(
-            () => reject(new ReadTimeout(`the event store gave no answer within ${ms} ms`)),
-            ms,
-        );
-    });
-    return Promise.race([Promise.resolve(query), deadline]).finally(() => clearTimeout(timer));
-};
+onRenewed(() => {
+    listening = null;
+});
 
 const listen = (): void => {
-    listening ??= getEngineSql().listen('eventstore', wake).catch(() => {
+    listening ??= listener().listen('eventstore', wake).catch(() => {
         listening = null;
     });
 };
@@ -447,45 +407,74 @@ export async function* observe(
     filter: { subject: string; types: readonly string[] },
     signal: AbortSignal,
 ): AsyncGenerator<FeedItem<StoreEvent>, void, void> {
-    const sql = getEngineSql();
     const { aggregate } = subjectToStream(filter.subject);
     listen();
     let position = after ?? 0;
     let connected = false;
     while (!signal.aborted) {
         const seen = generation;
-        const rows = await withinDeadline(
-            sql`
-            SELECT head.id AS head, page.*
-            FROM (SELECT COALESCE(MAX(id), 0) AS id FROM eventstore) head
-            LEFT JOIN LATERAL (
-                SELECT *
+        const rows = await feeds().call(
+            // The ids in one scan, then one size after the other: those behind the end of the page are never read.
+            (sql) =>
+                sql`
+            WITH RECURSIVE head AS (
+                SELECT COALESCE(MAX(id), 0) AS id, (SELECT hash FROM eventstore ORDER BY id DESC LIMIT 1) AS hash
                 FROM eventstore
-                WHERE id > ${position}
-                    AND id <= head.id
-                    ${aggregate === '' ? sql`` : sql`AND aggregate = ${aggregate}`}
-                    ${filter.types.length === 0 ? sql`AND false` : sql`AND event IN ${sql([...filter.types])}`}
-                ORDER BY id
-                LIMIT ${FEED_PAGE}
-            ) page ON true
+            ),
+            ids AS MATERIALIZED (
+                SELECT id, row_number() OVER (ORDER BY id) AS n
+                FROM (
+                    SELECT id
+                    FROM eventstore
+                    WHERE id > ${position} AND id <= (SELECT id FROM head)
+                        ${aggregate === '' ? sql`` : sql`AND aggregate = ${aggregate}`}
+                        ${filter.types.length === 0 ? sql`AND false` : sql`AND event IN ${sql([...filter.types])}`}
+                    ORDER BY id
+                    LIMIT ${FEED_PAGE}
+                ) next
+            ),
+            page AS (
+                SELECT ${position}::bigint AS id, 0::bigint AS n, 0::bigint AS bytes
+                UNION ALL
+                SELECT ids.id, ids.n,
+                    page.bytes + (SELECT octet_length(payload::text) FROM eventstore WHERE eventstore.id = ids.id)
+                FROM page JOIN ids ON ids.n = page.n + 1
+                WHERE page.bytes < ${FEED_PAGE_BYTES}
+            )
+            SELECT (SELECT id FROM head) AS head, (SELECT hash FROM head) AS head_hash, page.n, page.bytes,
+                e.hash, ${sql(EVENT_COLUMNS.map((c) => 'e.' + c))}
+            FROM page LEFT JOIN eventstore e ON e.id = page.id AND page.n > 0
+            ORDER BY page.n
         `,
             READ_DEADLINE_MS,
         );
-        // Open only once a read went through: a reconnect that fails again keeps the feed retrying and counting.
+        // A restore may be over between two pages, without a call that failed.
+        if (Number(rows[0].head) < position) {
+            throw new Misconfigured(
+                `${OTHER_STORE}: the feed is at ${position}, and the newest event is ${rows[0].head}`,
+            );
+        }
+        // The first row only opens the page, and the size of each row holds those before it.
+        const events = rows.slice(1).map((row, before) => ({
+            position: Number(row.id),
+            hash: row.hash as string | null,
+            event: rowToStoreEvent(row),
+            bytes: Number(row.bytes) - Number(rows[before].bytes),
+        }));
+        // Open only once a page was read whole: a reconnect that fails again keeps the feed retrying and counting.
         if (!connected) {
             connected = true;
             yield { connected: true };
         }
-        const events = rows.filter((row) => row.id !== null);
-        for (const row of events) {
-            position = Number(row.id);
-            yield { position, event: rowToStoreEvent(row) };
+        for (const item of events) {
+            position = item.position;
+            yield item;
         }
         const head = Number(rows[0].head);
-        if (events.length < FEED_PAGE) {
+        if (events.length < FEED_PAGE && Number(rows[rows.length - 1].bytes) < FEED_PAGE_BYTES) {
             if (head > position) {
                 position = head;
-                yield { position, event: null };
+                yield { position, hash: rows[0].head_hash as string | null, event: null, bytes: 0 };
             }
             listen();
             await waitForWake(POLL_INTERVAL_MS, seen, signal);
@@ -493,48 +482,53 @@ export async function* observe(
     }
 }
 
-/** M1 head: the position of the newest event, null for an empty store. */
 /** M1 query (0007): the events of the given types whose payload holds the given fields, oldest first. */
 export const query = async (
     clauses: readonly { type: string; data: Record<string, unknown> }[],
 ): Promise<{ type: string; data: Record<string, unknown> }[]> => {
     if (clauses.length === 0) return [];
-    const sql = getSql();
-    const where = clauses
-        .map((clause) => sql`(event = ${clause.type} AND payload @> ${jsonb(clause.data)})`)
-        .reduce((a, b) => sql`${a} OR ${b}`);
-    const rows = await withinDeadline(
-        sql`SELECT event, payload FROM eventstore WHERE ${where} ORDER BY id`,
-        READ_DEADLINE_MS,
-    );
+    const rows = await read((sql) => {
+        const where = clauses
+            .map((clause) => sql`(event = ${clause.type} AND payload @> ${jsonb(sql, clause.data)})`)
+            .reduce((a, b) => sql`${a} OR ${b}`);
+        return sql`SELECT event, payload FROM eventstore WHERE ${where} ORDER BY id`;
+    });
     return rows.map((row) => ({ type: String(row.event), data: row.payload as Record<string, unknown> }));
 };
 
+/** M1 head: the position of the newest event, null for an empty store. */
 export const head = async (): Promise<number | null> => {
-    const [row] = await withinDeadline(
-        getSql()`SELECT MAX(id) AS id FROM eventstore`,
-        READ_DEADLINE_MS,
-    );
+    const [row] = await read((sql) => sql`SELECT MAX(id) AS id FROM eventstore`);
     return row.id === null ? null : Number(row.id);
+};
+
+/** M1 newest: the position a feed reaches with what is stored now: it passes over the events it does not take. */
+export const newest = (_filter: { subject: string }): Promise<number | null> => head();
+
+/** M1 hash_at: the hash of the event at a position, null when there is none. */
+export const hashAt = async (position: number): Promise<string | null> => {
+    const [row] = await read((sql) => sql`SELECT hash FROM eventstore WHERE id = ${position}`);
+    return (row?.hash as string | null | undefined) ?? null;
 };
 
 const settings = (): URL => {
     const url = process.env.POSTGRES_URL;
     if (url === undefined || url === '') throw new Misconfigured('POSTGRES_URL must be set');
-    return new URL(url);
+    if (!URL.canParse(url)) throw new Misconfigured('POSTGRES_URL is no URL');
+    const parsed = new URL(url);
+    // A server on an older volume, or one that asks for none, would take the login all the same.
+    if (parsed.password === '') throw new Misconfigured('POSTGRES_URL must have a password');
+    return parsed;
 };
 
-/** Opens the connection pools; the schema is made by the first probe that reaches the store. */
-export const connect = (connections?: number): void => {
-    setupEventStore(settings().href, connections);
+/** Sets the connections up, `reads` of them for commands beside the one that appends; `prepare` makes the schema. */
+export const connect = (reads?: number): void => {
+    setupEventStore(settings().href, reads);
 };
 
-export { closeEventStore as close } from './db.ts';
+export { closeEventStore as close, verifyEventChain as verify } from './db.ts';
 
-let schemaReady = false;
-
-/** M1 probe: the host resolves, the app's user may read the event table; a store set up wrong throws. */
-export const probe = async (): Promise<void> => {
+const resolves = async (): Promise<void> => {
     const url = settings();
     try {
         await lookup(url.hostname);
@@ -544,22 +538,31 @@ export const probe = async (): Promise<void> => {
         }
         throw error;
     }
-    if (!schemaReady) {
-        await ensureEventStoreSchema();
-        schemaReady = true;
-    }
-    await getSql()`SELECT 1 FROM eventstore LIMIT 1`;
+};
+
+/** Once at boot, before the first probe: brings the schema of an empty or older store up to this release. */
+export const prepare = async (): Promise<void> => {
+    await resolves();
+    await ensureEventStoreSchema();
+};
+
+/** M1 probe: the host resolves, the app's user may read the event table; a store set up wrong throws. */
+export const probe = async (): Promise<void> => {
+    await resolves();
+    await read((sql) => sql`SELECT 1 FROM eventstore LIMIT 1`);
 };
 
 // The driver's own codes: the connection was refused, lost or never made, or the name did not resolve.
 const DRIVER_TRANSIENT =
     /^(CONNECTION_(CLOSED|ENDED|DESTROYED)|CONNECT_TIMEOUT|E(CONNREFUSED|CONNRESET|TIMEDOUT|PIPE|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH))$/;
-// Class 08 (connection) except a protocol violation, 57P01 to 57P03 (going down or starting), 53300 (too
-// many connections), 40001 and 40P01 (a lost transaction).
-const SQLSTATE_TRANSIENT = /^(08(?!P01)[0-9A-Z]{3}|57P0[123]|53300|40001|40P01)$/;
+// Class 08 (connection) except a protocol violation, 57014 (the statement_timeout of the connection), 57P01 to 57P03 (going down or starting), 53300 (too
+// many connections), 40001 and 40P01 (a lost transaction), 55P03 (a lock not given within its timeout),
+// 25P03 (a transaction ended by the server for doing nothing), 53100 and 53200 (disk or memory full),
+// 25006 (a standby, or a server that takes no writes at the moment).
+const SQLSTATE_TRANSIENT = /^(08(?!P01)[0-9A-Z]{3}|57014|57P0[123]|53[123]00|40001|40P01|55P03|25P03|25006)$/;
 // Class 28 (credentials), a missing database or table, 42501 (a role without the rights the app needs).
 // 42P07 and 42710: the schema holds a table, index or object of the name the app's schema creates.
-const SQLSTATE_MISCONFIGURED = /^(28[0-9A-Z]{3}|3D000|42501|42P01|42P07|42710)$/;
+const SQLSTATE_MISCONFIGURED = /^(28[0-9A-Z]{3}|3D000|42501|42703|42P01|42P07|42710)$/;
 const SQLSTATE = /^[0-9A-Z]{5}$/;
 
 /** M1 classify: transient, misconfigured, fatal, or null for an error not of the store. */
@@ -583,14 +586,16 @@ export type DevEventRow = {
     readonly recorded_on: string;
 };
 
-/** M1 recent: the newest events in the uniform 0004 row shape. */
+/** M1 recent: the newest events in the uniform 1003 row shape. */
 export const recent = async (count: number): Promise<DevEventRow[]> => {
-    const rows = await getSql()`
+    const rows = await read((sql) =>
+        sql`
         SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on
         FROM eventstore
         ORDER BY id DESC
         LIMIT ${count}
-    `;
+    `
+    );
     return rows.map((row) => ({
         id: String(row.id),
         aggregate: String(row.aggregate),

@@ -63,7 +63,7 @@ const specs: ParamSpec[] = [
     { name: 'sort', type: 'string', items: null, required: false, default: 'name', enum: ['name', '-listedOn'] },
 ];
 
-const refusal = (raw: Record<string, string[]>): Record<string, unknown> => {
+const refusal = (...raw: [string, string][]): Record<string, unknown> => {
     try {
         parseParams('find-companies', specs, raw);
     } catch (e) {
@@ -75,23 +75,23 @@ const refusal = (raw: Record<string, string[]>): Record<string, unknown> => {
 
 // Catches a parser that ignores unknown keys (a misspelled filter would return the whole model).
 Deno.test('parseParams refuses unknown keys, wrong types and broken limits (0008 §5)', () => {
-    assertEquals(refusal({ district: ['ML'] }).errorCode, 'UNKNOWN_PARAMETER');
-    assertEquals(refusal({ district: ['ML'] }).parameter, 'district');
-    assertEquals(refusal({ page: ['two'] }).message, 'page must be an integer');
-    assertEquals(refusal({ pageSize: ['51'] }).message, 'pageSize must be at most 50');
-    assertEquals(refusal({ page: ['0'] }).message, 'page must be at least 1');
-    assertEquals(refusal({ sort: ['-name'] }).parameter, 'sort');
+    assertEquals(refusal(['district', 'ML']).errorCode, 'UNKNOWN_PARAMETER');
+    assertEquals(refusal(['district', 'ML']).parameter, 'district');
+    assertEquals(refusal(['page', 'two']).message, 'page must be an integer');
+    assertEquals(refusal(['pageSize', '51']).message, 'pageSize must be at most 50');
+    assertEquals(refusal(['page', '0']).message, 'page must be at least 1');
+    assertEquals(refusal(['sort', '-name']).parameter, 'sort');
 });
 
 // Catches defaults that are not applied and a single list value that is not a list of one.
 Deno.test('parseParams applies defaults and keeps a list of one', () => {
-    assertEquals(parseParams('q', specs, { districts: ['ML'] }), {
+    assertEquals(parseParams('q', specs, [['districts', 'ML']]), {
         districts: ['ML'],
         page: 1,
         pageSize: 15,
         sort: 'name',
     });
-    assertEquals(parseParams('q', specs, { districts: ['ML', 'OQ'] }).districts, ['ML', 'OQ']);
+    assertEquals(parseParams('q', specs, [['districts', 'ML'], ['districts', 'OQ']]).districts, ['ML', 'OQ']);
 });
 
 // Catches applying a constraint whose parameter is absent, and dropping the facet exclusion.

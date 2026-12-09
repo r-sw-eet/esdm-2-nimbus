@@ -1,6 +1,7 @@
 import { assertEquals, assertThrows } from '@std/assert';
 import { FeelError } from '../src/feel/lexer.ts';
-import { parseMapping, validateMapping } from '../src/feel/mapping.ts';
+import { checkMapping, parseMapping } from '../src/feel/mapping.ts';
+import { scope } from './feelScope.ts';
 
 // The reaction payload mapping of extension proposal 0005.
 
@@ -18,11 +19,11 @@ Deno.test('parseMapping keeps commas inside a nested expression', () => {
     assertEquals(mapping.get('tier')?.t, 'in');
 });
 
-Deno.test('validateMapping binds values against the handled event fields', () => {
+Deno.test('checkMapping binds values against the handled event fields', () => {
     const mapping = parseMapping('{ requestId: id, name: customerName }');
 
-    assertEquals(validateMapping(mapping, ['id', 'customerName']), []);
-    assertEquals(validateMapping(mapping, ['id']), ['name: unknown field "customerName"']);
+    assertEquals(checkMapping(mapping, scope({ id: 'any', customerName: 'any' }), {}), []);
+    assertEquals(checkMapping(mapping, scope({ id: 'any' }), {}), ['name: unknown field "customerName"']);
 });
 
 Deno.test('parseMapping rejects anything that is not a context literal', () => {

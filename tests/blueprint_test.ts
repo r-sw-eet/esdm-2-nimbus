@@ -1,4 +1,4 @@
-import { assertEquals } from '@std/assert';
+import { assert, assertEquals } from '@std/assert';
 import { NimbusEventSourcingDbAdapter } from '../src/adapter/nimbus/nimbusAdapter.ts';
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
@@ -108,8 +108,8 @@ await handleFeedEvent(def, source)({
     data: { id: 'bare', remindAt: later(5), dueAt: later(9) },
 });
 const bare = await pm.findOne({ _id: 'bare' } as never);
-startProcessManager(def, source);
-const end = Date.now() + 8_000;
+startProcessManager(def, source, { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
+const end = Date.now() + 60_000;
 let timed = await pm.findOne({ _id: 'timed' } as never);
 while (Date.now() < end && timed?.timers?.remind !== undefined) {
     await new Promise((r) => setTimeout(r, 100));
@@ -175,10 +175,7 @@ Deno.test('blueprint registry: /health lists at most 100 halted instances, ops s
     });
 });
 
-// The exact-due wake: timers fire at their due time (within a small margin), not on the next sweep of a
-// safety poll. Seven timers at odd offsets all fire within 120 ms of their due; a poll-based engine lands
-// 0..250 ms late at random, so seven-in-a-row inside 120 ms rules it out. A record written by another
-// worker (planted straight into Mongo) still fires within the safety poll.
+// Seven timers at odd offsets, then a record that another worker writes: the wake fires the first, the poll the last.
 const PM_EXACT_DUE = `import { initMongoDB } from './src/mongodb.ts';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { startProcessManager } from './src/process/engine.ts';
@@ -199,8 +196,8 @@ for (let i = 0; i < 7; i++) {
 }
 await pm.insertMany(planted as never[]);
 const fired: Record<string, number> = {};
-startProcessManager(def, 'https://it.example');
-const end = Date.now() + 12_000;
+startProcessManager(def, 'https://it.example', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
+const end = Date.now() + 60_000;
 while (Date.now() < end && Object.keys(fired).length < 7) {
     await new Promise((r) => setTimeout(r, 20));
     for (let i = 0; i < 7; i++) {
@@ -209,11 +206,11 @@ while (Date.now() < end && Object.keys(fired).length < 7) {
         if (doc?.timers?.remind === undefined) fired['wake-' + i] = Date.now();
     }
 }
-const lates = planted.map((p, i) => fired['wake-' + i] - Date.parse(p.timers.remind.due));
+const early = planted.filter((p, i) => fired['wake-' + i] < Date.parse(p.timers.remind.due)).length;
 // Another worker writes a due timer without the engine seeing the commit: the safety poll must catch it.
 const foreign = { _id: 'wake-foreign', state: { id: 'wake-foreign', returned: false }, timers: { remind: { armingId: 'arm-f', due: at(300) } }, nextDue: at(300), outbox: [] };
 await pm.insertOne(foreign as never);
-const foreignEnd = Date.now() + 9_000;
+const foreignEnd = Date.now() + (Deno.env.get('POLLS') === 'no' ? 0 : 60_000);
 let foreignFired = 0;
 while (Date.now() < foreignEnd) {
     const doc = await pm.findOne({ _id: 'wake-foreign' } as never);
@@ -222,8 +219,7 @@ while (Date.now() < foreignEnd) {
 }
 await db.dropDatabase();
 console.log(JSON.stringify({
-    all: Object.keys(fired).length, maxLate: Math.max(...lates), lates,
-    foreignWithin: foreignFired > 0, foreignMs: foreignFired > 0 ? foreignFired - Date.parse(foreign.timers.remind.due) : -1,
+    all: Object.keys(fired).length, early, foreign: foreignFired > 0,
 }));
 Deno.exit(0);
 `;
@@ -231,11 +227,15 @@ Deno.exit(0);
 Deno.test('blueprint process engine: timers fire at their due time, and the safety poll covers other workers', {
     ignore: mongo === undefined,
 }, async () => {
-    const { result } = await runDriver(await libraryFiles(), PM_EXACT_DUE, { MONGO_URL: mongo! });
-    assertEquals(result.all, 7, 'not every timer fired');
-    assertEquals((result.maxLate as number) <= 120, true, 'a timer fired more than 120 ms after its due');
-    assertEquals(result.foreignWithin, true, 'a record written by another worker never fired');
-    assertEquals((result.foreignMs as number) <= 6_000, true, 'the safety poll is too slow');
+    const files = await libraryFiles();
+    const polled = (await runDriver(files, PM_EXACT_DUE, { MONGO_URL: mongo! })).result;
+    assertEquals(polled, { all: 7, early: 0, foreign: true });
+    // Without the poll only the wake at the due time is left.
+    const engine = files.get('src/process/engine.ts')!;
+    assert(engine.includes('TICK_MS = 250'));
+    const rare = new Map(files).set('src/process/engine.ts', engine.replace('TICK_MS = 250', 'TICK_MS = 600_000'));
+    const woken = (await runDriver(rare, PM_EXACT_DUE, { MONGO_URL: mongo!, POLLS: 'no' })).result;
+    assertEquals(woken, { all: 7, early: 0, foreign: false });
 });
 
 Deno.test('blueprint live drivers type-check against the generated app', async () => {

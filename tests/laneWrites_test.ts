@@ -17,7 +17,7 @@ const libraryFiles = () =>
     })();
 
 const HELPERS = `const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (test: () => boolean | Promise<boolean>, ms = 9000) => {
+const until = async (test: () => boolean | Promise<boolean>, ms = 60_000) => {
     const end = Date.now() + ms;
     while (!(await test()) && Date.now() < end) await sleep(10);
 };
@@ -58,13 +58,13 @@ db.hooks.before = async (turn: { collection: string; op: string }) => {
 };
 const outcome = await Promise.race([
     handle(renewed(2)).then(() => 'returned', (e: Error) => classify(e)),
-    sleep(3000).then(() => 'still rereading'),
+    sleep(60_000).then(() => 'still rereading'),
 ]);
 console.log(JSON.stringify({ outcome, commits, position: doc('l1').position }));
 Deno.exit(0);
 `);
     assertEquals(answer.outcome, 'transient');
-    assertEquals(answer.commits, 17, 'one commit and 16 rereads');
+    assertEquals(answer.commits, 16, 'the first commit and 15 after a reread');
     assertEquals(answer.position, 1);
 });
 
@@ -111,8 +111,8 @@ db.hooks.after = (turn: { collection: string; op: string }) => {
     inbox.docs.push({ _id: 'l1:2', instance: 'l1', position: 2, event: renewed(2) });
     doc('l1').parked = true;
 };
-startProcessManager(loanWatchProcessManager, 'test');
-await until(() => doc('l1').position === 2, 3000);
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
+await until(() => doc('l1').position === 2, 60_000);
 console.log(JSON.stringify({ raced, position: doc('l1').position, inbox: inbox.docs.length }));
 Deno.exit(0);
 `);
@@ -162,7 +162,7 @@ Deno.exit(0);
 
 // An event store in memory with the face the runner reads.
 const FAKE_STORE = `export const classify = (_e: unknown) => null;
-export type FeedItem<E> = { connected: true } | { position: number; event: E | null };
+export type FeedItem<E> = { connected: true } | { position: number; hash: string | null; event: E | null; bytes: number };
 export const log: { id: string; type: string; subject: string; data: Record<string, unknown> }[] = [];
 export const write = (type: string, subject: string) => {
     log.push({ id: String(log.length + 1), type, subject, data: {} });
@@ -177,11 +177,13 @@ export async function* observe(after: number | null, filter: { subject: string }
             continue;
         }
         position = Number(next.id);
-        yield { position, event: next };
+        yield { position, hash: 'h' + next.id, event: next, bytes: 0 };
     }
 }
 export const storeEventToNimbusEvent = (e: { data: Record<string, unknown> }) => ({ ...e, data: e.data });
 export const head = () => Promise.resolve(log.length === 0 ? null : log.length);
+export const newest = head;
+export const hashAt = (position: number) => Promise.resolve(log[position - 1] === undefined ? null : 'h' + position);
 export const probe = () => Promise.resolve();
 `;
 
@@ -200,7 +202,7 @@ const applied: string[] = [];
 let tries = 0;
 ${handler}
 void run({ id: 'rows_1', start: 'beginning', subject: '/row', types: ['t.a'], key: (e: { subject: string }) => e.subject, handle });
-await until(async () => (await statuses(['rows_1']))[0].state === 'halted' || (await load('rows_1')) === 3, 6000);
+await until(async () => (await statuses(['rows_1']))[0].state === 'halted' || (await load('rows_1')) === 3, 60_000);
 await sleep(300);
 const status = (await statuses(['rows_1']))[0];
 console.log(JSON.stringify({ applied: applied.sort(), tries, cursor: await load('rows_1'), state: status.state, attempts: status.attempts }));

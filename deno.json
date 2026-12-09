@@ -3,7 +3,7 @@
     "tasks": {
         "gen": "deno run --allow-read --allow-write --allow-env --allow-run src/main.ts generate",
         "targets": "deno run src/main.ts targets",
-        "test": "deno test --allow-read --allow-write --allow-env --allow-run --allow-net tests/",
+        "test": "scripts/test.sh",
         "examples": "scripts/examples.sh",
         "smoke": "scripts/examples.sh --check"
     },
@@ -18,6 +18,9 @@
             "src/",
             "tests/"
         ],
+        "exclude": [
+            "tests/family/"
+        ],
         "useTabs": false,
         "lineWidth": 120,
         "indentWidth": 4,
@@ -28,6 +31,8 @@
         "@std/assert": "jsr:@std/assert@^1.0.6",
         "@std/cli": "jsr:@std/cli@^1.0.6",
         "@std/yaml": "jsr:@std/yaml@^1.1.2",
-        "fast-xml-parser": "npm:fast-xml-parser@^4.5.7"
+        "fast-xml-parser": "npm:fast-xml-parser@^4.5.7",
+        "mongodb": "npm:mongodb@7.1.1",
+        "postgres": "npm:postgres@^3.4.9"
     }
 }

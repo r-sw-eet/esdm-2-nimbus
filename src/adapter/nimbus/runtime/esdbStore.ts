@@ -1,11 +1,12 @@
-// M1 store on EventSourcingDB: the only module that talks to the event store, over its HTTP API.
+// M1 store on EventSourcingDB: the only module that talks to the event store, over its HTTP API v2.
 
 import { createEvent, type CreateEventInput, type Event } from '@nimbus-cqrs/core';
 import { context, metrics, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { ulid } from '@std/ulid';
+import { Buffer } from 'node:buffer';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
-import { doesNotResolve } from '../shared/errors.ts';
+import { CAUSE_DEPTH, doesNotResolve } from '../shared/errors.ts';
 
 /** An event as the store holds it; Nimbus keeps the payload beside its own metadata in `data`. */
 export type StoreEvent = {
@@ -19,8 +20,8 @@ export type StoreEvent = {
     readonly data: Record<string, unknown>;
     readonly hash?: string;
     readonly predecessorhash?: string;
-    readonly traceparent?: string;
-    readonly tracestate?: string;
+    readonly traceparent?: string | null;
+    readonly tracestate?: string | null;
 };
 
 export type Precondition =
@@ -47,7 +48,9 @@ export const isSubjectOnEventId = (subject: string, eventId: string): Preconditi
 export const isEventQlQueryTrue = (query: string): Precondition => ({ type: 'isEventQlQueryTrue', payload: { query } });
 
 /** One step of a feed: the stream is open, or the next position with its event (null: only the position moved). */
-export type FeedItem<E> = { connected: true } | { position: number; event: E | null };
+export type FeedItem<E> =
+    | { connected: true }
+    | { position: number; hash: string | null; event: E | null; bytes: number };
 
 export type FailureKind = 'unreachable' | 'misconfigured' | 'conflict' | 'refused';
 
@@ -67,7 +70,7 @@ export const classify = (error: unknown): 'transient' | 'misconfigured' | 'fatal
 };
 
 // Silence longer than this before an answer or on an open stream means the connection is gone (heartbeat every second).
-const STALL_MS = 10_000;
+export const STALL_MS = 10_000;
 
 const settings = () => {
     const url = process.env.ESDB_URL;
@@ -75,6 +78,7 @@ const settings = () => {
     if (url === undefined || url === '' || token === undefined || token === '') {
         throw new StoreFailure('misconfigured', 'ESDB_URL and ESDB_API_TOKEN must be set');
     }
+    if (!URL.canParse(url)) throw new StoreFailure('misconfigured', 'ESDB_URL is no URL');
     return { url: new URL(url), token };
 };
 
@@ -83,13 +87,13 @@ const describe = (error: unknown): string => (error instanceof Error ? error.mes
 // What the HTTP client says after its last "): ": a failed TLS handshake (certificate, version) or an answer
 // outside HTTP counts. A peer that closes or resets a connection, TLS or not, is the transport: an outage.
 const PROTOCOL_OR_HANDSHAKE =
-    /certificate|handshake|protocol ?version|received corrupt message|alert.*(HandshakeFailure|Certificate|UnknownCA|DecryptError|IllegalParameter|InsufficientSecurity)|invalid HTTP|invalid (status|header|chunk)|parse error/i;
+    /certificate|handshake(?! eof)|protocol ?version|received corrupt message|alert.*(HandshakeFailure|Certificate|UnknownCA|DecryptError|IllegalParameter|InsufficientSecurity)|invalid HTTP|invalid (status|header|chunk)|parse error/i;
 
 /** The text of an error, or null when it or a link of its cause chain cannot be read. */
 const readable = (error: unknown): string | null => {
     try {
         const chain: string[] = [];
-        for (let e = error; e != null && chain.length < 8; e = (e as { cause?: unknown }).cause) {
+        for (let e = error; e != null && chain.length < CAUSE_DEPTH; e = (e as { cause?: unknown }).cause) {
             chain.push(describe(e));
         }
         return chain[0] ?? describe(error);
@@ -108,40 +112,63 @@ const broken = (error: unknown, what: string): StoreFailure => {
         : new StoreFailure('unreachable', what + text, { cause: error });
 };
 
-const call = async (path: string, body: unknown, signal?: AbortSignal): Promise<Response> => {
-    const { url, token } = settings();
-    // Command calls use the same 10 s deadline as reads: every call gives up before a silent store can hang a request.
+const silence = (): StoreFailure => new StoreFailure('unreachable', `EventSourcingDB sent nothing for ${STALL_MS} ms`);
+
+/** Aborts after STALL_MS: every call gives up before a silent store can hang a request. */
+const deadline = (): { signal: AbortSignal; clear: () => void } => {
     const silent = new AbortController();
-    const timer = setTimeout(() => silent.abort(), STALL_MS);
+    const timer = setTimeout(() => silent.abort(silence()), STALL_MS);
+    return { signal: silent.signal, clear: () => clearTimeout(timer) };
+};
+
+const send = async (method: string, path: string, body: unknown, signal: AbortSignal): Promise<Response> => {
+    const { url, token } = settings();
+    const text = JSON.stringify(body);
     let response: Response;
     try {
         response = await fetch(new URL(path, url), {
-            method: 'POST',
+            method,
             headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: signal === undefined ? silent.signal : AbortSignal.any([signal, silent.signal]),
+            // Deno sends a text a second time when the connection breaks before the answer, a Blob never.
+            body: method === 'POST' ? new Blob([text]) : text,
+            signal,
         });
     } catch (error) {
-        clearTimeout(timer);
-        if (signal?.aborted === true) throw error;
-        if (silent.signal.aborted) {
-            throw new StoreFailure('unreachable', `EventSourcingDB sent nothing for ${STALL_MS} ms`);
-        }
-        throw broken(error, 'EventSourcingDB is out of reach: ');
+        throw signal.aborted ? signal.reason : broken(error, 'EventSourcingDB is out of reach: ');
     }
-    if (response.status === 200) {
-        clearTimeout(timer);
-        return response;
-    }
-    const text = (await response.text().catch(() => '').finally(() => clearTimeout(timer))).trim();
-    const answer = `EventSourcingDB answered ${response.status} to ${path}: ${text}`;
+    if (response.status === 200) return response;
+    const said = (await response.text().catch(() => '')).trim();
+    const answer = `EventSourcingDB answered ${response.status} to ${path}: ${said}`;
     if (response.status === 401 || response.status === 403) throw new StoreFailure('misconfigured', answer);
-    // A failed precondition and a schema violation share 409; the body names which one it was.
-    if (response.status === 409) {
-        throw new StoreFailure(text.startsWith('state conflict:') ? 'conflict' : 'refused', answer);
-    }
     if (response.status >= 500 || response.status === 429) throw new StoreFailure('unreachable', answer);
-    throw new StoreFailure('refused', answer);
+    // A 413 is a query with the key of a boundary; the event would hold that key too.
+    throw Object.assign(new StoreFailure('refused', answer), { eventTooLarge: response.status === 413 });
+};
+
+/** A read: its answer begins within STALL_MS, and the caller reads the stream. */
+const call = async (path: string, body: unknown, signal?: AbortSignal): Promise<Response> => {
+    const silent = deadline();
+    try {
+        const either = signal === undefined ? silent.signal : AbortSignal.any([signal, silent.signal]);
+        return await send('QUERY', path, body, either);
+    } finally {
+        silent.clear();
+    }
+};
+
+/** A call whose whole answer comes within STALL_MS. */
+const post = async (path: string, body: unknown): Promise<string> => {
+    const silent = deadline();
+    try {
+        const response = await send('POST', path, body, silent.signal);
+        return await response.text().catch((error) => {
+            throw silent.signal.aborted
+                ? silent.signal.reason
+                : broken(error, 'EventSourcingDB closed the connection: ');
+        });
+    } finally {
+        silent.clear();
+    }
 };
 
 /** The lines of an NDJSON answer; a pause longer than STALL_MS while waiting for one is a lost connection. */
@@ -152,10 +179,7 @@ async function* lines(response: Response): AsyncGenerator<string, void, void> {
         for (;;) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             const stalled = new Promise<never>((_, reject) => {
-                timer = setTimeout(
-                    () => reject(new StoreFailure('unreachable', `EventSourcingDB sent nothing for ${STALL_MS} ms`)),
-                    STALL_MS,
-                );
+                timer = setTimeout(() => reject(silence()), STALL_MS);
             });
             let chunk: ReadableStreamReadResult<string>;
             try {
@@ -181,11 +205,11 @@ async function* lines(response: Response): AsyncGenerator<string, void, void> {
     }
 }
 
-type Line = { type: string; payload: Record<string, unknown> };
+type Item = { type: string; data: Record<string, unknown> };
 
-const parse = (line: string): Line => {
+const parse = (line: string): Item => {
     try {
-        return JSON.parse(line) as Line;
+        return JSON.parse(line) as Item;
     } catch (error) {
         throw new StoreFailure('refused', 'EventSourcingDB sent a line that is not JSON: ' + line.slice(0, 200), {
             cause: error,
@@ -193,18 +217,72 @@ const parse = (line: string): Line => {
     }
 };
 
-/** The events of an NDJSON stream; an error line is the store giving up on the request (it is going down). */
-async function* events(response: Response): AsyncGenerator<StoreEvent, void, void> {
-    for await (const text of lines(response)) {
-        const line = parse(text);
-        if (line.type === 'event') yield line.payload as unknown as StoreEvent;
-        else if (line.type === 'error') {
-            throw new StoreFailure('unreachable', 'EventSourcingDB ended the stream: ' + String(line.payload?.error));
-        } else if (line.type !== 'heartbeat') {
-            throw new StoreFailure('refused', 'EventSourcingDB sent a line of unknown type ' + line.type);
+/** The last part of the code of an `error` item; every other code is a refusal. */
+const CODES = new Map<string, FailureKind>([
+    ['precondition-violated', 'conflict'],
+    ['server-shutting-down', 'unreachable'],
+    ['store-read-only', 'unreachable'],
+    ['disk-full', 'unreachable'],
+    ['restore-in-progress', 'unreachable'],
+    ['store-failed', 'unreachable'],
+    ['indexes-rebuilding', 'unreachable'],
+    ['license-invalid', 'misconfigured'],
+    ['capacity-exceeded', 'misconfigured'],
+]);
+
+const failureOf = ({ data }: Item): StoreFailure => {
+    const code = String(data?.code).split('/').at(-1)!;
+    const answer = `EventSourcingDB answered ${code}: ${String(data?.description)}`;
+    return Object.assign(new StoreFailure(CODES.get(code) ?? 'refused', answer), {
+        // The query of a precondition holds the key of a boundary, which the event would hold too.
+        eventTooLarge: code === 'event-too-large' || code === 'query-too-long',
+    });
+};
+
+const unknownItem = (item: Item): StoreFailure =>
+    new StoreFailure('refused', 'EventSourcingDB sent an item of unknown type ' + item.type);
+
+const cutOff = (): StoreFailure =>
+    new StoreFailure('unreachable', 'EventSourcingDB ended the answer before its end item');
+
+/** The events, rows and heartbeats of an answer. Its body is read to the end, so the connection can be used again. */
+async function* items(response: Response): AsyncGenerator<{ item: Item; text: string }, void, void> {
+    let end: StoreFailure | 'end' | null = null;
+    try {
+        for await (const text of lines(response)) {
+            const item = parse(text);
+            if (item.type === 'event' || item.type === 'row' || item.type === 'heartbeat') yield { item, text };
+            else if (item.type === 'error') end ??= failureOf(item);
+            else if (item.type === 'end') end ??= 'end';
+            else throw unknownItem(item);
         }
+    } catch (error) {
+        // What breaks after the store has said how it ended changes nothing.
+        if (end === null) throw error;
     }
+    if (end === null) throw cutOff();
+    if (end !== 'end') throw end;
 }
+
+async function* events(response: Response): AsyncGenerator<StoreEvent, void, void> {
+    for await (const { item } of items(response)) if (item.type === 'event') yield item.data as unknown as StoreEvent;
+}
+
+const EVENT_ITEM = '{"type":"event",';
+
+/** Throws unless the store has taken the write: a refusal is an `error` item in an answer 200. */
+const requireStored = (answer: string): void => {
+    let ended = false;
+    // A rest without a newline is a body that ended early.
+    for (const line of answer.slice(0, answer.lastIndexOf('\n') + 1).split('\n')) {
+        if (line === '' || line.startsWith(EVENT_ITEM)) continue;
+        const item = parse(line);
+        if (item.type === 'error') throw failureOf(item);
+        if (item.type === 'end') ended = true;
+        else if (item.type !== 'event' && item.type !== 'heartbeat') throw unknownItem(item);
+    }
+    if (!ended) throw cutOff();
+};
 
 /** Checks the settings; the store keeps no connection between calls. */
 export const connect = (_connections?: number): void => {
@@ -213,9 +291,12 @@ export const connect = (_connections?: number): void => {
 
 export const close = (): Promise<void> => Promise.resolve();
 
+/** EventSourcingDB keeps and checks its own hash chain. */
+export const verify: (() => Promise<{ intact: boolean }>) | null = null;
+
 /** M1 load: the events of one subject, oldest first. */
 export async function* load(subject: string): AsyncGenerator<StoreEvent, void, void> {
-    yield* events(await call('/api/v1/read-events', { subject, options: { recursive: false } }));
+    yield* events(await call('/api/v2/data/read-events', { subject, options: { recursive: false } }));
 }
 
 const tracer = trace.getTracer('nimbus');
@@ -269,8 +350,7 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
                         ...(carrier.tracestate ? { tracestate: carrier.tracestate } : {}),
                     };
                 });
-                const response = await call('/api/v1/write-events', { events: candidates, preconditions });
-                await response.body?.cancel();
+                requireStored(await post('/api/v2/data/write-events', { events: candidates, preconditions }));
             } catch (error) {
                 status = 'error';
                 span.setStatus({ code: SpanStatusCode.ERROR, message: describe(error) });
@@ -290,26 +370,36 @@ export async function* observe(
     filter: { subject: string; types: readonly string[] },
     signal: AbortSignal,
 ): AsyncGenerator<FeedItem<StoreEvent>, void, void> {
-    const response = await call('/api/v1/observe-events', {
+    const response = await call('/api/v2/data/observe-events', {
         subject: filter.subject,
         options: {
             recursive: true,
             ...(after === null ? {} : { lowerBound: { id: String(after), type: 'exclusive' } }),
         },
     }, signal);
-    yield { connected: true };
-    for await (const event of events(response)) {
-        yield { position: Number(event.id), event };
+    // The status line proves nothing: a stream that opens and fails again must go on counting and waiting.
+    const opened = performance.now();
+    let connected = false;
+    for await (const { item, text } of items(response)) {
+        if (!connected && (item.type === 'event' || performance.now() - opened >= STALL_MS)) {
+            connected = true;
+            yield { connected: true };
+        }
+        if (item.type !== 'event') continue;
+        const event = item.data as unknown as StoreEvent;
+        yield { position: Number(event.id), hash: event.hash ?? null, event, bytes: Buffer.byteLength(text) };
     }
-    // A clean end is the store closing the stream (a restart): the caller reconnects from its cursor.
+    // The feed has no end: the caller reconnects from its cursor.
     throw new StoreFailure('unreachable', 'EventSourcingDB closed the event stream');
 }
 
 /** M1 head: the position of the newest event, null for an empty store. */
-export const head = async (): Promise<number | null> => {
+export const head = (): Promise<number | null> => newestUnder('/');
+
+const newestUnder = async (subject: string): Promise<number | null> => {
     const abort = new AbortController();
-    const response = await call('/api/v1/read-events', {
-        subject: '/',
+    const response = await call('/api/v2/data/read-events', {
+        subject,
         options: { recursive: true, order: 'antichronological' },
     }, abort.signal);
     try {
@@ -320,17 +410,31 @@ export const head = async (): Promise<number | null> => {
     }
 };
 
+/** M1 newest: the position a feed under this subject reaches with what is stored now; null when it has no event. */
+export const newest = (filter: { subject: string }): Promise<number | null> => newestUnder(filter.subject);
+
+/** M1 hash_at: the hash of the event at a position, null when there is none. */
+export const hashAt = async (position: number): Promise<string | null> => {
+    const bound = { id: String(position), type: 'inclusive' };
+    const response = await call('/api/v2/data/read-events', {
+        subject: '/',
+        options: { recursive: true, lowerBound: bound, upperBound: bound },
+    });
+    let hash: string | null = null;
+    for await (const event of events(response)) hash = event.hash ?? null;
+    return hash;
+};
+
 /** M1 query: the rows of an EventQL query (0007 boundary reads). */
 export async function* query(eventQl: string): AsyncGenerator<Record<string, unknown>, void, void> {
-    const response = await call('/api/v1/run-eventql-query', { query: eventQl });
-    for await (const text of lines(response)) {
-        const line = parse(text);
-        if (line.type === 'row') yield line.payload as Record<string, unknown>;
-        else if (line.type === 'error') {
-            throw new StoreFailure('refused', 'EventSourcingDB refused the query: ' + String(line.payload?.error));
-        }
+    const response = await call('/api/v2/data/run-eventql-query', { query: eventQl });
+    for await (const { item } of items(response)) {
+        if (item.type === 'row') yield item.data.value as Record<string, unknown>;
     }
 }
+
+/** EventSourcingDB has no schema to make. */
+export const prepare = (): Promise<void> => Promise.resolve();
 
 /** M1 probe: the host resolves and the token is accepted; a store set up wrong throws a misconfigured failure. */
 export const probe = async (): Promise<void> => {
@@ -344,30 +448,21 @@ export const probe = async (): Promise<void> => {
             { cause: error },
         );
     }
-    // Every EventSourcingDB SDK's verifyApiToken reads this answer; anything else at the URL is not the store.
-    const silent = new AbortController();
-    const timer = setTimeout(() => silent.abort(), STALL_MS);
-    let text: string;
+    // Every EventSourcingDB SDK reads this answer to its token; anything else at the URL is not the store.
+    const text = await post('/api/v2/system/verify-token', {});
+    let item: Item | null;
     try {
-        text = await (await call('/api/v1/verify-api-token', {}, silent.signal)).text();
-    } catch (error) {
-        if (!silent.signal.aborted) throw error;
-        throw new StoreFailure('unreachable', `EventSourcingDB sent nothing for ${STALL_MS} ms`, { cause: error });
-    } finally {
-        clearTimeout(timer);
-    }
-    let type: unknown;
-    try {
-        type = (JSON.parse(text) as { type?: unknown }).type;
+        item = JSON.parse(text) as Item | null;
     } catch (_error) {
-        type = undefined;
+        item = null;
     }
-    if (type !== TOKEN_VERIFIED) {
+    if (item?.type === 'error' && typeof item.data?.code === 'string') throw failureOf(item);
+    if (item?.data?.type !== TOKEN_VERIFIED) {
         throw new StoreFailure('misconfigured', `${url.origin} is not an EventSourcingDB: ${text.slice(0, 200)}`);
     }
 };
 
-const TOKEN_VERIFIED = 'io.eventsourcingdb.api.api-token-verified';
+const TOKEN_VERIFIED = 'io.eventsourcingdb.api.token-verified';
 
 export type DevEventRow = {
     readonly id: string;
@@ -379,10 +474,10 @@ export type DevEventRow = {
     readonly recorded_on: string;
 };
 
-/** M1 recent: the newest events in the uniform 0004 row shape; EventSourcingDB keeps no playhead per subject. */
+/** M1 recent: the newest events in the uniform 1003 row shape; EventSourcingDB keeps no playhead per subject. */
 export const recent = async (count: number): Promise<DevEventRow[]> => {
     const abort = new AbortController();
-    const response = await call('/api/v1/read-events', {
+    const response = await call('/api/v2/data/read-events', {
         subject: '/',
         options: { recursive: true, order: 'antichronological' },
     }, abort.signal);
@@ -409,11 +504,11 @@ export const recent = async (count: number): Promise<DevEventRow[]> => {
 
 const nimbusData = (
     data: unknown,
-): { payload: Record<string, unknown>; nimbusMeta: Record<string, unknown> } | null => {
+): { payload: unknown; nimbusMeta: Record<string, unknown> } | null => {
     const value = data as { payload?: unknown; nimbusMeta?: unknown } | null;
-    return value !== null && typeof value === 'object' && typeof value.payload === 'object' &&
-            value.payload !== null && typeof value.nimbusMeta === 'object' && value.nimbusMeta !== null
-        ? value as { payload: Record<string, unknown>; nimbusMeta: Record<string, unknown> }
+    return value !== null && typeof value === 'object' && 'payload' in value &&
+            typeof value.nimbusMeta === 'object' && value.nimbusMeta !== null
+        ? value as { payload: unknown; nimbusMeta: Record<string, unknown> }
         : null;
 };
 
@@ -437,7 +532,7 @@ export const storeEventToNimbusEvent = <TEvent extends Event>(event: StoreEvent)
         correlationid: typeof wrapped?.nimbusMeta.correlationid === 'string'
             ? wrapped.nimbusMeta.correlationid
             : ulid(),
-        data: wrapped?.payload ?? event.data,
+        data: wrapped === null ? event.data : wrapped.payload,
         ...(typeof dataschema === 'string' ? { dataschema } : {}),
     } as CreateEventInput<TEvent>);
 };

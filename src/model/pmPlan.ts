@@ -1,15 +1,13 @@
-import { FeelError } from '../feel/lexer.ts';
-import { arithmeticFeel } from '../feel/feel.ts';
+import { checkFeel, FeelError, type FeelNode, type FeelScope, parseFeel, scopeOf, type Wanted } from '../feel/feel.ts';
 import { colonAt, splitTopLevel } from '../feel/mapping.ts';
-import { type FeelNode, parseFeel } from '../feel/parser.ts';
-import type { Aggregate, Command, Event, Model, ProcessManager } from './types.ts';
+import type { Aggregate, Command, Event, EventRef, Model, ProcessManager } from './types.ts';
 
 /** A process manager (0006) resolved for code generation. */
 
 export type EmitValue =
     | { kind: 'null' }
     | { kind: 'map'; fields: Map<string, FeelNode> }
-    | { kind: 'if'; condition: FeelNode; fields: Map<string, FeelNode> };
+    | { kind: 'if'; condition: FeelNode; then: EmitValue; else: EmitValue };
 
 export interface ReactionPlan {
     eventType: string | null;
@@ -62,57 +60,56 @@ export const parseContext = (source: string): Map<string, string> => {
 const fieldsOf = (source: string): Map<string, FeelNode> =>
     new Map([...parseContext(source)].map(([k, v]) => [k, parseFeel(v)]));
 
+/** Where the `then` and the `else` of a leading `if` stand, past the nested ones and the texts. */
+const branches = (source: string): { then: number; else: number } => {
+    const open: ('if' | 'then' | 'else')[] = [];
+    const found = { then: -1, else: -1 };
+    let depth = 0;
+    for (const match of source.matchAll(/"[^"]*"|[([{]|[)\]}]|[A-Za-z_][A-Za-z0-9_]*/g)) {
+        const word = match[0];
+        if ('([{'.includes(word)) depth++;
+        else if (')]}'.includes(word)) depth--;
+        else if (depth > 0) continue;
+        else if (word === 'if') open.push('if');
+        else if (word === 'then' || word === 'else') {
+            const before = word === 'then' ? 'if' : 'then';
+            while (open.length > 0 && open[open.length - 1] !== before) open.pop();
+            if (open.length === 0) break;
+            open[open.length - 1] = word;
+            if (open.length === 1) found[word] = match.index;
+        }
+    }
+    if (found.then < 0 || found.else < found.then) throw new FeelError('"if" needs "then" and "else"');
+    return found;
+};
+
+/** A payload, `null` for no command, or `if` over both, at any depth (0006 section 1). */
 const emitValue = (source: string): EmitValue => {
     const s = source.trim();
     if (s === 'null') return { kind: 'null' };
     if (s.startsWith('{')) return { kind: 'map', fields: fieldsOf(s) };
-    const m = /^if\s+([\s\S]+?)\s+then\s+(\{[\s\S]*\})\s+else\s+null$/.exec(s);
-    if (m !== null) return { kind: 'if', condition: parseFeel(m[1]), fields: fieldsOf(m[2]) };
-    throw new FeelError('an emit value is a context, null, or "if c then { ... } else null"');
+    if (!/^if\b/.test(s)) throw new FeelError('an emit value is a context, null, or "if c then ... else ..." of both');
+    const at = branches(s);
+    return {
+        kind: 'if',
+        condition: parseFeel(s.slice(2, at.then)),
+        then: emitValue(s.slice(at.then + 4, at.else)),
+        else: emitValue(s.slice(at.else + 4)),
+    };
 };
 
-/** Every `state.x` / `event.x` the expression reads, and any other free name. */
-const roots = (
-    node: FeelNode,
-    out: { state: Set<string>; event: Set<string>; other: Set<string> },
-    locals: string[] = [],
-): void => {
-    switch (node.t) {
-        case 'path':
-            if (node.target.t === 'id' && (node.target.name === 'state' || node.target.name === 'event')) {
-                out[node.target.name].add(node.property);
-                return;
-            }
-            return roots(node.target, out, locals);
-        case 'id':
-            if (!locals.includes(node.name)) out.other.add(node.name);
-            return;
-        case 'or':
-        case 'and':
-        case 'bin':
-            roots(node.l, out, locals);
-            return roots(node.r, out, locals);
-        case 'not':
-        case 'neg':
-            return roots(node.e, out, locals);
-        case 'call':
-            for (const a of node.args) roots(a, out, locals);
-            return;
-        case 'cond':
-            roots(node.c, out, locals);
-            roots(node.a, out, locals);
-            return roots(node.b, out, locals);
-        case 'in':
-            roots(node.e, out, locals);
-            for (const i of node.list) roots(i, out, locals);
-            return;
-        case 'quant':
-            roots(node.collection, out, locals);
-            return roots(node.predicate, out, [...locals, node.variable]);
-        case 'filter':
-            roots(node.list, out, locals);
-            return roots(node.cond, out, locals);
-    }
+/** The state a command leaves its aggregate in, when its machine says so. */
+const admittedAgain = (aggregate: Aggregate, command: Command): boolean => {
+    const machine = aggregate.stateMachine;
+    if (machine === null) return true;
+    const from = machine.admittedIn(command.name);
+    return command.publishes.reduce(
+        (states, event) => {
+            const to = machine.transitionTarget(event);
+            return to === null ? states : [to];
+        },
+        from,
+    ).some((state) => from.includes(state));
 };
 
 /** Resolves a process manager and runs the 0006 validation (E1 to E8, W1 to W4). Prose ones get no plan. */
@@ -121,25 +118,27 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
     const warnings: string[] = [];
     const at = (code: string, message: string) => `0006 ${code}: process manager "${pm.name}": ${message}`;
     if (!pm.feel) {
-        warnings.push(`0006: process manager "${pm.name}" has prose rules and is skipped`);
+        warnings.push(at('W5', 'its rules are prose, so it is not compiled'));
         return { plan: null, errors, warnings };
     }
     if (pm.deliveryGuarantee !== 'at-least-once' || pm.idempotencyOwner !== 'self') {
-        errors.push(at('v1', 'only deliveryGuarantee at-least-once with idempotency.owner self is compiled'));
+        errors.push(at('E9', 'only deliveryGuarantee at-least-once with idempotency.owner self is compiled'));
     }
-    if (pm.correlationSource !== 'event-field') errors.push(at('v1', 'only correlatedBy.source event-field is known'));
+    if (pm.correlationSource !== 'event-field') errors.push(at('E9', 'only correlatedBy.source event-field is known'));
 
     const stateFields = pm.state.fields.map((f) => f.name);
-    const stateTypes = Object.fromEntries(pm.state.fields.map((f) => ['state.' + f.name, f.jsonType]));
+    const stateTypes = scopeOf(pm.state);
     const feed = new Map<string, Event>();
-    const resolve = (ref: { boundedContext: string; aggregate: string; event: string }): Event | null => {
-        const event = model.aggregate(ref.boundedContext, ref.aggregate)?.event(ref.event) ?? null;
+    const resolve = (ref: EventRef): Event | null => {
+        const event = model.event(ref);
         if (event === null) {
             errors.push(at('E1', `event "${ref.event}" does not exist`));
             return null;
         }
         if (!event.data.has(pm.correlationField)) {
             errors.push(at('E1', `"${pm.correlationField}" is not a data property of "${event.name}"`));
+        } else if (!event.data.field(pm.correlationField)!.required) {
+            errors.push(at('E1', `"${pm.correlationField}" is not required in "${event.name}"`));
         }
         feed.set(event.type, event);
         return event;
@@ -158,28 +157,18 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
         }
     }
 
-    const bind = (node: FeelNode, where: string, event: Event | null, code = 'E7') => {
-        const found = { state: new Set<string>(), event: new Set<string>(), other: new Set<string>() };
-        roots(node, found);
-        for (const s of found.state) {
-            if (!stateFields.includes(s)) errors.push(at(code, `${where}: no state property "${s}"`));
-        }
-        for (const e of found.event) {
-            if (event === null) errors.push(at(code, `${where}: event is not bound here`));
-            else if (!event.data.has(e)) errors.push(at(code, `${where}: "${event.name}" has no "${e}"`));
-        }
-        for (const o of found.other) errors.push(at(code, `${where}: "${o}" is neither state nor event`));
-        // The 0002 arithmetic gate over declared types: `state.<p>` by the state schema, `event.<p>` by the
-        // handled event's data schema.
-        const types = { ...stateTypes };
-        if (event !== null) {
-            Object.assign(
-                types,
-                Object.fromEntries(Array.from(event.data).map((f) => ['event.' + f.name, f.jsonType])),
-            );
-        }
-        for (const feelError of arithmeticFeel(node, types)) {
-            errors.push(at(code, `${where}: ${feelError}`));
+    /** The names of a rule: the state, and the event where one triggers it. */
+    const scope = (event: Event | null, of = stateTypes): FeelScope => ({
+        state: { is: 'object', of },
+        ...(event === null ? {} : { event: { is: 'object', of: scopeOf(event.data) } }),
+    });
+    const read: { node: FeelNode; where: string; event: Event | null }[] = [];
+    const bind = (node: FeelNode, where: string, event: Event | null, code: string, wanted: Wanted) => {
+        read.push({ node, where, event });
+        for (const message of checkFeel(node, scope(event), wanted)) {
+            // A name that is not there has its own code; what a rule gives belongs to the rule.
+            const names = code === 'E5' && message.startsWith('unknown field');
+            errors.push(at(names ? 'E7' : code, `${where}: ${message}`));
         }
     };
 
@@ -224,14 +213,14 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
             for (const [key, value] of entries) {
                 if (key === 'condition') {
                     plan.condition = parseFeel(value);
-                    bind(plan.condition, where, event);
+                    bind(plan.condition, `${where}: condition`, event, 'E5', 'predicate');
                 } else if (key === 'set') {
                     plan.set = fieldsOf(value);
                     for (const [prop, node] of plan.set) {
                         if (!stateFields.includes(prop)) {
                             errors.push(at('E5', `${where}: set names "${prop}", not a state property`));
                         }
-                        bind(node, where, event);
+                        bind(node, `${where}: set ${prop}`, event, 'E7', stateTypes[prop] ?? 'value');
                     }
                 } else if (key === 'emit') {
                     const emit = parseContext(value);
@@ -240,30 +229,36 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
                         errors.push(at('E6', `${where}: emit keys are not exactly the emits commands`));
                     }
                     for (const ref of reaction.emits) {
-                        const aggregate = model.aggregate(ref.boundedContext, ref.aggregate);
-                        const command = aggregate?.commands.find((c) => c.name === ref.command) ?? null;
+                        const target = model.command(ref);
                         const source = emit.get(ref.command);
-                        if (aggregate === null || command === null || source === undefined) {
-                            if (command === null) {
-                                errors.push(at('E6', `${where}: command "${ref.command}" does not exist`));
-                            }
-                            continue;
+                        if (target === null) {
+                            errors.push(at('E6', `${where}: command "${ref.command}" does not exist`));
                         }
-                        const v = emitValue(source);
-                        if (v.kind !== 'null') {
-                            if (v.kind === 'if') bind(v.condition, where, event);
-                            for (const [field, node] of v.fields) {
-                                if (!command.data.has(field) && field !== aggregate.identityField) {
+                        if (target === null || source === undefined) continue;
+                        const { aggregate, command } = target;
+                        const types = scopeOf(command.data);
+                        const judge = (value: EmitValue): void => {
+                            if (value.kind === 'null') return;
+                            if (value.kind === 'if') {
+                                bind(value.condition, `${where}: emit ${command.name}`, event, 'E7', 'predicate');
+                                judge(value.then);
+                                judge(value.else);
+                                return;
+                            }
+                            for (const [field, node] of value.fields) {
+                                if (!command.data.has(field)) {
                                     errors.push(at('E6', `${where}: "${field}" is not a field of "${command.name}"`));
                                 }
-                                bind(node, where, event);
+                                bind(node, `${where}: ${command.name}.${field}`, event, 'E7', types[field] ?? 'value');
                             }
                             for (const f of command.data) {
-                                if (f.required && !v.fields.has(f.name)) {
+                                if (f.required && !f.hasDefault && !value.fields.has(f.name)) {
                                     errors.push(at('E6', `${where}: "${command.name}" needs "${f.name}"`));
                                 }
                             }
-                        }
+                        };
+                        const v = emitValue(source);
+                        judge(v);
                         plan.emits.push({ command, aggregate, value: v });
                     }
                 } else {
@@ -275,6 +270,10 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
             errors.push(at('E5', `${where}: ${e.message}`));
             continue;
         }
+        if (reaction.emits.length > 0 && !entries.has('emit')) {
+            const names = reaction.emits.map((c) => `"${c.command}"`).join(', ');
+            errors.push(at('E6', `${where}: the rule has no emit entry for ${names}`));
+        }
         reactions.push(plan);
     }
 
@@ -282,11 +281,27 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
     for (const end of pm.endsWhen) {
         try {
             const node = parseFeel(end.rule);
-            bind(node, `endsWhen ${end.name}`, null, 'E8');
+            bind(node, `endsWhen ${end.name}`, null, 'E8', 'predicate');
             endsWhen.push({ name: end.name, node });
         } catch (e) {
             if (!(e instanceof FeelError)) throw e;
             errors.push(at('E8', `endsWhen ${end.name}: ${e.message}`));
+        }
+    }
+
+    const set = new Set([pm.correlationField, ...reactions.flatMap((r) => [...r.set.keys()])]);
+    for (const { name } of pm.state.fields.filter((f) => !f.hasDefault && !set.has(f.name))) {
+        const { [name]: _unset, ...others } = stateTypes;
+        const isRead = ({ node, event }: typeof read[number]): boolean =>
+            checkFeel(node, scope(event), 'value').length === 0 &&
+            // A check leaves what it found in the node, so this one gets a copy.
+            checkFeel(structuredClone(node), scope(event, others), 'value').length > 0;
+        const places = [
+            ...read.filter(isRead).map((r) => r.where),
+            ...pm.timers.filter((t) => t.at === name).map((t) => `timer "${t.name}"`),
+        ];
+        for (const where of new Set(places)) {
+            errors.push(at('E10', `${where}: no reaction sets "${name}" and it has no default`));
         }
     }
 
@@ -300,8 +315,12 @@ export const planProcessManager = (pm: ProcessManager, model: Model): PmResult =
     }
     for (const r of reactions) {
         for (const e of r.emits) {
+            // A repeated create meets its own stream, so the store refuses it.
+            if (e.command.lifecycle === 'create') continue;
             if (e.aggregate.stateMachine === null) {
                 warnings.push(at('W3', `"${e.command.name}" may apply twice: its aggregate has no state machine`));
+            } else if (admittedAgain(e.aggregate, e.command)) {
+                warnings.push(at('W3', `"${e.command.name}" may apply twice: its own target state admits it again`));
             }
         }
     }

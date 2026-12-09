@@ -1,7 +1,15 @@
-import { FeelError } from '../feel/lexer.ts';
-import { arithmeticFeel } from '../feel/feel.ts';
-import { type FeelNode, parseFeel } from '../feel/parser.ts';
-import type { Boundary, Command, Event, Model } from './types.ts';
+import {
+    type FeelNode,
+    type FeelScope,
+    type FeelType,
+    mismatch,
+    readFeel,
+    readsClock,
+    schemaType,
+    scopeOf,
+    unionScope,
+} from '../feel/feel.ts';
+import type { Aggregate, Boundary, BoundaryKey, Command, Event, Model } from './types.ts';
 
 /** A dynamic consistency boundary (0007) resolved for code generation. */
 
@@ -20,7 +28,7 @@ export interface ConsultPlan {
 export interface BoundaryPlan {
     name: string;
     context: string;
-    keys: string[];
+    keys: BoundaryKey[];
     consults: ConsultPlan[];
     invariants: { name: string; node: FeelNode }[];
 }
@@ -66,69 +74,94 @@ const dnf = (node: FeelNode, event: Event, keys: string[]): Comparison[][] => {
     return [[comparison(node, event, keys)]];
 };
 
-/** The commands a boundary guards: every command that publishes an event the boundary consults (0007 §3). */
-const guardedCommands = (consults: ConsultPlan[], model: Model): Command[] =>
-    model.aggregates().flatMap((aggregate) =>
-        aggregate.commands.filter((command) =>
-            consults.some((consult) =>
-                consult.event.boundedContext === aggregate.boundedContext &&
-                consult.event.aggregate === aggregate.name && command.publishes.includes(consult.event.name)
-            )
-        )
-    );
+const RESERVED_KEYS = ['event', 'events', 'type', 'data', 'item'];
 
-const RESERVED_KEYS = ['event', 'events', 'type', 'data'];
+const commandsOf = (model: Model): { aggregate: Aggregate; command: Command }[] =>
+    model.aggregates().flatMap((aggregate) => aggregate.commands.map((command) => ({ aggregate, command })));
 
-const bindRule = (node: FeelNode, names: string[], errors: string[]): void => {
-    switch (node.t) {
-        case 'id':
-            if (!names.includes(node.name)) errors.push(`unknown name "${node.name}"`);
-            return;
-        case 'path':
-            return bindRule(node.target, names, errors);
-        case 'filter':
-            bindRule(node.list, names, errors);
-            return bindRule(node.cond, [...names, 'type', 'data'], errors);
-        case 'quant':
-            bindRule(node.collection, names, errors);
-            return bindRule(node.predicate, [...names, node.variable], errors);
-        case 'or':
-        case 'and':
-        case 'bin':
-            bindRule(node.l, names, errors);
-            return bindRule(node.r, names, errors);
-        case 'not':
-        case 'neg':
-            return bindRule(node.e, names, errors);
-        case 'call':
-            for (const a of node.args) bindRule(a, names, errors);
-            return;
-        case 'cond':
-            bindRule(node.c, names, errors);
-            bindRule(node.a, names, errors);
-            return bindRule(node.b, names, errors);
-        case 'in':
-            bindRule(node.e, names, errors);
-            for (const i of node.list) bindRule(i, names, errors);
-            return;
-    }
+/** Whether a field of a published event that has no default gets its value from the command or from a key. */
+const unfilled = (command: Command, event: Event, keys: BoundaryKey[]): string[] =>
+    event.data.fields.filter((field) => {
+        const given = command.data.field(field.name);
+        return field.required && !field.hasDefault && !keys.some((k) => k.name === field.name) &&
+            (given === null || !(given.required || given.hasDefault));
+    }).map((field) => field.name);
+
+/** The type of what gives a field of a free-standing event its value: the command, else the key of its name. */
+const givenType = (command: Command, name: string, keys: BoundaryKey[]): FeelType => {
+    const key = keys.find((k) => k.name === name);
+    const field = command.data.field(name) ??
+        (key?.source === 'command-payload' ? command.data.field(key.field ?? '') : null);
+
+    return field !== null ? schemaType(field.schema) : { is: key === undefined ? 'any' : 'string' };
 };
 
-/** Resolves a boundary and runs the 0007 validation (E1 to E6, W1 to W3). Prose boundaries get no plan. */
+/** The gate of the commands bound to a boundary (0007 section 8), also for a boundary that is prose. */
+export const boundCommandErrors = (model: Model): string[] =>
+    commandsOf(model).filter(({ command }) => command.boundary !== null).flatMap(({ aggregate, command }) => {
+        const at = (code: string, message: string) => `0007 ${code}: command "${command.name}": ${message}`;
+        const boundary = model.boundaries.find((b) =>
+            b.name === command.boundary && b.boundedContext === command.boundedContext
+        );
+        if (boundary === undefined) {
+            return [at('E7', `the boundary "${command.boundary}" does not exist in "${command.boundedContext}"`)];
+        }
+        const errors: string[] = [];
+        for (const key of boundary.keys.filter((k) => k.source === 'command-payload')) {
+            const field = command.data.field(key.field ?? '');
+            if (field === null) errors.push(at('E6', `it has no "${key.field}" for the key "${key.name}"`));
+            else if (!field.required && !field.hasDefault) {
+                errors.push(at('E6', `"${key.field}" fills the key "${key.name}" and is not required`));
+            }
+        }
+        for (const name of command.publishes) {
+            const event = aggregate.event(name);
+            for (const field of event === null ? [] : unfilled(command, event, boundary.keys)) {
+                errors.push(at('E9', `nothing fills the required "${field}" of "${name}"`));
+            }
+            for (const field of event?.data ?? []) {
+                const other = mismatch(givenType(command, field.name, boundary.keys), schemaType(field.schema));
+                if (other !== null) {
+                    errors.push(at('E9', `what fills "${field.name}" of "${name}" ${other}`));
+                }
+            }
+        }
+        return errors;
+    });
+
+/** Resolves a boundary and runs the 0007 validation. Prose boundaries get no plan. */
 export const planBoundary = (boundary: Boundary, model: Model): BoundaryResult => {
     const errors: string[] = [];
     const warnings: string[] = [];
     const at = (code: string, message: string) => `0007 ${code}: boundary "${boundary.name}": ${message}`;
     if (!boundary.feel) {
-        warnings.push(`0007: boundary "${boundary.name}" has prose rules and is skipped`);
+        warnings.push(at('W4', 'its rules are prose, so it is not compiled and checks nothing'));
         return { plan: null, errors, warnings };
     }
     const keys = boundary.keys.map((k) => k.name);
-    for (const key of keys) {
-        if (RESERVED_KEYS.includes(key) || key.includes('-')) {
-            errors.push(at('E3', `key "${key}" cannot be used in FEEL`));
+    for (const key of boundary.keys) {
+        if (RESERVED_KEYS.includes(key.name) || key.name.includes('-')) {
+            errors.push(at('E3', `key "${key.name}" cannot be used in FEEL`));
+        }
+        if (key.source === 'generated' && key.generator !== 'uuid') {
+            errors.push(at('E8', `key "${key.name}" names the generator "${key.generator}", only "uuid" is known`));
         }
     }
+    const bound = commandsOf(model).map(({ command }) => command).filter((command) =>
+        command.boundary === boundary.name && command.boundedContext === boundary.boundedContext
+    );
+    const keyTypes: FeelScope = unionScope([
+        Object.fromEntries(
+            boundary.keys.filter((k) => k.source !== 'command-payload').map((k) => [k.name, { is: 'string' }] as const),
+        ),
+        ...bound.map((command) => {
+            const fields = scopeOf(command.data);
+            return Object.fromEntries(
+                boundary.keys.filter((k) => k.field !== null && Object.hasOwn(fields, k.field))
+                    .map((k) => [k.name, fields[k.field!]]),
+            );
+        }),
+    ]);
 
     const consults: ConsultPlan[] = [];
     const seen = new Set<string>();
@@ -139,79 +172,91 @@ export const planBoundary = (boundary: Boundary, model: Model): BoundaryResult =
         if (consult.boundedContext !== boundary.boundedContext) {
             errors.push(at('E5', `event "${consult.event}" lies in another bounded context`));
         }
-        const event = model.aggregate(consult.boundedContext, consult.aggregate)?.event(consult.event) ?? null;
+        const event = model.event(consult);
         if (event === null) {
             errors.push(at('E1', `consulted event "${consult.event}" does not exist`));
             continue;
         }
+        const fields = scopeOf(event.data);
+        const fail = (message: string) => errors.push(at('E1', `criteria of "${consult.event}": ${message}`));
         try {
-            const conjuncts = dnf(parseFeel(consult.criteria), event, keys);
-            for (const c of conjuncts.flat()) if (c.key !== null) keysInCriteria.add(c.key);
+            const read = readFeel(
+                consult.criteria,
+                {
+                    ...Object.fromEntries(keys.map((k) => [k, { is: 'any' } as const])),
+                    ...keyTypes,
+                    event: { is: 'object', of: fields },
+                },
+                'predicate',
+            );
+            if (read.node === null) {
+                fail(read.errors.join(', '));
+                continue;
+            }
+            const conjuncts = dnf(read.node, event, keys);
+            if (read.errors.length > 0) {
+                fail(read.errors.join(', '));
+                continue;
+            }
+            for (const { key, field } of conjuncts.flat()) {
+                if (key === null) continue;
+                keysInCriteria.add(key);
+                // A key is what it is compared with: the next criteria and the invariants see its type.
+                keyTypes[key] ??= fields[field];
+            }
             consults.push({ event, conjuncts });
         } catch (e) {
-            if (!(e instanceof CriteriaError) && !(e instanceof FeelError)) throw e;
-            errors.push(at('E1', `criteria of "${consult.event}": ${e.message}`));
+            if (!(e instanceof CriteriaError)) throw e;
+            fail(e.message);
         }
     }
 
+    const scope: FeelScope = {
+        ...Object.fromEntries(keys.map((k) => [k, { is: 'any' } as const])),
+        ...keyTypes,
+        events: {
+            is: 'list',
+            item: {
+                is: 'object',
+                of: {
+                    type: { is: 'string', values: boundary.consults.map((c) => c.event) },
+                    data: { is: 'object', of: unionScope(consults.map((c) => scopeOf(c.event.data))) },
+                },
+            },
+        },
+    };
     const invariants: { name: string; node: FeelNode }[] = [];
-    // A key takes its value from the consulted event's field it is compared with (0007 §3), and a command bound to
-    // the boundary or guarded by it reads it from its payload: the key's type is that field's.
-    const keyTypes: Record<string, string> = {};
-    for (const consult of consults) {
-        for (const { key, field } of consult.conjuncts.flat()) {
-            const declared = key !== null ? consult.event.data.field(field) : null;
-            if (key !== null && declared !== null) keyTypes[key] = declared.jsonType;
-        }
-    }
-    const bound = model.aggregates().flatMap((aggregate) =>
-        aggregate.commands.filter((command) =>
-            command.boundedContext === boundary.boundedContext && command.aggregate === boundary.name
-        )
-    );
-    for (const key of boundary.keys) {
-        if (key.field === null) continue;
-        for (const command of [...guardedCommands(consults, model), ...bound]) {
-            const field = command.data.field(key.field);
-            if (field !== null) keyTypes[key.name] ??= field.jsonType;
-        }
-    }
     for (const invariant of boundary.invariants) {
-        try {
-            const node = parseFeel(invariant.rule);
-            const bindErrors: string[] = [];
-            bindRule(node, ['events', ...keys], bindErrors);
-            for (const feelError of arithmeticFeel(node, keyTypes)) {
-                bindErrors.push(feelError);
-            }
-            if (bindErrors.length > 0) errors.push(at('E2', `invariant "${invariant.name}": ${bindErrors.join(', ')}`));
-            invariants.push({ name: invariant.name, node });
-        } catch (e) {
-            if (!(e instanceof FeelError)) throw e;
-            errors.push(at('E2', `invariant "${invariant.name}": ${e.message}`));
+        const read = readFeel(invariant.rule, scope, 'predicate');
+        for (const message of read.errors) errors.push(at('E2', `invariant "${invariant.name}": ${message}`));
+        if (read.node !== null) invariants.push({ name: invariant.name, node: read.node });
+        if (read.node !== null && readsClock(read.node)) {
+            warnings.push(at('W5', `invariant "${invariant.name}" reads the clock, so time alone can break it`));
         }
     }
 
-    for (const key of boundary.keys) {
-        if (key.source !== 'command-payload' || key.field === null) continue;
-        for (const command of bound) {
-            if (!command.data.has(key.field)) errors.push(at('E6', `command "${command.name}" lacks "${key.field}"`));
-        }
-    }
-
-    if (invariants.length === 0) warnings.push(at('W1', 'no invariants, so it checks nothing'));
-    for (const consult of consults) {
-        const published = model.aggregates().some((a) =>
-            a.commands.some((c) => c.publishes.includes(consult.event.name))
+    const publishers = commandsOf(model).filter(({ aggregate, command }) =>
+        consults.some((c) => aggregate.event(c.event.name) === c.event && command.publishes.includes(c.event.name))
+    );
+    if (boundary.invariants.length === 0) warnings.push(at('W1', 'no invariants, so it checks nothing'));
+    for (const { event } of consults) {
+        const published = publishers.some(({ aggregate, command }) =>
+            aggregate.event(event.name) === event && command.publishes.includes(event.name)
         );
-        if (!published) warnings.push(at('W2', `no command publishes "${consult.event.name}"`));
+        if (!published) warnings.push(at('W2', `no command publishes "${event.name}"`));
     }
-    for (const key of keys) {
-        if (!keysInCriteria.has(key)) warnings.push(at('W3', `key "${key}" appears in no criteria`));
+    if (publishers.some(({ command }) => command.boundary !== boundary.name)) {
+        for (const key of boundary.keys) {
+            if (key.source === 'command-payload' && !keysInCriteria.has(key.name)) {
+                warnings.push(
+                    at('W3', `key "${key.name}" appears in no criteria, so a command of an aggregate cannot fill it`),
+                );
+            }
+        }
     }
 
     return {
-        plan: { name: boundary.name, context: boundary.boundedContext, keys, consults, invariants },
+        plan: { name: boundary.name, context: boundary.boundedContext, keys: boundary.keys, consults, invariants },
         errors,
         warnings,
     };

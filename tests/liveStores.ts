@@ -2,6 +2,7 @@
 // skipped, so `checkDrivers` type-checks every driver against the app on every run instead.
 
 import { assertEquals } from '@std/assert';
+import { removeApp } from './removeApp.ts';
 
 /** Writes the generated app and the driver into a fresh directory; the caller removes it. */
 export const writeApp = async (files: Map<string, string>, driver: string): Promise<string> => {
@@ -31,7 +32,7 @@ export const runDriver = async (
         const line = new TextDecoder().decode(out.stdout).trim().split('\n').pop() ?? '';
         return { line, result: JSON.parse(line) };
     } finally {
-        await Deno.remove(dir, { recursive: true });
+        await removeApp(dir);
     }
 };
 
@@ -51,7 +52,7 @@ export const checkDrivers = async (files: Map<string, string>, drivers: Record<s
             const errors = new TextDecoder().decode(out.stderr).replace(ANSI_COLOUR, '');
             assertEquals(out.success, true, `${name} does not type-check against the generated app:\n${errors}`);
         } finally {
-            await Deno.remove(dir, { recursive: true });
+            await removeApp(dir);
         }
     }
 };

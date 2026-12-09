@@ -2,6 +2,24 @@ import { parse } from '@std/yaml';
 
 export type RawDocument = Record<string, unknown>;
 
+/** Parses one YAML document; an empty one is an empty mapping, and everything else than a mapping names its file. */
+export const parseMapping = (text: string, file: string): RawDocument => {
+    let parsed: unknown;
+    try {
+        // YAML 1.2, as the other languages read it: an unquoted day is a text, not a date object.
+        parsed = parse(text, { schema: 'core' }) ?? {};
+    } catch (error) {
+        throw new Error(`${file}: ${(error as Error).message.split('\n')[0]}`);
+    }
+    if (/^\s*(- +)?<<\s*:/m.test(text)) {
+        throw new Error(`${file}: a merge key "<<" is not YAML 1.2, write the keys out`);
+    }
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`${file}: a document is not a YAML mapping`);
+    }
+    return parsed as RawDocument;
+};
+
 /**
  * Loads ESDM YAML files (one or many documents per file, separated by `---`)
  * from a directory tree into raw plain objects.
@@ -24,13 +42,8 @@ export const loadDirectory = async (directory: string): Promise<RawDocument[]> =
     const documents: RawDocument[] = [];
     for (const file of files) {
         for (const raw of splitDocuments(await Deno.readTextFile(file))) {
-            const parsed = parse(raw);
-            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-                const record = parsed as RawDocument;
-                if (Object.keys(record).length > 0) {
-                    documents.push(record);
-                }
-            }
+            const document = parseMapping(raw, file.slice(directory.length + 1));
+            if (Object.keys(document).length > 0) documents.push(document);
         }
     }
 

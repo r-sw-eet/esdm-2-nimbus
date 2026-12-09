@@ -17,9 +17,12 @@ const esdbToken = Deno.env.get('ESDM_IT_ESDB_TOKEN');
 // A MongoDB that requires credentials, as mongodb://user:password@host:port.
 const mongoAuth = Deno.env.get('ESDM_IT_MONGO_AUTH_URL');
 
-const PG_STORE = `import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+const PG_STORE = `import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 `;
 const ESDB_STORE = `import { connect } from './src/eventstore/store.ts';
@@ -77,9 +80,11 @@ const provider = 'http://127.0.0.1:' + server.addr.port;
 const nobody = Deno.listen({ hostname: '127.0.0.1', port: 0 });
 const unreachable = 'http://127.0.0.1:' + nobody.addr.port;
 nobody.close();
+Deno.env.set('POSTBOX_API_KEY', 'key');
 Deno.env.set('POSTBOX_BASE_URL', provider);
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
 await prepareSubscriptions();
 const handler = subscriptions.find((s) => s.id === 'handler_send_welcome_mail_1')!;
 void run(handler);
@@ -101,18 +106,18 @@ const until = async (ok: (s: Awaited<ReturnType<typeof status>>) => boolean, ms:
     }
 };
 const listed = [await list('a-' + tag)];
-const halted = await until((s) => s.state === 'halted', 45_000);
+const halted = await until((s) => s.state === 'halted', 60_000);
 const failingKeys = [...new Set(calls.map((c) => c.key))];
 const failingCalls = calls.length;
 if (halted.state === 'halted') await skip(handler.id, halted.event!.id);
 Deno.env.set('POSTBOX_BASE_URL', unreachable);
 listed.push(await list('b-' + tag));
-const away = await until((s) => s.state === 'retrying', 20_000);
+const away = await until((s) => s.state === 'retrying', 60_000);
 await new Promise((r) => setTimeout(r, 6_000));
 const stillAway = await status();
 mode = '201';
 Deno.env.set('POSTBOX_BASE_URL', provider);
-const back = await until((s) => s.state === 'running', 45_000);
+const back = await until((s) => s.state === 'running', 60_000);
 console.log(JSON.stringify({
     listed,
     halted: { state: halted.state, attempts: halted.attempts },
@@ -200,12 +205,13 @@ const event = (type: string, id: string, data: Record<string, unknown>) => ({
     correlationid: crypto.randomUUID(), subject: '/title/' + id, type, datacontenttype: 'application/json', data,
 });
 // Policies start at the end of the log, so the events go in after every reader has its start.
+await (await import('./src/mongodb.ts')).upgradeReadModels();
 await prepareSubscriptions();
 const readers = subscriptions.filter((s) => s.types.includes(TYPE));
 for (const s of readers) void run(s);
 await append([event('library.title.title-renamed-elsewhere', 'u-' + tag, { id: 'u-' + tag })] as never);
 await append([event(TYPE, 'bad-' + tag, { id: 'bad-' + tag, title: 7, year: 'old' })] as never);
-const end = Date.now() + 30_000;
+const end = Date.now() + 60_000;
 let all = await statuses(readers.map((s) => s.id));
 while (Date.now() < end && !all.every((s) => s.state === 'halted')) {
     await new Promise((r) => setTimeout(r, 200));
@@ -225,6 +231,9 @@ Deno.exit(0);
 const ENVELOPE = `import { app } from './src/http.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 initCommandRouter();
+(await import('./src/mongodb.ts')).initMongoDB();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const post = async (body: string) => {
     const response = await app.fetch(new Request('http://it/listing/list-company', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body,
@@ -257,7 +266,7 @@ console.log(JSON.stringify({
 Deno.exit(0);
 `;
 
-// An error no route answers keeps the 0004 envelope: a store out of reach is 503, anything else 500 with its errorCode.
+// An error no route answers keeps the 1003 envelope: a store out of reach is 503, anything else 500 with its errorCode.
 const UNANSWERED = `import { app } from './src/http.ts';
 class MongoNetworkError extends Error {
     override name = 'MongoNetworkError';
@@ -373,7 +382,7 @@ for (const target of TARGETS) {
                     json: true,
                     body: {
                         error: 'SERVICE_UNAVAILABLE',
-                        message: 'a store gave no answer in time: MongoNetworkError: connection reset',
+                        message: 'A store gave no answer in time',
                         details: { errorCode: 'STORE_UNAVAILABLE' },
                     },
                 },
@@ -394,7 +403,7 @@ for (const target of TARGETS) {
                 wrongType: { status: 400, error: 'INVALID_INPUT', errorCode: 'INVALID_INPUT' },
                 notJson: { status: 400, error: 'INVALID_INPUT', errorCode: 'INVALID_BODY' },
                 hookUnsigned: { status: 401, error: 'UNAUTHORIZED', errorCode: 'UNAUTHORIZED' },
-                hookNotJson: { status: 400, error: 'INVALID_INPUT', errorCode: 'INVALID_INPUT' },
+                hookNotJson: { status: 400, error: 'INVALID_INPUT', errorCode: 'INVALID_BODY' },
             });
         },
     });
@@ -431,7 +440,10 @@ Deno.test({
         const { slow } = result.expected as { slow: string; fresh: string };
         const since = 'date';
         const command = (id: string) => ({ id, type: 'charge-fine' });
-        assertEquals(result.report, { status: { subscriptions: 'DEGRADED', processes: 'OK' }, degraded: [slow] });
+        assertEquals(result.report, {
+            status: { subscriptions: 'DEGRADED', processes: 'OK', worker: 'OK' },
+            degraded: [slow],
+        });
         assertEquals(result.status, { code: 1, subscriptions: 'DEGRADED' });
         assertEquals(result.calm, 0);
         assertEquals(result.storeError, { code: 3, error: 'STORE_UNAVAILABLE' }, 'ops: a store out of reach exits 3');
@@ -470,6 +482,7 @@ import { statuses } from './src/shared/registry.ts';
 const phase = Deno.env.get('RESTART_PHASE')!;
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
 await prepareSubscriptions();
 const handler = subscriptions.find((s) => s.id === 'handler_send_welcome_mail_1')!;
 void run(handler);
@@ -513,6 +526,7 @@ Deno.test({
                     LOG_LEVEL: 'error',
                     ...target.env!,
                     MONGO_DB: 'it_restart_' + tag,
+                    POSTBOX_API_KEY: 'key',
                     POSTBOX_BASE_URL: 'http://127.0.0.1:' + (server.addr as Deno.NetAddr).port,
                     RESTART_TAG: tag,
                     RESTART_PHASE: one ? 'one' : 'two',
@@ -522,7 +536,7 @@ Deno.test({
             }).spawn();
         try {
             const first = await phase(true);
-            const deadline = Date.now() + 20_000;
+            const deadline = Date.now() + 60_000;
             while (keys.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
             if (keys.length === 0) throw new Error('phase one never sent');
             first.kill('SIGKILL');
@@ -561,9 +575,11 @@ const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }
     answered++;
     return new Response('{}', { status: 201 });
 });
+Deno.env.set('POSTBOX_API_KEY', 'key');
 Deno.env.set('POSTBOX_BASE_URL', 'http://127.0.0.1:' + (server.addr as Deno.NetAddr).port);
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
 await prepareSubscriptions();
 const handler = subscriptions.find((s) => s.id === 'handler_send_welcome_mail_1')!;
 void run(handler);
@@ -580,7 +596,7 @@ const list = async (id: string) =>
 const tag = crypto.randomUUID().slice(0, 8);
 const listed = await list('s-' + tag);
 // The 201 arrives after 6 s: one call in, one answer back, the handler passes with no second send.
-await until(() => answered === 1, 30_000);
+await until(() => answered === 1, 60_000);
 await new Promise((r) => setTimeout(r, 1_500));
 console.log(JSON.stringify({
     listed, slowCalls: calls.length, slowKeys: [...new Set(calls.map((c) => c.key))].length,

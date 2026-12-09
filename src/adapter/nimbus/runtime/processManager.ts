@@ -2,6 +2,7 @@
 // and the trigger. The engine around it commits the result atomically and dispatches the outbox.
 
 import { mintedId } from './reaction.ts';
+import { inUtc, isDay } from './values.ts';
 
 export type Rec = Record<string, unknown>;
 
@@ -44,16 +45,21 @@ export const commitDocument = async (
         ? {
             _id: step.doc._id,
             halted: LIVE,
-            $or: [{ position: { $lt: guard.position } }, { position: { $exists: false } }],
+            // A null in the query matches a missing position too.
+            $or: [{ position: { $lt: guard.position } }, { position: null }],
         }
         : {
             _id: step.doc._id,
             halted: LIVE,
             // A record stored without a position reads as NO_POSITION; a null in the query matches the missing field.
             position: guard.position === NO_POSITION ? { $in: [NO_POSITION, null] } : guard.position,
+            // An event that waits in the inbox is older than this firing and may cancel it.
+            parked: { $ne: true },
             ['timers.' + guard.timer + '.armingId']: guard.armingId,
         };
-    const update: Rec = { $set: fields };
+    const { position: _position, ...kept } = fields;
+    // A timer keeps the position: a missing one is that of a live record of an older release, -1 is not.
+    const update: Rec = { $set: guard.kind === 'event' ? fields : kept };
     if (step.commands.length > 0) update.$push = { outbox: { $each: step.commands } };
     // A new record starts live with an outbox; an existing one keeps its own (a legacy `false` stays as stored).
     if (guard.kind === 'event') {
@@ -145,6 +151,13 @@ export type Step = {
     readonly warnings: string[];
 };
 
+/** Months later on the same day, or on the last day of a month that lacks it. */
+const addMonths = (d: Date, months: number): void => {
+    const day = d.getUTCDate();
+    d.setUTCMonth(d.getUTCMonth() + months);
+    if (d.getUTCDate() !== day) d.setUTCDate(0);
+};
+
 /** Calendar arithmetic in UTC (0006 §7). */
 export const addTime = (iso: string, value: number, unit: string): string => {
     const d = new Date(iso);
@@ -165,14 +178,18 @@ export const addTime = (iso: string, value: number, unit: string): string => {
             d.setUTCDate(d.getUTCDate() + 7 * value);
             break;
         case 'months':
-            d.setUTCMonth(d.getUTCMonth() + value);
+            addMonths(d, value);
             break;
         case 'years':
-            d.setUTCFullYear(d.getUTCFullYear() + value);
+            addMonths(d, 12 * value);
             break;
     }
     return d.toISOString();
 };
+
+/** A stored date-time of any form as the instant of its timer; null when the text is none. */
+const instantOf = (value: unknown): string | null =>
+    typeof value !== 'string' ? null : isDay(value) ? `${value}T00:00:00.000Z` : inUtc(value);
 
 const nextDue = (timers: Record<string, Timer>): string | null =>
     Object.values(timers).map((t) => t.due).sort()[0] ?? null;
@@ -181,8 +198,18 @@ const nextDue = (timers: Record<string, Timer>): string | null =>
 export const outboxId = (process: string, instance: string, trigger: string, index: number): string =>
     `${process}:${instance}:${trigger}:${index}`;
 
-/** The instance an event of the feed belongs to. */
-export const key = (def: Definition, event: FeedEvent): string => String(event.data[def.correlationField] ?? '');
+/**
+ * The id of one arming: the process, the instance, the timer and what armed it, the position of an event or the arming
+ * id of a timer. A replay arms with the same id, so the event store knows the commands of a firing it has seen.
+ */
+export const armingIdOf = (process: string, instance: string, timer: string, trigger: string): string =>
+    mintedId(`${process}:${instance}:${timer}:${trigger}`);
+
+/** The instance an event of the feed belongs to; null for one without a correlation value, which belongs to none. */
+export const key = (def: Definition, event: { data: Rec }): string | null => {
+    const value = event.data[def.correlationField] ?? '';
+    return value === '' ? null : String(value);
+};
 
 /** The position of an instance that applied no event yet: below every store position. */
 export const NO_POSITION = -1;
@@ -209,11 +236,13 @@ export const stored = (def: Definition, raw: InstanceDoc | null): InstanceDoc | 
     if (raw === null) return null;
     const fresh = freshInstance(def, raw._id);
     const timers = raw.timers ?? fresh.timers;
+    // A failure on its first event made this record: it has applied nothing, so like a retired one it waits for a start.
+    const neverStarted = raw.position === NO_POSITION;
     return {
         ...raw,
         state: { ...fresh.state, ...(raw.state ?? {}) },
         position: raw.position ?? fresh.position,
-        retired: raw.retired ?? fresh.retired,
+        retired: neverStarted || (raw.retired ?? fresh.retired),
         retiredAt: raw.retiredAt ?? fresh.retiredAt,
         timers,
         nextDue: raw.nextDue === undefined ? nextDue(timers) : raw.nextDue,
@@ -234,7 +263,6 @@ const apply = (
     time: string,
     trigger: string,
     retirePosition: number,
-    newArmingId: () => string,
 ): Step => {
     const warnings: string[] = [];
     let state = doc.state;
@@ -250,12 +278,13 @@ const apply = (
             const timer = def.timers[name];
             let due: string | null = null;
             if (timer.after !== null) due = addTime(time, timer.after.value, timer.after.unit);
-            else if (timer.at !== null && next[timer.at] != null) due = new Date(String(next[timer.at])).toISOString();
+            else if (timer.at !== null) due = instantOf(next[timer.at]);
             if (due === null) {
-                warnings.push(`timer ${name} not armed: ${timer.at} is null`);
+                delete timers[name];
+                warnings.push(`timer ${name} not armed: ${timer.at} is no date-time`);
                 continue;
             }
-            timers[name] = { armingId: newArmingId(), due };
+            timers[name] = { armingId: armingIdOf(def.name, doc._id, name, trigger), due };
         }
         const payloads = reaction.emit === null ? [] : reaction.emit(next, event);
         payloads.forEach((data, index) => {
@@ -291,10 +320,10 @@ export const onEvent = (
     def: Definition,
     doc: InstanceDoc | null,
     event: FeedEvent,
-    newArmingId: () => string,
 ): Step | null => {
     if (!def.feed.includes(event.type)) return null;
     const instance = key(def, event);
+    if (instance === null) return null;
     const start = def.startsWhen.includes(event.type);
     let current = doc;
     if (current !== null && current.halted != null) return null;
@@ -314,7 +343,6 @@ export const onEvent = (
         event.time,
         String(event.position),
         event.position,
-        newArmingId,
     );
 
     return { ...step, doc: { ...step.doc, position: event.position } };
@@ -326,7 +354,6 @@ export const onTimer = (
     doc: InstanceDoc | null,
     name: string,
     armingId: string,
-    newArmingId: () => string,
 ): Step | null => {
     if (doc === null || doc.retired || doc.halted != null) return null;
     const timer = doc.timers[name];
@@ -335,5 +362,5 @@ export const onTimer = (
     delete timers[name];
     const reaction = def.reactions.find((r) => r.timer === name);
 
-    return apply(def, { ...doc, timers }, reaction, {}, timer.due, armingId, doc.position, newArmingId);
+    return apply(def, { ...doc, timers }, reaction, {}, timer.due, armingId, doc.position);
 };

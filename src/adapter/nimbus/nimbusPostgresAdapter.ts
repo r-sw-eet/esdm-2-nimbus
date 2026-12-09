@@ -11,7 +11,7 @@ import type { DecideStore } from './decideEmitter.ts';
  * The architecture mirrors the Symfony/patchlevel target: the `id` bigint is
  * the global total order, `(aggregate, aggregate_id, playhead)` is the
  * optimistic-concurrency guard, and a subscription engine with durable cursors
- * in a `subscriptions` table drives projections and policies. The store
+ * in the read store's `subscriptions` collection drives projections and policies. The store
  * surface itself is emitted into the app under `src/eventstore/`, mirroring
  * the @nimbus-cqrs/eventsourcingdb function names.
  */
@@ -58,23 +58,24 @@ export class NimbusPostgresAdapter extends NimbusEventSourcingDbAdapter {
         return `// Cursors of an earlier release, read once at boot and carried over to the ids of 1001 section 4.
 
 import type { LegacyCursors } from '../shared/cursor.ts';
-import { getSql } from './db.ts';
+import { read } from './db.ts';
 
 const hasTable = async (): Promise<boolean> => {
-    const [row] = await getSql()\`SELECT to_regclass('subscriptions') IS NOT NULL AS present\`;
+    const [row] = await read((sql) => sql\`SELECT to_regclass('subscriptions') IS NOT NULL AS present\`);
     return row.present === true;
 };
 
 export const legacyCursors: LegacyCursors = {
     read: async (oldId) => {
         if (!(await hasTable())) return undefined;
-        const [row] = await getSql()\`SELECT position FROM subscriptions WHERE id = \${oldId}\`;
+        const [row] = await read((sql) => sql\`SELECT position FROM subscriptions WHERE id = \${oldId}\`);
         if (row === undefined) return undefined;
         const position = Number(row.position);
         return position > 0 ? position : null;
     },
     drop: async (oldId) => {
-        if (await hasTable()) await getSql()\`DELETE FROM subscriptions WHERE id = \${oldId}\`;
+        if (!(await hasTable())) return;
+        await read((sql) => sql\`DELETE FROM subscriptions WHERE id = \${oldId}\`);
     },
 };
 `;
@@ -93,9 +94,13 @@ export const legacyCursors: LegacyCursors = {
         };
     }
 
-    // The main isolate commits the appends; reads and guarded writes of an HTTP isolate need few connections.
+    // An api has 10 connections in all: the main isolate appends for everybody and reads at boot, the others share 8.
     protected override isolateStoreLines(): string[] {
-        return ['connect(4);', 'delegateAppends();'];
+        return ['connect(Math.max(1, Math.floor(8 / httpWorkerCount())));', 'delegateAppends();'];
+    }
+
+    protected override isolateImports(): string[] {
+        return ["import { httpWorkerCount } from './workers.ts';"];
     }
 
     protected override isolateStoreImports(): string[] {
@@ -106,20 +111,30 @@ export const legacyCursors: LegacyCursors = {
         return { postgres: 'npm:postgres@^3.4.9' };
     }
 
-    protected override eventStoreEnv(): [string, string][] {
-        return [['POSTGRES_URL', 'postgres://app:app@eventstore:5432/app']];
+    protected override storeSecret(): { name: string; local: string } {
+        return { name: 'POSTGRES_PASSWORD', local: 'app' };
     }
 
-    protected override eventStoreService(): string {
+    protected override eventStoreEnv(secret: string): [string, string][] {
+        return [['POSTGRES_URL', `postgres://app:${secret}@eventstore:5432/app`]];
+    }
+
+    protected override localEventStore(secret: string): string {
+        return `    environment:
+      POSTGRES_PASSWORD: ${secret}
+    ports:
+      - "127.0.0.1:5433:5432"
+`;
+    }
+
+    protected override eventStoreService(secret: string): string {
         return `  eventstore:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: app
-      POSTGRES_PASSWORD: app
+      POSTGRES_PASSWORD: "${secret}"
       POSTGRES_DB: app
-    ports:
-      - "5433:5432"
     volumes:
       - eventstore-data:/var/lib/postgresql/data
     healthcheck:
@@ -141,6 +156,12 @@ export const legacyCursors: LegacyCursors = {
         return 'PostgreSQL event store';
     }
 
+    protected override storeReadme(): string {
+        return `- Upgrade from an app that was generated before 0.3: stop it before the new one starts, once. The new one adds columns to
+  \`eventstore\`, and the older one misreads rows at that moment.
+`;
+    }
+
     protected override appReadme(appName: string): string {
         return `# ${appName} (generated)
 
@@ -160,18 +181,18 @@ Do not edit by hand — change the ESDM model and regenerate.
 - **Read side**: a subscription engine tails the global event order (the
   \`id\` column, kept gap-free for readers by serializing appends) and projects
   events into MongoDB collections (\`rm_*\`). Its durable cursors live in the
-  \`subscriptions\` table — one row per projection. \`GET /<context>/<query>\`
+  MongoDB collection \`subscriptions\`, one document per subscription. \`GET /<context>/<query>\`
   reads the collections. Reads are eventually consistent with writes.
 - **Policies** react to events and dispatch commands across aggregates; they
   are subscriptions too, each with its own cursor.
 - **Tamper evidence**: every event is hash-chained to its predecessor
   (\`predecessor_hash\`/\`hash\`, computed in-database on insert), so a mutated,
-  deleted or reordered event breaks every hash after it. Call
-  \`verifyEventChain()\` from \`src/eventstore/db.ts\` to audit the log — it
-  returns the id of the first broken event, or \`null\` when intact.
+  deleted or reordered event shows. \`ops verify\` in the worker's container
+  computes the chain again and names the first broken event: exit 0 when it
+  is intact, 1 when it is not, 3 when the store does not answer.
 
-To rebuild a read model from zero, drop its \`rm_*\` collection and delete its
-row from the \`subscriptions\` table — on the next start the engine replays the
+To rebuild a read model from zero, stop the worker, drop its \`rm_*\` collections and delete its
+document \`<read model>_1\` from the collection \`subscriptions\`. On the next start the worker replays the
 whole log into it.
 
 The HTTP surface (\`/<context>/<action>\`) is identical to the other targets, so a
@@ -188,16 +209,22 @@ curl -s 'localhost:8080/<context>/<get-query>?id=<id>'
 \`\`\`
 
 The event log itself is plain SQL away:
-\`docker compose exec postgres psql -U app -c 'SELECT * FROM eventstore ORDER BY id'\`.
+\`docker compose exec eventstore psql -U app -c 'SELECT * FROM eventstore ORDER BY id'\`.
+
+${this.deployReadme('letters and digits, since it is part of a URL')}
+PostgreSQL takes its password when the volume is new. To change it later, change it in the database as well
+(\`ALTER USER app PASSWORD '...'\`).
 
 ## Domain console
 
-The app serves the **domain-console contract** (esdm-extensions 0004) in dev:
+With \`DEV_CONSOLE=true\` the app serves the **domain-console contract** (esdm-extensions 1003):
 \`GET /_dev/catalog\` (model catalog), \`GET /_dev/bpmn\` (authoring diagram) and
 \`GET /_dev/events\` (newest slice of the event stream), plus CORS. Point the
 stack-agnostic **esdm-vue-reader** viewer at \`http://localhost:8080\` to send commands,
-watch events and see read models update. The \`/_dev/*\` surface is a dev window — do
-not expose it in production.
+watch events and see read models update. \`compose.override.yaml\` and \`.env.example\` set it for local
+work. Without it \`/_dev/*\` answers 404 and no CORS header is sent.
+
+\`GET /health/ready\` answers 200 once the app takes traffic, and 503 before.
 
 ## Local dev (without Docker)
 

@@ -1,5 +1,5 @@
 // The write side's decide-then-append contract (README "Concurrency and odd input"), emitted per store:
-// append on the version the decision read, re-decide on a lost race, 409 CONCURRENCY_CONFLICT after ATTEMPTS.
+// append on the version the decision read, re-decide on a lost race, 409 CONCURRENCY_CONFLICT after MUTATE_ATTEMPTS.
 
 export const DECIDE_PATH = 'src/write/decide.ts';
 export const BODY_PATH = 'src/write/body.ts';
@@ -23,7 +23,7 @@ import {
     type StoreEvent,
     StoreFailure,
 } from '../eventstore/store.ts';
-import { concurrencyConflict, invalidId, subjectNotPristine } from '../shared/errors.ts';
+import { concurrencyConflict, idTooLong, invalidId, subjectNotPristine } from '../shared/errors.ts';
 import { mintedId as mintedIdOf, newId } from '../shared/reaction.ts';
 import { checkWritten } from '../events.ts';
 
@@ -37,7 +37,7 @@ export const versionOf = (event: StoreEvent): Version => event.id;
 export const onVersion = (subject: string, version: Version): Precondition =>
     version === null ? isSubjectPopulated(subject) : isSubjectOnEventId(subject, version);
 
-// 1002 section 14: a failed precondition (state conflict) is a lost race; a schema conflict is a refusal.
+// 1002 section 14: a failed precondition is a lost race; an event that breaks its schema is a refusal.
 export const lostRace = (error: unknown): boolean => error instanceof StoreFailure && error.kind === 'conflict';
 
 export const pristine = (subject: string): Precondition => isSubjectPristine(subject);
@@ -49,7 +49,7 @@ const hasEvents = async (subject: string): Promise<boolean> => {
     return false;
 };
 
-/** The store does not say which precondition failed: a pristine one whose subject now has events did. */
+/** Of the preconditions of a lost race, a pristine one whose subject now has events has failed. */
 export const explainLostRace = async (preconditions: Precondition[]): Promise<Exception | null> => {
     for (const precondition of preconditions) {
         if (precondition.type === 'isSubjectPristine' && await hasEvents(precondition.payload.subject)) {
@@ -70,7 +70,7 @@ import {
     type Precondition,
     type StoreEvent,
 } from '../eventstore/store.ts';
-import { concurrencyConflict, invalidId } from '../shared/errors.ts';
+import { concurrencyConflict, idTooLong, invalidId } from '../shared/errors.ts';
 import { mintedId as mintedIdOf, newId } from '../shared/reaction.ts';
 import { checkWritten } from '../events.ts';
 
@@ -105,7 +105,7 @@ export interface Decision<T> {
     result: T;
 }
 
-export const ATTEMPTS = 3;
+export const MUTATE_ATTEMPTS = 3;
 
 /** Every write of the app: a payload its event schema refuses is bad input, never stored (1002 section 15). */
 export const writeEvents = (events: Event[], preconditions: Precondition[]): Promise<void> => {
@@ -118,11 +118,18 @@ const SAFE_ID = /^[A-Za-z0-9_-]+$/;
 
 export const isSafeId = (id: unknown): id is string => typeof id === 'string' && SAFE_ID.test(id);
 
+/** Below what every store takes in a subject and an index. */
+export const MAX_ID_LENGTH = 200;
+
 /** A caller-assigned identity of a create must be addressable later; only absence mints one. */
-export function assertSafeId(id: unknown): asserts id is string | undefined {
+export function assertSafeId(id: unknown, command: object): asserts id is string | undefined {
     // A present null is a value of the wrong kind, like a number: never the mint path.
     if (id !== undefined && !isSafeId(id)) {
         throw invalidId();
+    }
+    // A reaction may pass on the id of an aggregate from before the limit; only a command from outside is asked.
+    if ((id?.length ?? 0) > MAX_ID_LENGTH && (command as { door?: unknown }).door === true) {
+        throw idTooLong(MAX_ID_LENGTH);
     }
 }
 
@@ -156,21 +163,20 @@ export const replayed = (event: StoreEvent, causation: string | null): boolean =
 /** A decision that appends nothing: the reaction's command already took effect on the subject. */
 export const alreadyDone = <T>(result: T): Decision<T> => ({ events: [], preconditions: [], result });
 
+/** True when the create of the same reaction already made the subject. */
+export const alreadyCreated = async (subject: string, causation: string | null): Promise<boolean> => {
+    if (causation === null) return false;
+    for await (const event of readEvents(subject)) {
+        if (replayed(event, causation)) return true;
+    }
+    return false;
+};
+
 /** True when a create was refused only because the same reaction made the subject before. */
 export const isReplayedCreate = async (refusal: unknown, events: Event[]): Promise<boolean> => {
     const causation = causationOf(events[0]);
-    if (
-        causation === null || !(refusal instanceof Exception) ||
-        refusal.details?.errorCode !== 'SUBJECT_NOT_PRISTINE'
-    ) {
-        return false;
-    }
-    for await (const event of readEvents(events[0].subject)) {
-        if (replayed(event, causation)) {
-            return true;
-        }
-    }
-    return false;
+    return refusal instanceof Exception && refusal.details?.errorCode === 'SUBJECT_NOT_PRISTINE' &&
+        await alreadyCreated(events[0].subject, causation);
 };
 
 /** A create appends only to a subject without events; the replay of a reaction finds its own and is done. */
@@ -195,7 +201,7 @@ export const mutate = async <T>(
     command: string,
     decide: () => Promise<Decision<T>>,
 ): Promise<T> => {
-    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= MUTATE_ATTEMPTS; attempt++) {
         const { events, preconditions, result } = await decide();
         if (events.length === 0) {
             return result;
@@ -207,12 +213,12 @@ export const mutate = async <T>(
             if (!lostRace(error)) {
                 throw error;
             }
-            if (attempt < ATTEMPTS) {
+            if (attempt < MUTATE_ATTEMPTS) {
                 await backoff(attempt);
             }
         }
     }
-    throw concurrencyConflict(command, ATTEMPTS);
+    throw concurrencyConflict(command, MUTATE_ATTEMPTS);
 };
 `;
 
@@ -220,17 +226,70 @@ export const mutate = async <T>(
 export const bodyModule = (): string =>
     `import { InvalidInputException } from '@nimbus-cqrs/core';
 import type { Context } from 'hono';
+import { bodyTooLarge } from '../shared/errors.ts';
 
 // The router validates the data against the command schema, as it did for c.req.json().
 // deno-lint-ignore no-explicit-any
 export const commandBody = async (c: Context): Promise<any> => {
-    const text = await c.req.text();
-    try {
-        return JSON.parse(text);
-    } catch (_error) {
-        throw new InvalidInputException('The request body is not valid JSON', {
-            errorCode: 'INVALID_BODY',
-        });
+    return parseBody(await rawBody(c));
+};
+
+/** The largest body of a request: an event made of it fits into every store and every page of a feed. */
+export const MAX_BODY_BYTES = 1_048_576;
+
+/** The body as it came, counted while it arrives: what Content-Length says changes nothing. */
+export const rawBody = async (c: Context): Promise<Uint8Array<ArrayBuffer>> => {
+    // Never unpacked: a small body could become a large one.
+    if (!['', 'identity'].includes((c.req.raw.headers.get('content-encoding') ?? '').trim().toLowerCase())) throw invalidBody();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for await (const part of c.req.raw.body ?? []) {
+        size += part.byteLength;
+        if (size > MAX_BODY_BYTES) throw bodyTooLarge(MAX_BODY_BYTES);
+        parts.push(part);
     }
+    const body = new Uint8Array(size);
+    let at = 0;
+    for (const part of parts) {
+        body.set(part, at);
+        at += part.byteLength;
+    }
+    return body;
+};
+
+const invalidBody = () =>
+    new InvalidInputException('The request body is not valid JSON', { errorCode: 'INVALID_BODY' });
+
+/** Objects and lists of a body inside each other: below what every JSON parser and store takes. */
+export const MAX_BODY_DEPTH = 100;
+
+/** What no command may hold, at any depth: a list of open values instead of recursion, so no body ends the stack. */
+const unfit = (body: unknown): string | null => {
+    const open: [unknown, number][] = [[body, 1]];
+    for (let next = open.pop(); next !== undefined; next = open.pop()) {
+        const [value, depth] = next;
+        if (typeof value === 'string') {
+            if (value.includes('\\0')) return 'A text of the request body holds a NUL character';
+            if (!value.isWellFormed()) return 'A text of the request body holds half a character (a lone surrogate)';
+        }
+        if (value === null || typeof value !== 'object') continue;
+        if (depth > MAX_BODY_DEPTH) return 'The request body is nested deeper than ' + MAX_BODY_DEPTH + ' levels';
+        for (const [key, child] of Object.entries(value)) open.push([key, depth + 1], [child, depth + 1]);
+    }
+    return null;
+};
+
+/** A body that is no UTF-8 or no JSON, or starts with a byte order mark, is refused, and so is a text that a store would refuse or change. */
+// deno-lint-ignore no-explicit-any
+export const parseBody = (raw: Uint8Array<ArrayBuffer>): any => {
+    let body: unknown;
+    try {
+        body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
+    } catch (_error) {
+        throw invalidBody();
+    }
+    const problem = unfit(body);
+    if (problem !== null) throw new InvalidInputException(problem, { errorCode: 'INVALID_INPUT' });
+    return body;
 };
 `;

@@ -1,10 +1,21 @@
 // Query parameters (proposal 0008) and the search index (proposal 0009): the request parser, the
 // German phone-book sort copy, the word rule and the search scoring. Free of store and framework.
 
-export type Params = Record<string, unknown>;
-import { both, candidates, distinct, type Doc, page as pageOf, type RowReader } from './rows.ts';
+import {
+    both,
+    candidates,
+    counted,
+    distinct,
+    type Doc,
+    everyWord,
+    MAX_ROWS,
+    page as pageOf,
+    type RowReader,
+} from './rows.ts';
+import { inUtc, isDay } from './values.ts';
 
 export type { Doc };
+export type Params = Record<string, unknown>;
 
 export type ParamSpec = {
     readonly name: string;
@@ -16,6 +27,7 @@ export type ParamSpec = {
     readonly maximum?: number;
     readonly enum?: unknown[];
     readonly maxLength?: number;
+    readonly format?: 'date' | 'date-time';
 };
 
 /** A request that does not fit the query's parameters; the HTTP layer answers it with 400. */
@@ -31,18 +43,25 @@ const refuse = (query: string, parameter: string, message: string, errorCode = '
 const convert = (query: string, spec: ParamSpec, type: string, raw: string): unknown => {
     switch (type) {
         case 'integer':
-            if (!/^-?\d+$/.test(raw)) throw refuse(query, spec.name, `${spec.name} must be an integer`);
-            return Number(raw);
+            // Only a page has no upper limit: one beyond the last is empty (0008 section 5).
+            if (!/^-?(0|[1-9]\d*)$/.test(raw) || (spec.name !== 'page' && !Number.isSafeInteger(Number(raw)))) {
+                throw refuse(query, spec.name, `${spec.name} must be an integer`);
+            }
+            return Number(raw) + 0;
         case 'number':
-            if (!/^-?\d+(\.\d+)?([eE][-+]?\d+)?$/.test(raw)) {
+            if (!/^-?(0|[1-9]\d*)(\.\d+)?([eE][-+]?\d+)?$/.test(raw) || !Number.isFinite(Number(raw))) {
                 throw refuse(query, spec.name, `${spec.name} must be a number`);
             }
-            return Number(raw);
+            return Number(raw) + 0; // -0 reads as 0
         case 'boolean':
             if (raw !== 'true' && raw !== 'false') throw refuse(query, spec.name, `${spec.name} must be true or false`);
             return raw === 'true';
-        default:
-            return raw.normalize('NFC');
+        default: {
+            if (spec.format === undefined) return raw.normalize('NFC');
+            const value = spec.format === 'date' ? (isDay(raw) ? raw : null) : inUtc(raw);
+            if (value === null) throw refuse(query, spec.name, `${spec.name} must be a ${spec.format}`);
+            return value;
+        }
     }
 };
 
@@ -64,23 +83,25 @@ const check = (query: string, spec: ParamSpec, value: unknown): void => {
 };
 
 /** 0008 §5: a key that is not a parameter, a value of the wrong type or one that breaks its schema is refused. */
-export const parseParams = (query: string, specs: ParamSpec[], raw: Record<string, string[]>): Params => {
+export const parseParams = (query: string, specs: ParamSpec[], raw: [name: string, value: string][]): Params => {
     const names = new Set(specs.map((s) => s.name));
-    for (const key of Object.keys(raw).sort()) {
+    for (const key of raw.map(([name]) => name).sort()) {
         if (!names.has(key)) {
             throw refuse(query, key, `${key} is not a parameter of ${query}`, 'UNKNOWN_PARAMETER');
         }
     }
     const params: Params = {};
     for (const spec of specs) {
-        const values = raw[spec.name];
-        if (values === undefined || values.length === 0) {
+        const values = raw.filter(([name]) => name === spec.name).map(([, value]) => value);
+        if (values.length === 0) {
             if (spec.default !== undefined) params[spec.name] = spec.default;
             else if (spec.required) throw refuse(query, spec.name, `${spec.name} is required`);
             continue;
         }
         if (spec.type === 'array') {
-            params[spec.name] = values.map((v) => convert(query, spec, spec.items ?? 'string', v));
+            const items = values.map((v) => convert(query, spec, spec.items ?? 'string', v));
+            for (const item of items) check(query, spec, item);
+            params[spec.name] = items;
             continue;
         }
         if (values.length > 1) throw refuse(query, spec.name, `${spec.name} takes one value`);
@@ -128,7 +149,7 @@ export const sortCopy = (text: string): string => words(text).map(padNumbers).jo
 const encoder = new TextEncoder();
 
 // Folding a text is the costly part of an order; the same names come back on every read.
-const FOLDED_LIMIT = 50_000;
+export const FOLDED_LIMIT = 50_000;
 const folded = new Map<string, Uint8Array>();
 const sortBytes = (text: string): Uint8Array => {
     let bytes = folded.get(text);
@@ -279,7 +300,7 @@ interface QueryWord {
 }
 
 // A factor depends only on the config, the query word and the stored word, and both kinds of words recur.
-const FACTOR_LIMIT = 200_000;
+export const FACTOR_LIMIT = 200_000;
 const factorCache = new WeakMap<SearchConfig, { size: number; byWord: Map<string, Map<string, number>> }>();
 
 /** The factor a stored word earns for a query word: 1 for a synonym, else `matchFactor`. */
@@ -359,6 +380,15 @@ export const parseNear = (query: string, raw: string): [number, number] => {
     return [lat, lng];
 };
 
+/** Farther than any point on earth: a row without one comes after all others. */
+const NO_POINT_M = 1e9;
+
+/** How far the row lies from the point; null when the row has none, since one of its two fields is missing or null. */
+const distanceOf = (doc: Doc, [latField, lngField]: [string, string], [lat, lng]: [number, number]): number | null =>
+    typeof doc[latField] === 'number' && typeof doc[lngField] === 'number'
+        ? distanceM(lat, lng, doc[latField], doc[lngField])
+        : null;
+
 interface Scored {
     doc: Doc;
     score: number;
@@ -433,9 +463,7 @@ export const search = (
 
     const scored: Scored[] = admitted.map((s) => ({
         ...s,
-        distance: near !== null && cfg.geo !== null
-            ? distanceM(near[0], near[1], Number(s.doc[cfg.geo[0]]), Number(s.doc[cfg.geo[1]]))
-            : null,
+        distance: near !== null && cfg.geo !== null ? distanceOf(s.doc, cfg.geo, near) : null,
     }));
     const valueKey = (v: unknown) => ({ v, bytes: typeof v === 'number' ? null : encoder.encode(String(v ?? '')) });
     const compareKeys = (a: ReturnType<typeof valueKey>, b: ReturnType<typeof valueKey>): number =>
@@ -459,7 +487,7 @@ export const search = (
             const k = sortKeys[i];
             let c = 0;
             if (k.kind === 'relevance') c = b.s.score - a.s.score;
-            else if (k.kind === 'distance') c = (a.s.distance ?? 0) - (b.s.distance ?? 0);
+            else if (k.kind === 'distance') c = (a.s.distance ?? NO_POINT_M) - (b.s.distance ?? NO_POINT_M);
             else if (k.kind === 'text') {
                 const x = a.keys[i] as readonly [Uint8Array, Uint8Array];
                 const y = b.keys[i] as readonly [Uint8Array, Uint8Array];
@@ -491,7 +519,7 @@ export const search = (
         : undefined;
     const hitsOut = (qwords.length > 0 || near !== null)
         ? slice.map((s) =>
-            near !== null ? { matchedIn: s.matchedIn, distance: s.distance } : { matchedIn: s.matchedIn }
+            s.distance !== null ? { matchedIn: s.matchedIn, distance: s.distance } : { matchedIn: s.matchedIn }
         )
         : undefined;
 
@@ -511,6 +539,9 @@ export type Constraint = {
     readonly fields: string[];
     readonly filter: (p: Params) => Doc;
 };
+
+/** What a comparison of a parameter with a literal leaves: every row, or none (0008 §2). */
+export const given = (holds: boolean): Doc => holds ? {} : { _id: { $exists: false } };
 
 /** The filter of every applied constraint: all its parameters present, and not on `exceptField`. */
 export const mongoFilter = (constraints: Constraint[], p: Params, exceptField: string | null = null): Doc => {
@@ -592,7 +623,11 @@ const announce = async (vocabulary: VocabularyCollection): Promise<void> => {
     if (!state.changed) return;
     state.changed = false;
     try {
-        await vocabulary.updateOne({ _id: VERSION_ID }, { $inc: { version: 1 } }, { upsert: true });
+        await vocabulary.updateOne(
+            { _id: VERSION_ID },
+            { $inc: { version: 1 }, $unset: { unannounced: '' } },
+            { upsert: true },
+        );
     } catch (error) {
         state.changed = true;
         throw error;
@@ -607,9 +642,15 @@ const addWords = async (vocabulary: VocabularyCollection, words: string[]): Prom
     let added: number | undefined;
     try {
         added = (await vocabulary.bulkWrite(
-            words.map((word) => ({
-                updateOne: { filter: { _id: word }, update: { $unset: { leaving: '' } }, upsert: true },
-            })),
+            [
+                ...words.map((word) => ({
+                    updateOne: { filter: { _id: word }, update: { $unset: { leaving: '' } }, upsert: true },
+                })),
+                // A worker that dies before it announces leaves this mark for the next boot.
+                {
+                    updateOne: { filter: { _id: VERSION_ID }, update: { $set: { unannounced: true } }, upsert: true },
+                },
+            ],
             { ordered: false },
         )).upsertedCount;
     } finally {
@@ -689,16 +730,14 @@ export const reconcileWords = async (
     vocabulary: VocabularyCollection,
     cfg: SearchConfig,
 ): Promise<void> => {
-    const held = new Set(
-        (await Promise.all(wordPaths(cfg).map((path) => distinct(rows, path)))).flat().map(String),
-    );
+    const held = await everyWord(rows, wordPaths(cfg));
     const known = (await vocabulary.find(WORD_DOCS, { projection: { _id: 1 } }).toArray()).map((d) => String(d._id));
     const kept = new Set(known);
     const missing = [...held].filter((word) => !kept.has(word));
     for (let i = 0; i < missing.length; i += 1000) await addWords(vocabulary, missing.slice(i, i + 1000));
     const stale = known.filter((word) => !held.has(word));
     for (let i = 0; i < stale.length; i += 16) await dropWords(rows, vocabulary, cfg, stale.slice(i, i + 16));
-    stateOf(vocabulary).changed = true;
+    if ((await vocabulary.findOne({ _id: VERSION_ID }))?.unannounced === true) stateOf(vocabulary).changed = true;
     await announce(vocabulary);
 };
 
@@ -788,6 +827,9 @@ const facetCounts = async (
         .sort((a, b) => b.count - a.count || compareBytes(a.value, b.value));
 };
 
+/** Up to this many ranked rows are read as one list. */
+const ONE_LIST_ROWS = 10_000;
+
 /** The whole 0009 query against a collection: only the rows that can match leave the store. */
 export const run = async (
     collection: SearchCollection,
@@ -842,48 +884,54 @@ export const run = async (
             ...(hitsOut !== undefined ? { hits: hitsOut } : {}),
         };
     };
-    const withFacets = async (answer: SearchAnswer): Promise<SearchAnswer> => {
-        if (cfg.facets.length === 0) return answer;
-        const counts = await facets();
-        return { ...answer, facets: Object.fromEntries(cfg.facets.map((f, i) => [f, counts[i]])) };
-    };
+    type Counts = Awaited<ReturnType<typeof facets>>;
+    const withFacets = (answer: SearchAnswer, counts: Counts): SearchAnswer =>
+        cfg.facets.length === 0
+            ? answer
+            : { ...answer, facets: Object.fromEntries(cfg.facets.map((f, i) => [f, counts[i]])) };
 
     const leading = sortKeys.find((k) => k.kind !== 'relevance');
     if (blank && nearRaw !== null && cfg.geo !== null && leading?.kind === 'distance' && !leading.desc) {
         // The store ranks by a distance within a meter of ours; every row that can reach the page is ranked here.
         const [lat, lng] = parseNear(query, nearRaw);
         const [latField, lngField] = cfg.geo;
-        const reachIndex = Number(params.page ?? 1) * Number(params.pageSize ?? 50);
+        const reachIndex = Math.min(MAX_ROWS, Number(params.page ?? 1) * Number(params.pageSize ?? 50));
         const isPoint = { $and: [{ $isNumber: '$' + latField }, { $isNumber: '$' + lngField }] };
-        // A row without a numeric position ranks first in the store and is always a candidate.
-        const reach = { $cond: [isPoint, approxDistance(lat, lng, latField, lngField), null] };
+        // The store sorts null first, so a row without a point gets a number.
+        const reach = { $cond: [isPoint, approxDistance(lat, lng, latField, lngField), NO_POINT_M] };
         const slimNear: Doc = { _id: 0, [key]: 1, [latField]: 1, [lngField]: 1, _reach: 1 };
         for (const k of sortKeys) if (k.kind !== 'relevance' && k.kind !== 'distance') slimNear[k.field] = 1;
-        let candidates: Doc[] = [];
-        let total = 0;
-        for (let limit = reachIndex + 32;; limit *= 2) {
-            // The ranked rows and the count from one read, so a row projected meanwhile is in both or neither.
-            const [read] = await collection.aggregate([
-                { $match: filter },
-                {
-                    $facet: {
-                        ranked: [{ $addFields: { _reach: reach } }, { $sort: { _reach: 1 } }, { $limit: limit }, {
-                            $project: slimNear,
-                        }],
-                        total: [{ $count: 'n' }],
-                    },
-                },
+        const nearest = async (limit: number): Promise<{ ranked: Doc[]; total: number }> => {
+            const measured = [{ $match: filter }, { $addFields: { _reach: reach } }];
+            const read = limit > ONE_LIST_ROWS ? null : await counted(collection, measured.slice(0, 1), [
+                ...measured.slice(1),
+                { $sort: { _reach: 1 } },
+                { $limit: limit },
+                { $project: slimNear },
+            ]);
+            if (read !== null) return { ranked: read.items, total: read.total };
+            // Every row carries the count, since the store cannot hold a list of this length at once.
+            const count = { $count: {}, window: { documents: ['unbounded', 'unbounded'] } };
+            const ranked = await collection.aggregate([
+                ...measured,
+                { $project: slimNear },
+                { $setWindowFields: { sortBy: { _reach: 1 }, output: { _total: count } } },
+                { $limit: limit },
             ]).toArray();
-            const ranked: Doc[] = read?.ranked ?? [];
-            total = read?.total[0]?.n ?? 0;
-            const placed = ranked.filter((r) => r._reach !== null);
-            const cut = placed.length >= reachIndex ? Number(placed[reachIndex - 1]._reach) + 2 : Infinity;
-            if (ranked.length < limit || Number(ranked[ranked.length - 1]._reach) > cut) {
-                candidates = ranked.filter((r) => r._reach === null || r._reach <= cut);
-                break;
+            return { ranked, total: Number(ranked[0]?._total ?? 0) };
+        };
+        const ranking = async (): Promise<{ near: Doc[]; total: number }> => {
+            for (let limit = reachIndex + 32;; limit *= 2) {
+                // The ranked rows and the count from one read, so a row projected meanwhile is in both or neither.
+                const { ranked, total } = await nearest(limit);
+                const cut = ranked.length >= reachIndex ? Number(ranked[reachIndex - 1]._reach) + 2 : Infinity;
+                if (ranked.length < limit || Number(ranked[ranked.length - 1]._reach) > cut) {
+                    return { near: ranked.filter((r) => r._reach <= cut), total };
+                }
             }
-        }
-        const answer = await withFacets(search(cfg, query, params, candidates, {}, sortKeys, key, null));
+        };
+        const [{ near, total }, counts] = await Promise.all([ranking(), facets()]);
+        const answer = withFacets(search(cfg, query, params, near, {}, sortKeys, key, null), counts);
 
         return wholePage({ ...answer, total }, filter);
     }
@@ -894,7 +942,7 @@ export const run = async (
         const [stored, branchTexts] = await Promise.all([
             wordStore !== null
                 ? vocabularyWords(wordStore)
-                : Promise.all(wordPaths(cfg).map((path) => distinct(collection, path))).then((lists) => lists.flat()),
+                : everyWord(collection, wordPaths(cfg)).then((words) => [...words]),
             Promise.all((cfg.branchFields ?? []).map((f) => distinct(collection, f))).then((lists) => lists.flat()),
         ]);
         const known = vocabularyOf(cfg, stored, branchTexts);
@@ -922,20 +970,23 @@ export const run = async (
     if (nearRaw !== null && cfg.geo !== null) cfg.geo.forEach((f) => (slim[f] = 1));
     if (!blank) cfg.facets.forEach((f) => (slim[f] = 1));
 
-    const rows: Doc[] = await candidates(collection, words, filter, slim);
-    const facetRows: Record<string, Doc[]> = {};
-    if (!blank) {
-        for (const facet of cfg.facets) {
-            const own = mongoFilter(constraints, params, facet);
-            facetRows[facet] = JSON.stringify(own) === JSON.stringify(filter)
-                ? rows
-                : await candidates(collection, words, own, { _id: 0, [facet]: 1, ...wordFields });
-        }
-    }
-
+    const facetDocs = (facet: string): Promise<Doc[]> | null => {
+        const own = mongoFilter(constraints, params, facet);
+        return JSON.stringify(own) === JSON.stringify(filter)
+            ? null
+            : candidates(collection, words, own, { _id: 0, [facet]: 1, ...wordFields });
+    };
+    const [rows, facetLists, counts] = await Promise.all([
+        candidates(collection, words, filter, slim),
+        Promise.all(blank ? [] : cfg.facets.map(facetDocs)),
+        blank ? facets() : [],
+    ]);
+    const facetRows: Record<string, Doc[]> = blank
+        ? {}
+        : Object.fromEntries(cfg.facets.map((f, i) => [f, facetLists[i] ?? rows]));
     const answer = search(cfg, query, params, rows, facetRows, sortKeys, key, vocabulary);
 
-    return wholePage(blank ? await withFacets(answer) : answer, both(words, filter));
+    return wholePage(blank ? withFacets(answer, counts) : answer, both(words, filter));
 };
 
 /** The haversine distance in meters as a store expression, unrounded, for ranking candidates only. */

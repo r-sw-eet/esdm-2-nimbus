@@ -5,7 +5,8 @@ import { assertEquals } from '@std/assert';
 import { createModel } from '../src/model/modelFactory.ts';
 import { planBoundary } from '../src/model/boundaryPlan.ts';
 import { planProcessManager } from '../src/model/pmPlan.ts';
-import { parseFeel, validateFeel } from '../src/feel/feel.ts';
+import { parseFeel } from '../src/feel/feel.ts';
+import { validateFeel } from './feelScope.ts';
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import type { Boundary, ProcessManager } from '../src/model/types.ts';
 
