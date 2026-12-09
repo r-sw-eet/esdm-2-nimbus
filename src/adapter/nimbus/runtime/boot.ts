@@ -5,9 +5,9 @@ import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
-import { probe as probeEventStore } from '../eventstore/store.ts';
+import { prepare as prepareEventStore, probe as probeEventStore } from '../eventstore/store.ts';
 import { doesNotResolve, Misconfigured } from './errors.ts';
-import { delay, describe, isMisconfigured, sleep } from './failure.ts';
+import { classify, delay, describe, DETERMINISTIC_ATTEMPTS, isMisconfigured, sleep } from './failure.ts';
 
 export const ROLES = ['api', 'worker', 'all'] as const;
 export type Role = typeof ROLES[number];
@@ -49,8 +49,9 @@ export const probeReadStore = async (): Promise<void> => {
     await db.listCollections({}, { nameOnly: true }).toArray();
 };
 
-/** Runs a boot step until it passes; a configuration error ends the process (exit 78). */
-export const atBoot = async (name: string, step: () => Promise<void>): Promise<void> => {
+/** Runs a boot step until it passes. An outage is waited out, a configuration error exits 78, the third other one 1. */
+export const atBoot = async (name: string, step: () => void | Promise<void>): Promise<void> => {
+    let failures = 0;
     for (let attempt = 1;; attempt++) {
         try {
             await step();
@@ -60,6 +61,10 @@ export const atBoot = async (name: string, step: () => Promise<void>): Promise<v
                 console.error(`configuration error: ${name}: ${describe(error)}`);
                 process.exit(78);
             }
+            if (classify(error) !== 'transient' && ++failures >= DETERMINISTIC_ATTEMPTS) {
+                console.error(`boot failed: ${name}: ${describe(error)}`);
+                process.exit(1);
+            }
             getLogger().warn({ message: `Waiting for ${name} (${attempt}): ${describe(error)}` });
             await sleep(delay(attempt));
         }
@@ -68,6 +73,7 @@ export const atBoot = async (name: string, step: () => Promise<void>): Promise<v
 
 /** Probes every store until it answers; a configuration error ends the process (exit 78). */
 export const probeStores = async (): Promise<void> => {
+    await atBoot('eventStore', prepareEventStore);
     await atBoot('eventStore', probeEventStore);
     await atBoot('readStore', probeReadStore);
 };

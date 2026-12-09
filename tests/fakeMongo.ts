@@ -104,6 +104,8 @@ export const evaluate = (doc: Doc, expr: unknown, vars: Doc = {}): unknown => {
             return value == null ? null : String(value);
         }
         // Like the store: values of different types are different values, 3 is not "3".
+        case '$concatArrays':
+            return (arg as unknown[]).flatMap((list) => ev(list) as unknown[]);
         case '$setUnion':
             return [...new Set((arg as unknown[]).flatMap((list) => ev(list) as unknown[]))];
         case '$map':
@@ -190,8 +192,15 @@ export class FakeCollection {
             const values = plain(value) && '$each' in value ? value.$each as unknown[] : [value];
             doc[key] = [...(doc[key] ?? []), ...clone(values)];
         }
+        for (const [key, value] of Object.entries(update.$addToSet ?? {})) {
+            const held = (doc[key] ?? []) as unknown[];
+            if (!held.some((item) => same(item, value))) doc[key] = [...held, clone(value)];
+        }
         for (const [key, cond] of Object.entries(update.$pull ?? {})) {
-            doc[key] = (doc[key] as Doc[]).filter((item) => !matches(item, cond as Doc));
+            if (doc[key] === undefined) continue;
+            doc[key] = (doc[key] as unknown[]).filter((item) =>
+                plain(item) ? !matches(item, cond as Doc) : !matches({ item }, { item: cond })
+            );
         }
         return JSON.stringify(doc) !== before;
     }
@@ -231,7 +240,13 @@ export class FakeCollection {
     }
 
     find(filter: Doc, options?: FindOptions) {
-        return { toArray: () => this.turn('find', () => this.found(filter, options)) };
+        const toArray = () => this.turn('find', () => this.found(filter, options));
+        return {
+            toArray,
+            async *[Symbol.asyncIterator]() {
+                yield* await toArray();
+            },
+        };
     }
 
     findOne(filter: Doc, options?: FindOptions): Promise<Doc | null> {
@@ -341,8 +356,12 @@ const runStages = (rows: Doc[], pipeline: Doc[]): Doc[] => {
             const from = rows;
             rows = [Object.fromEntries(Object.entries(arg).map(([k, sub]) => [k, runStages(from, sub as Doc[])]))];
         } else if (op === '$unwind') {
-            const path = String(arg).slice(1);
-            rows = rows.flatMap((d) => (d[path] as unknown[]).map((v) => ({ ...d, [path]: v })));
+            const path = String(arg.path ?? arg).slice(1);
+            rows = rows.flatMap((d) => {
+                const { [path]: list, ...rest } = d;
+                if ((list as unknown[]).length === 0 && arg.preserveNullAndEmptyArrays === true) return [rest];
+                return (list as unknown[]).map((v) => ({ ...d, [path]: v }));
+            });
         } else if (op === '$group') {
             const groups = new Map<unknown, number>();
             for (const d of rows) {

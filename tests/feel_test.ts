@@ -1,6 +1,12 @@
-import { assertEquals, assertStringIncludes, assertThrows } from '@std/assert';
-import { compileFeelToTs } from '../src/adapter/nimbus/feelTs.ts';
-import { FeelError, parseFeel, validateFeel } from '../src/feel/feel.ts';
+import { assertEquals, assertThrows } from '@std/assert';
+import { compileFeel, GUARD_SCOPE } from '../src/adapter/nimbus/feelTs.ts';
+import * as feel from '../src/adapter/nimbus/runtime/feel.ts';
+import { FeelError, parseFeel } from '../src/feel/feel.ts';
+import { validateFeel } from './feelScope.ts';
+
+/** What the emitted code answers over a state. */
+const valueOf = (text: string, state: Record<string, unknown>): unknown =>
+    new Function('feel', 'state', 'return ' + compileFeel(parseFeel(text), GUARD_SCOPE))(feel, state);
 
 Deno.test('parses comparisons with clock functions', () => {
     assertEquals(parseFeel('validUntil >= today()'), {
@@ -44,16 +50,11 @@ Deno.test('validate binds identifiers against allowed fields', () => {
     assertEquals(validateFeel(ast, ['status']), ['unknown field "validUntil"']);
 });
 
-Deno.test('compiles to TypeScript over state', () => {
-    assertEquals(
-        compileFeelToTs(parseFeel('validUntil >= today()')),
-        '(state.validUntil! >= new Date().toISOString().slice(0, 10))',
-    );
-    assertEquals(
-        compileFeelToTs(parseFeel('status in ["sent"] or total != 0')),
-        "(['sent'].includes((state.status ?? '')) || (state.total! !== 0))",
-    );
-    assertEquals(compileFeelToTs(parseFeel('paid = true')), '(state.paid! === true)');
+Deno.test('emitted code reads the state', () => {
+    assertEquals(valueOf('validUntil >= today()', { validUntil: '2999-01-01' }), true);
+    assertEquals(valueOf('validUntil >= today()', { validUntil: '2000-01-01' }), false);
+    assertEquals(valueOf('status in ["sent"] or total != 0', { status: 'sent', total: 0 }), true);
+    assertEquals(valueOf('status in ["sent"] or total != 0', { status: 'new', total: 0 }), false);
 });
 
 Deno.test('null is a literal, not a field name', () => {
@@ -87,14 +88,15 @@ Deno.test('membership stays membership', () => {
 Deno.test('arithmetic binds tighter than comparison, and * tighter than +', () => {
     assertEquals(parseFeel('x = 1 + 2 * 3'), parseFeel('x = 1 + (2 * 3)'));
     assertEquals(parseFeel('a - b > 1').t, 'bin');
-    assertEquals(compileFeelToTs(parseFeel('amount * qty >= 5000')), '((state.amount! * state.qty!) >= 5000)');
+    assertEquals(valueOf('amount * qty >= 5000', { amount: 2500, qty: 2 }), true);
+    assertEquals(valueOf('amount * qty >= 5000', { amount: 2499, qty: 2 }), false);
 });
 
-Deno.test('a zero divisor yields NaN, so the guard is false rather than Infinity', () => {
-    assertEquals(
-        compileFeelToTs(parseFeel('total / count > 1')),
-        '((state.count! === 0 ? NaN : state.total! / state.count!) > 1)',
-    );
+Deno.test('a zero divisor never makes a guard hold', () => {
+    assertEquals(valueOf('total / count > 1', { total: 3, count: 1 }), true);
+    for (const text of ['total / count > 1', 'total / count < 1']) {
+        assertEquals(valueOf(text, { total: 3, count: 0 }), null, text);
+    }
 });
 
 Deno.test('the arithmetic gate rejects what the amendment says it should', () => {
@@ -112,23 +114,23 @@ Deno.test('conditionals parse, bind and compile', () => {
     const e = 'if quantity > 1 then amount * quantity >= 5000 else amount >= 99999';
 
     assertEquals(validateFeel(parseFeel(e), ['amount', 'quantity'], { amount: 'number', quantity: 'integer' }), []);
-    assertEquals(
-        compileFeelToTs(parseFeel(e)),
-        '((state.quantity! > 1) ? ((state.amount! * state.quantity!) >= 5000) : (state.amount! >= 99999))',
-    );
+    assertEquals(valueOf(e, { quantity: 2, amount: 2500 }), true);
+    assertEquals(valueOf(e, { quantity: 1, amount: 2500 }), false);
     assertThrows(() => parseFeel('if a then b'), FeelError);
 });
 
 Deno.test('equality compares by type, never loosely', () => {
-    assertEquals(compileFeelToTs(parseFeel('paid = true')), '(state.paid! === true)');
-    assertEquals(compileFeelToTs(parseFeel('paid != false')), '(state.paid! !== false)');
-    assertEquals(compileFeelToTs(parseFeel('cancelledAt = null')), '(state.cancelledAt! === null)');
-    assertEquals(compileFeelToTs(parseFeel('cancelledAt != null')), '(state.cancelledAt! !== null)');
-    assertEquals(compileFeelToTs(parseFeel('label = "sent"')), "(state.label! === 'sent')");
+    assertEquals(valueOf('paid = true', { paid: true }), true);
+    assertEquals(valueOf('paid = true', { paid: 1 }), null);
+    assertEquals(valueOf('paid != false', { paid: true }), true);
+    assertEquals(valueOf('cancelledAt = null', { cancelledAt: null }), true);
+    assertEquals(valueOf('cancelledAt != null', { cancelledAt: '' }), true);
+    assertEquals(valueOf('label = "sent"', { label: 'sent' }), true);
 });
 
-Deno.test('unary minus compiles', () => {
-    assertEquals(compileFeelToTs(parseFeel('-amount > 1')), '(-(state.amount!) > 1)');
+Deno.test('unary minus negates a field', () => {
+    assertEquals(valueOf('-amount > 1', { amount: -2 }), true);
+    assertEquals(valueOf('-amount > 1', { amount: 2 }), false);
 });
 
 Deno.test('calls carry arguments and their arity is checked', () => {
@@ -139,15 +141,17 @@ Deno.test('calls carry arguments and their arity is checked', () => {
 });
 
 Deno.test('date arithmetic is a shift, not a sum', () => {
-    // a duration is a literal, so its day count is computed at generation time: two weeks is 14
-    assertStringIncludes(compileFeelToTs(parseFeel('validUntil + duration("P2W") >= today()')), '(14) * 86400000');
-    assertThrows(() => compileFeelToTs(parseFeel('validUntil + duration("P1M") >= today()')));
+    const text = 'validUntil + duration("P2W") = date("2026-01-15")';
+    assertEquals(valueOf(text, { validUntil: '2026-01-01' }), true);
+    assertEquals(valueOf(text, { validUntil: '2026-01-02' }), false);
 });
 
 Deno.test('collections and paths compile, and the quantifier variable is scoped', () => {
-    assertEquals(compileFeelToTs(parseFeel('count(tags) >= 1')), '((state.tags! ?? []).length >= 1)');
-    assertStringIncludes(compileFeelToTs(parseFeel('every t in tags satisfies t != ""')), '.every((t) =>');
-    assertEquals(compileFeelToTs(parseFeel('customer.name = "ada"')), '((state.customer! ?? {})["name"] === \'ada\')');
+    assertEquals(valueOf('count(tags) >= 1', { tags: ['a'] }), true);
+    assertEquals(valueOf('count(tags) >= 1', { tags: [] }), false);
+    assertEquals(valueOf('every t in tags satisfies t != ""', { tags: ['a', 'b'] }), true);
+    assertEquals(valueOf('every t in tags satisfies t != ""', { tags: ['a', ''] }), false);
+    assertEquals(valueOf('customer.name = "ada"', { customer: { name: 'ada' } }), true);
 
     assertEquals(validateFeel(parseFeel('every t in tags satisfies t != ""'), ['tags']), []);
     assertEquals(validateFeel(parseFeel('some t in tags satisfies u = 1'), ['tags']), ['unknown field "u"']);

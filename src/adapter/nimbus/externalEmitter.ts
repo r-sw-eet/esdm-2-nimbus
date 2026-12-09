@@ -1,6 +1,6 @@
 import type { CallPlan, HandlerPlan, RoutePlan, SystemPlan, WiringPlan } from '../../model/wiring.ts';
 import { camel, snake } from '../../support/str.ts';
-import { compilePm } from './pmEmitter.ts';
+import { compileFeel, compilePredicate, feelImport, mappedField, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
 
 /** Emission of external systems (proposal 0010) for the Nimbus targets. */
@@ -12,45 +12,58 @@ export const EXTERNAL_ROUTES_PATH = 'src/external/routes.ts';
 export const externalRuntimeSource = (): string =>
     Deno.readTextFileSync(new URL('./runtime/external.ts', import.meta.url));
 
-const callFn = (capability: string) => camel(capability);
+/** The function of a call: the name of its capability, with the system in front when two systems share it. */
+const callFn = (plan: WiringPlan, system: string, capability: string): string =>
+    camel(
+        plan.systems.some((s) =>
+                s.name !== system && [...s.calls.map((c) => c.capability), ...s.stubs].includes(capability)
+            )
+            ? system + '-' + capability
+            : capability,
+    );
 
 const CASTS: Record<string, string> = { integer: 'asInt', number: 'asNumber', string: 'asString', boolean: 'asBool' };
 
+const CALL_ROOTS: Scope = (name) => name === 'event' || name === 'command' ? name : undefined;
+
 const bodyValue = (field: CallPlan['body'][number]): string => {
-    const raw = field.from === null ? JSON.stringify(field.value) : compilePm(field.from, [], ['event', 'command']);
+    const raw = field.from === null ? JSON.stringify(field.value) : compileFeel(field.from, CALL_ROOTS);
     const cast = CASTS[field.type];
     return field.from === null || cast === undefined ? raw : `${cast}(${raw})`;
 };
 
-const systemBlock = (system: SystemPlan): string[] => {
+const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
     const lines: string[] = [];
     for (const call of system.calls) {
         const path = call.path.replace(
             /\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-            '${encodeURIComponent(String(params[' + "'$1'" + "] ?? ''))}",
+            (_hole, name: string) =>
+                '${segment(' + q(name) + ', ' + bodyValue(call.params.find((p) => p.name === name)!) + ')}',
         );
         const values = call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`);
-        const reads = (root: string) => values.some((v) => v.includes(`${root}[`)) || path.includes(`${root}[`);
+        const reads = (root: string) =>
+            [...values, path].some((v) => new RegExp(`\\b${root}\\b`).test(v.replace(/'[^']*'/g, '')));
         lines.push(
             '',
             `/** ${system.name} ${call.capability}: ${call.method} ${call.path}. */`,
             `export const ${
-                callFn(call.capability)
-            } = (input: { event?: Rec; command?: Rec; params?: Rec; key?: string }) => {`,
-            ...['event', 'command', 'params'].filter(reads).map((root) => `    const ${root} = input.${root} ?? {};`),
+                callFn(plan, system.name, call.capability)
+            } = (input: { event?: Rec; command?: Rec; key?: string }) => {`,
+            ...['event', 'command'].filter(reads).map((root) => `    const ${root} = input.${root} ?? {};`),
             '    return send(',
             '        {',
             `            system: ${q(system.name)},`,
             `            capability: ${q(call.capability)},`,
             `            method: ${q(call.method)},`,
+            `            path: ${q(call.path)},`,
             `            url: baseUrl(${q(system.baseEnv)}, ${q(system.baseUrl)}) + \`${path}\`,`,
+            `            baseEnv: ${q(system.baseEnv)},`,
             `            auth: ${system.auth === null ? 'null' : JSON.stringify(system.auth)},`,
             `            times: ${call.times},`,
             `            backoffMs: ${call.backoffMs},`,
+            `            logResponse: ${call.logResponse},`,
             '        },',
-            '        {',
-            ...values,
-            '        },',
+            ...(['GET', 'HEAD'].includes(call.method) ? ['        null,'] : ['        {', ...values, '        },']),
             '        input.key,',
             '    );',
             '};',
@@ -60,8 +73,8 @@ const systemBlock = (system: SystemPlan): string[] => {
         lines.push(
             '',
             `export const ${
-                callFn(stub)
-            } = (_input: { event?: Rec; command?: Rec; params?: Rec; key?: string }): Promise<number> => {`,
+                callFn(plan, system.name, stub)
+            } = (_input: { event?: Rec; command?: Rec; key?: string }): Promise<number> => {`,
             `    throw new NotWired(${
                 q(`${system.name}.${stub} is not wired: declare a call in external-systems/outbound/${system.name}.yaml`)
             });`,
@@ -73,16 +86,22 @@ const systemBlock = (system: SystemPlan): string[] => {
 
 /** One typed function per outbound call, a throwing stub per unwired capability. */
 export const externalCalls = (plan: WiringPlan): string => {
-    const body = plan.systems.flatMap(systemBlock);
+    const body = plan.systems.flatMap((system) => systemBlock(plan, system));
     const used = ['Rec'];
     if (plan.systems.some((s) => s.calls.length > 0)) used.push('baseUrl', 'send');
+    if (body.some((l) => l.includes('segment('))) used.push('segment');
     for (const cast of Object.values(CASTS)) if (body.some((l) => l.includes(cast + '('))) used.push(cast);
     if (plan.systems.some((s) => s.stubs.length > 0)) used.push('NotWired');
-    return [`import { ${used.sort().join(', ')} } from './runtime.ts';`, ...body].join('\n') + '\n';
+    return [
+        ...feelImport(body.join('\n'), '../shared/feel.ts'),
+        `import { ${used.sort().join(', ')} } from './runtime.ts';`,
+        ...body,
+    ].join('\n') + '\n';
 };
 
 /** The handler of one event-handler: its calls run after the event is stored. */
 export const externalHandler = (
+    plan: WiringPlan,
     handler: HandlerPlan,
     store: { imports: string[]; eventVar: string; eventType: string; toNimbus: string },
 ): string => {
@@ -90,9 +109,20 @@ export const externalHandler = (
     const lines = [
         ...store.imports,
         "import { causationId } from '../../shared/reaction.ts';",
-        `import { ${[...new Set(handler.calls.map((c) => callFn(c.capability)))].join(', ')} } from '../calls.ts';`,
-        "import { Rec, runEffects } from '../runtime.ts';",
+        `import { ${
+            [...new Set(handler.calls.map((c) => callFn(plan, c.system, c.capability)))].join(', ')
+        } } from '../calls.ts';`,
+        `import { Rec, runEffects${handler.constraints.length > 0 ? ', skipped' : ''} } from '../runtime.ts';`,
         '',
+        ...(handler.constraints.length === 0 ? [] : [
+            'const CONSTRAINTS: { name: string; holds: (data: Rec) => boolean }[] = [',
+            ...handler.constraints.map((c) =>
+                `    { name: ${q(c.name)}, holds: (data) => ${
+                    compilePredicate(c.node, (name) => `data[${q(name)}]`)
+                } },`
+            ),
+            '];',
+        ]),
         `const EVENTS = ${JSON.stringify(handler.eventTypes)};`,
         `const SUBSCRIPTION = ${q('handler_' + snake(handler.name) + '_1')};`,
         '',
@@ -103,27 +133,40 @@ export const externalHandler = (
         '        return;',
         '    }',
         '    const data = (event.data ?? {}) as Rec;',
+        ...(handler.constraints.length === 0 ? [] : [
+            '    const broken = CONSTRAINTS.find(({ holds }) => !holds(data));',
+            '    if (broken !== undefined) {',
+            `        return skipped(${q(handler.name)}, event.id, broken.name);`,
+            '    }',
+        ]),
         // The receiver sees the same key when the event is handled again, so a call takes effect once.
         `    await runEffects(${q(handler.name)}, [`,
         ...handler.calls.map((c, index) =>
             `        () => ${
-                callFn(c.capability)
+                callFn(plan, c.system, c.capability)
             }({ event: data, key: causationId(SUBSCRIPTION, event.id, ${index}) }),`
         ),
         '    ]);',
         '};',
     ];
+    lines.unshift(...feelImport(lines.join('\n'), '../../shared/feel.ts'));
     return lines.join('\n') + '\n';
 };
 
 const routeBlock = (route: RoutePlan, source: string): string[] => {
     const constName = snake(route.command.name).toUpperCase() + '_COMMAND_TYPE';
-    const payload = [...route.payload].map(([k, v]) => `            ${q(k)}: ${compilePm(v, [], [], 'body')},`);
+    const payload = [...route.payload].map(([k, v]) =>
+        '            ' + mappedField(
+            k,
+            compileFeel(v, (name) => `body[${q(name)}]`),
+            route.command.data.field(k),
+        ) + ','
+    );
     return [
         '',
         `// ${route.system} ${route.capability}: one route, one command; the outside never writes an event.`,
         `httpWebhookRouter.post(${q(route.path)}, async (c) => {`,
-        '    const raw = new Uint8Array(await c.req.arrayBuffer());',
+        '    const raw = await rawBody(c);',
         `    if (!(await signatureOk(${q(route.token.kind)}, ${q(route.token.env)}, c.req.header(${
             q(route.token.header)
         }), raw))) {`,
@@ -132,14 +175,9 @@ const routeBlock = (route: RoutePlan, source: string): string[] => {
         '            401,',
         '        );',
         '    }',
-        '    let body: Rec;',
-        '    try {',
-        '        body = JSON.parse(new TextDecoder().decode(raw) || "{}");',
-        '    } catch {',
-        "        throw new InvalidInputException('the body must be a JSON object');",
-        '    }',
+        '    const body = parseBody(raw);',
         "    if (body === null || typeof body !== 'object' || Array.isArray(body)) {",
-        "        throw new InvalidInputException('the body must be a JSON object');",
+        "        throw new InvalidInputException('the body must be a JSON object', { errorCode: 'INVALID_INPUT' });",
         '    }',
         ...(route.idempotent
             ? [
@@ -157,6 +195,8 @@ const routeBlock = (route: RoutePlan, source: string): string[] => {
         '        data: {',
         ...payload,
         '        },',
+        '        ...DOOR,',
+        ...(route.idempotent ? ['        causationid: inboundCausation(key),'] : []),
         '    }));',
         '    const answer = (result ?? {}) as Rec;',
         ...(route.idempotent ? ['    await remember(key, answer);'] : []),
@@ -178,7 +218,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
         );
     }
     const idempotent = plan.routes.some((r) => r.idempotent);
-    const runtime = ['Rec', 'signatureOk', ...(idempotent ? ['fingerprint'] : [])].sort();
+    const runtime = ['Rec', 'signatureOk', ...(idempotent ? ['fingerprint', 'inboundCausation'] : [])].sort();
     const lines = [
         "import { createCommand, getRouter, InvalidInputException } from '@nimbus-cqrs/core';",
         "import { getCorrelationId } from '@nimbus-cqrs/hono';",
@@ -189,6 +229,8 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
             ]
             : []),
         "import { Hono } from 'hono';",
+        "import { DOOR } from '../shared/door.ts';",
+        "import { parseBody, rawBody } from '../write/body.ts';",
         `import { ${runtime.join(', ')} } from './runtime.ts';`,
         ...[...imports].map(([path, names]) => `import { ${[...names].join(', ')} } from '${path}';`),
         '',
@@ -197,7 +239,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
     if (idempotent) {
         lines.push(
             '',
-            '// A repeated identical call answers from here, without a second command.',
+            '// The fast way for a repeated identical call; without it the event store still knows the command.',
             'const calls = async (name: string) => {',
             "    const env = getEnv({ variables: ['MONGO_DB'] });",
             '    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);',
@@ -217,6 +259,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
     }
     for (const route of plan.routes) lines.push(...routeBlock(route, source));
     lines.push('', 'export default httpWebhookRouter;');
+    lines.unshift(...feelImport(lines.join('\n'), '../shared/feel.ts'));
     return lines.join('\n') + '\n';
 };
 

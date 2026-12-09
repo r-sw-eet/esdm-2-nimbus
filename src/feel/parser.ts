@@ -4,8 +4,9 @@ export type FeelNode =
     | { t: 'or'; l: FeelNode; r: FeelNode }
     | { t: 'and'; l: FeelNode; r: FeelNode }
     | { t: 'not'; e: FeelNode }
-    | { t: 'bin'; op: string; l: FeelNode; r: FeelNode }
-    | { t: 'in'; e: FeelNode; list: FeelNode[] }
+    // `time`, which the check sets: a side is a date or a date-time, so the two are compared as instants.
+    | { t: 'bin'; op: string; l: FeelNode; r: FeelNode; time?: boolean }
+    | { t: 'in'; e: FeelNode; list: FeelNode[]; time?: boolean }
     | { t: 'id'; name: string }
     | { t: 'str'; v: string }
     | { t: 'num'; v: number }
@@ -21,9 +22,10 @@ export type FeelNode =
     // `every x in xs satisfies p` and its `some` twin.
     | { t: 'quant'; every: boolean; variable: string; collection: FeelNode; predicate: FeelNode }
     // Arguments are what make date, duration, `starts with` and contains expressible at all.
-    | { t: 'call'; fn: string; args: FeelNode[] }
-    // `events[type = "registered"]`: the items of a list for which the condition holds (0007 §2).
-    | { t: 'filter'; list: FeelNode; cond: FeelNode };
+    | { t: 'call'; fn: string; args: FeelNode[]; time?: boolean }
+    // `lines[qty > 1]`: the items of a list for which the condition holds. `names` are the properties of
+    // the item, which the check sets from the schema.
+    | { t: 'filter'; list: FeelNode; cond: FeelNode; names?: string[] };
 
 const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum'];
 
@@ -71,7 +73,7 @@ class Parser {
     private isKeyword(keyword: string): boolean {
         const token = this.peek();
 
-        return token.type === 'name' && token.value.toLowerCase() === keyword;
+        return token.type === 'name' && token.value === keyword;
     }
 
     private eat(value: string): void {
@@ -223,22 +225,22 @@ class Parser {
     }
 
     /** Returns the function name if this token (plus maybe the next) starts a supported call. */
-    private twoWordFunction(lower: string): string | null {
+    private functionName(name: string): string | null {
         if (
-            (lower === 'starts' || lower === 'ends') &&
-            this.tokens[this.i + 1]?.value.toLowerCase() === 'with' &&
+            (name === 'starts' || name === 'ends') &&
+            this.tokens[this.i + 1]?.value === 'with' &&
             this.tokens[this.i + 2]?.value === '('
         ) {
-            return `${lower} with`;
+            return `${name} with`;
         }
         if (
-            lower === 'list' && this.tokens[this.i + 1]?.value.toLowerCase() === 'contains' &&
+            name === 'list' && this.tokens[this.i + 1]?.value === 'contains' &&
             this.tokens[this.i + 2]?.value === '('
         ) {
             return 'list contains';
         }
-        if (FUNCTIONS.includes(lower) && this.tokens[this.i + 1]?.value === '(') {
-            return lower;
+        if (FUNCTIONS.includes(name) && this.tokens[this.i + 1]?.value === '(') {
+            return name;
         }
 
         return null;
@@ -333,22 +335,21 @@ class Parser {
 
         if (token.type === 'name') {
             const name = token.value;
-            const lower = name.toLowerCase();
 
-            if (lower === 'null') {
+            if (name === 'null') {
                 this.advance();
 
                 return { t: 'null' };
             }
 
-            if (lower === 'true' || lower === 'false') {
+            if (name === 'true' || name === 'false') {
                 this.advance();
 
-                return { t: 'bool', v: lower === 'true' };
+                return { t: 'bool', v: name === 'true' };
             }
 
             // FEEL spells some function names with a space, so the name is up to two tokens.
-            const fn = this.twoWordFunction(lower);
+            const fn = this.functionName(name);
             if (fn !== null) {
                 this.advance();
                 if (fn.includes(' ')) {
@@ -358,12 +359,12 @@ class Parser {
                 return { t: 'call', fn, args: this.arguments() };
             }
 
-            if (lower === 'today' || lower === 'now') {
+            if (name === 'today' || name === 'now') {
                 this.advance();
                 this.eat('(');
                 this.eat(')');
 
-                return { t: 'call', fn: lower, args: [] };
+                return { t: 'call', fn: name, args: [] };
             }
 
             this.advance();

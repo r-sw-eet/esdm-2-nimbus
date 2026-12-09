@@ -24,7 +24,7 @@ Deno.test('0007: the users boundary plans one clause per consulted event, keyed 
     const result = planBoundary(model.boundaries[0], model);
     assertEquals(result.errors, []);
     const plan = result.plan!;
-    assertEquals(plan.keys, ['email']);
+    assertEquals(plan.keys.map((k) => k.name), ['email']);
     for (const consult of plan.consults) {
         assert(consult.conjuncts.every((clause) => clause.some((c) => c.field === 'email' && c.key === 'email')));
     }
@@ -79,7 +79,7 @@ Deno.test('0010: the lint refuses a wrong side, a secret value and an incomplete
     const errors = planWiring(model).errors.join('\n');
     assert(errors.includes('E1'));
     assert(errors.includes('E3'));
-    assert(errors.includes('E4') && errors.includes('misses amount'));
+    assert(errors.includes('E4') && errors.includes('misses "amount"'));
 });
 
 // Catches a route that builds the command before checking the token, or a call that ignores retry.
@@ -87,7 +87,7 @@ Deno.test('0010: the route checks the token first; the call carries the declared
     const plan = planWiring(await withWiring('external-systems')).plan!;
     const routes = externalRoutes(plan, 'https://example.test');
     assert(routes.indexOf('signatureOk(') < routes.indexOf('createCommand('));
-    assert(routes.includes("(body['paymentId'] ?? null)"));
+    assert(routes.includes("'id': body['paymentId'],"));
     const calls = externalCalls(plan);
     assert(calls.includes('times: 3,') && calls.includes('backoffMs: 2000,'));
     assert(calls.includes("baseUrl('POSTBOX_BASE_URL', 'https://api.postbox.com/v3')"));

@@ -1,81 +1,61 @@
-// 0001 "esdm lint rules this enables": the rule set over a resolved aggregate state machine.
-// The core `esdm lint` sees raw files only, so the generator runs these on the resolved model.
+// The rules of proposal 0001 over a resolved aggregate. `esdm lint` sees raw files only, so the generator runs them;
+// the checks of the document itself (E1, E7, E9 for two machines, E10) sit in the model factory.
 
-import type { Aggregate, StateMachine } from '../model/types.ts';
+import type { Aggregate, Findings, StateMachine } from '../model/types.ts';
 
-/** One rule violation: `0001 <severity> <message>`. */
-export const stateMachineRuleErrors = (
-    aggregate: Aggregate,
-    machine: StateMachine,
-): string[] => {
-    const errors: string[] = [];
-    const warnings: string[] = [];
-    const at = (severity: string, message: string) =>
-        `0001 ${severity} ${machine.aggregate}.${aggregate.name}: ${message}`;
-    const where = machine.boundedContext === 'default' ? '' : ` in ${machine.boundedContext}`;
+const duplicates = (names: string[]): string[] => [...new Set(names.filter((n, i) => names.indexOf(n) !== i))];
 
-    const stateNames = machine.stateNames();
-    const eventNames = aggregate.events.map((e) => e.name);
-    const commandNames = aggregate.commands.map((c) => c.name);
+export const stateMachineFindings = (aggregate: Aggregate, machine: StateMachine): Findings => {
+    const findings: Findings = { errors: [], warnings: [] };
+    const at = (code: string, message: string) => `0001 ${code}: state machine "${machine.name}": ${message}`;
+    const fail = (code: string, message: string) => findings.errors.push(at(code, message));
 
-    if (!stateNames.includes(machine.initial)) {
-        errors.push(at('error', `initial state "${machine.initial}" is not declared${where}`));
+    const states = machine.stateNames();
+    const finals = machine.states.filter((s) => s.final).map((s) => s.name);
+    const moves = machine.transitions.map((t) => t.event);
+
+    for (const event of [...moves, ...machine.neutral]) {
+        if (aggregate.event(event) === null) fail('E2', `"${event}" is not an event of "${aggregate.name}"`);
     }
-
+    for (const { command } of machine.admits) {
+        if (!aggregate.commands.some((c) => c.name === command)) {
+            fail('E3', `"${command}" is not a command of "${aggregate.name}"`);
+        }
+    }
+    if (!states.includes(machine.initial)) fail('E4', `the initial state "${machine.initial}" is not declared`);
     for (const transition of machine.transitions) {
-        if (!eventNames.includes(transition.event)) {
-            errors.push(at('error', `transition "on: ${transition.event}" names an event the aggregate does not emit`));
-        }
-        if (!stateNames.includes(transition.to)) {
-            errors.push(
-                at('error', `transition "on: ${transition.event}" targets undeclared state "${transition.to}"`),
-            );
+        if (!states.includes(transition.to)) {
+            fail('E4', `the transition on "${transition.event}" leads to the undeclared state "${transition.to}"`);
         }
     }
-
-    const finalStates = machine.states.filter((s) => s.final).map((s) => s.name);
+    const creates = aggregate.commands.filter((c) => c.lifecycle === 'create').map((c) => c.name);
     for (const admit of machine.admits) {
-        if (!commandNames.includes(admit.command)) {
-            errors.push(at('error', `admit "${admit.command}" names a command the aggregate does not have`));
-        }
         for (const from of admit.from) {
-            if (!stateNames.includes(from)) {
-                errors.push(at('error', `admit "${admit.command}" starts from undeclared state "${from}"`));
-            }
-            if (finalStates.includes(from)) {
-                errors.push(at('error', `admit "${admit.command}" starts from final state "${from}"`));
+            if (!states.includes(from)) fail('E4', `"${admit.command}" starts from the undeclared state "${from}"`);
+            if (finals.includes(from) && !creates.includes(admit.command)) {
+                fail('E5', `"${admit.command}" starts from the final state "${from}"`);
             }
         }
     }
+    const reachable = [machine.initial, ...machine.transitions.map((t) => t.to)];
+    for (const state of states.filter((s) => !reachable.includes(s))) {
+        fail('E6', `no transition leads to the state "${state}"`);
+    }
+    for (const event of duplicates(moves)) fail('E8', `"${event}" has more than one transition`);
+    for (const event of new Set(machine.neutral.filter((e) => moves.includes(e)))) {
+        fail('E8', `"${event}" is neutral and has a transition`);
+    }
+    for (const command of duplicates(machine.admits.map((a) => a.command))) {
+        fail('E9', `"${command}" stands under admits more than once`);
+    }
+    for (const state of duplicates(states)) fail('E9', `the state "${state}" is declared more than once`);
 
-    const reachable = new Set<string>([machine.initial, ...machine.transitions.map((t) => t.to)]);
-    for (const state of machine.states) {
-        if (!reachable.has(state.name)) {
-            errors.push(at('error', `state "${state.name}" is unreachable from "${machine.initial}"`));
+    for (const { name, lifecycle } of aggregate.events) {
+        // A creating event without a transition leads to the initial state.
+        if (lifecycle !== 'create' && !moves.includes(name) && !machine.neutral.includes(name)) {
+            findings.warnings.push(at('W1', `"${name}" has no transition and is not neutral`));
         }
     }
 
-    const emitted = new Set<string>();
-    for (const command of aggregate.commands) {
-        for (const event of command.publishes) emitted.add(event);
-    }
-    for (const event of aggregate.events) {
-        if (emitted.has(event.name) && !machine.transitions.some((t) => t.event === event.name)) {
-            warnings.push(
-                at('warning', `event "${event.name}" appears in no transition and is not declared state-neutral`),
-            );
-        }
-    }
-
-    const seen = new Map<string, number>();
-    for (const transition of machine.transitions) {
-        seen.set(transition.to, (seen.get(transition.to) ?? 0) + 1);
-    }
-    for (const [to, count] of seen) {
-        if (count > 1) {
-            warnings.push(at('warning', `${count} unconditional transitions target "${to}"`));
-        }
-    }
-
-    return [...errors, ...warnings];
+    return findings;
 };

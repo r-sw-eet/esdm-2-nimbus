@@ -31,7 +31,7 @@ const TARGETS: Target[] = [
         env: postgres === undefined || mongo === undefined ? null : { POSTGRES_URL: postgres, MONGO_URL: mongo },
         store: `const pg = await import('./src/eventstore/db.ts');
 pg.setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await pg.getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await pg.appends().call((sql) => sql.unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE'), 10_000);
 await pg.ensureEventStoreSchema();
 `,
         storeSpan: 'postgresql.writeEvents',
@@ -73,6 +73,8 @@ import { app } from './src/http.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const tag = crypto.randomUUID().slice(0, 8);
 const list = async (id: string) => {
     const response = await app.fetch(new Request('http://it/listing/list-company', {
@@ -141,9 +143,9 @@ failing = 3;
 await handleFeedEvent(def, 'test')(opened('thrice'));
 const halted = await doc('thrice');
 const repaired = await retryInstance('loan-watch', 'thrice');
-const end = Date.now() + 10_000;
+const end = Date.now() + 60_000;
 do {
-    await tick(def, 'test');
+    await tick(def, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
     await new Promise((r) => setTimeout(r, 100));
 } while (Date.now() < end && (await doc('thrice'))?.parked === true);
 const after = await doc('thrice');
@@ -178,8 +180,8 @@ await instances.insertOne({
 } as never);
 await instances.insertOne({ _id: 'idle', ...base, outbox: [] } as never);
 const listed = await haltedProcesses(['loan-watch']);
-await tick(loanWatchProcessManager, 'test');
-const end = Date.now() + 5_000;
+await tick(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
+const end = Date.now() + 60_000;
 while (Date.now() < end && sent.length === 0) await new Promise((r) => setTimeout(r, 50));
 const dispatched = [...sent];
 await handleFeedEvent(loanWatchProcessManager, 'test')({
@@ -339,6 +341,8 @@ const { initQueryRouter } = await import('./src/read/queryRouter.ts');
 initMongoDB();
 initCommandRouter();
 initQueryRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const tag = crypto.randomUUID().slice(0, 8);
 const company = (slug: string, name: unknown = 'Firma') =>
     JSON.stringify({ slug, name, district: 'ML', branchCodes: [], listedOn: '2026-01-01' });

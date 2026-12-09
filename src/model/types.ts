@@ -34,7 +34,7 @@ const DELETE_VERBS = ['delete', 'remove', 'archive', 'close', 'cancel', 'discard
 export const lifecycleFromName = (name: string, annotation: string | null): Lifecycle => {
     if (annotation !== null) {
         if (annotation !== 'create' && annotation !== 'mutate' && annotation !== 'delete') {
-            throw new Error(`"${annotation}" is not a valid lifecycle`);
+            throw new Error(`${name}: "${annotation}" is not a valid lifecycle (create, mutate or delete)`);
         }
 
         return annotation;
@@ -130,7 +130,7 @@ export class Field {
  * for aggregate state, command/event data and read-model rows.
  */
 export class Schema implements Iterable<Field> {
-    constructor(readonly fields: Field[]) {}
+    constructor(readonly fields: Field[], readonly raw: Record<string, unknown> = {}) {}
 
     static fromRaw(raw: Record<string, unknown>): Schema {
         const properties = (raw['properties'] ?? {}) as Record<string, unknown>;
@@ -141,7 +141,7 @@ export class Schema implements Iterable<Field> {
             fields.push(buildField(name, definition, required.includes(name)));
         }
 
-        return new Schema(fields);
+        return new Schema(fields, raw);
     }
 
     field(name: string): Field | null {
@@ -178,6 +178,10 @@ export class Command {
         readonly data: Schema,
         readonly publishes: string[],
         readonly lifecycle: Lifecycle,
+        /** The boundary a command is bound to (0007 section 8); null for a command of an aggregate. */
+        readonly boundary: string | null = null,
+        /** The invariants that do not stop the command while they are broken already (0002). */
+        readonly allowedWhileBroken: string[] = [],
     ) {}
 
     primaryEvent(): string | null {
@@ -221,6 +225,9 @@ export class StateMachine {
         readonly states: State[],
         readonly transitions: Transition[],
         readonly admits: Admit[],
+        /** Events that leave the machine where it is. */
+        readonly neutral: string[] = [],
+        readonly name: string = '',
     ) {}
 
     /** Target state for an event, or null if the event is state-neutral. */
@@ -230,6 +237,13 @@ export class StateMachine {
 
     admitFor(command: string): Admit | null {
         return this.admits.find((a) => a.command === command) ?? null;
+    }
+
+    /** The states a command is allowed in: its `from`, or every state that is not final (0001 section 2). */
+    admittedIn(command: string): string[] {
+        const from = this.admitFor(command)?.from ?? [];
+
+        return from.length > 0 ? from : this.states.filter((s) => !s.final).map((s) => s.name);
     }
 
     stateNames(): string[] {
@@ -248,6 +262,9 @@ export class Aggregate {
         readonly state: Schema,
         public events: Event[] = [],
         public commands: Command[] = [],
+        readonly invariants: NamedRule[] = [],
+        /** The free-standing events of a context and the commands bound to its boundaries (0007 section 8). */
+        readonly free: boolean = false,
     ) {}
 
     /** State fields excluding the identity field. */
@@ -267,6 +284,7 @@ export class Aggregate {
 /** One entry of a read-model's `projections`: which event feeds the read model. */
 export class Projection {
     constructor(
+        readonly boundedContext: string,
         readonly aggregate: string,
         readonly event: string,
         readonly rule: string | null,
@@ -283,6 +301,11 @@ export class ReadModel {
         readonly projections: Projection[],
         readonly annotations: Record<string, string> = {},
     ) {}
+
+    /** The column that addresses a row: the identity, else the first one. */
+    get key(): string {
+        return (this.columns.fields.find((c) => c.isIdentity) ?? this.columns.fields[0])?.name ?? 'id';
+    }
 
     projectsEvent(event: string): boolean {
         return this.projections.some((p) => p.event === event);
@@ -312,6 +335,8 @@ export class NamedRule {
     constructor(
         readonly name: string,
         readonly rule: string,
+        /** Whether the rule is FEEL (0002); the others are prose. */
+        readonly feel: boolean = true,
     ) {}
 }
 
@@ -329,24 +354,16 @@ export class BoundedContext {
     }
 }
 
-/**
- * An ESDM `policy`: a stateless reaction that emits a command when an event
- * occurs — the cross-aggregate, often cross-context glue of an event-driven
- * system. Modeled here as a single handled event → single emitted command
- * (the common case); both ends reference core documents by name.
- */
+/** An ESDM `policy`: a stateless reaction that sends its commands for each event it handles (0005). */
 export class Policy {
     constructor(
         readonly name: string,
         readonly domain: string,
-        readonly handleContext: string,
-        readonly handleAggregate: string,
-        readonly handleEvent: string,
-        readonly emitContext: string,
-        readonly emitAggregate: string,
-        readonly emitCommand: string,
-        /** Raw `esdm-extensions.io/mapping` (proposal 0005); empty = the default convention. */
+        readonly handles: EventRef[],
+        readonly emits: CommandRef[],
+        /** Raw mapping (0005), from the config or the annotation; empty = the default convention. */
         readonly mapping: string = '',
+        readonly constraints: NamedRule[] = [],
     ) {}
 }
 
@@ -409,6 +426,8 @@ export class BoundaryKey {
         readonly name: string,
         readonly source: string,
         readonly field: string | null,
+        readonly value: string | null = null,
+        readonly generator: string | null = null,
     ) {}
 }
 
@@ -433,12 +452,13 @@ export class EventRef {
     ) {}
 }
 
-/** A command reference `{ boundedContext, aggregate, command }`. */
+/** A command reference `{ boundedContext, aggregate, command }`, or with a boundary in place of the aggregate. */
 export class CommandRef {
     constructor(
         readonly boundedContext: string,
         readonly aggregate: string,
         readonly command: string,
+        readonly boundary: string | null = null,
     ) {}
 }
 
@@ -483,6 +503,7 @@ export class ExternalSystem {
     constructor(
         readonly name: string,
         readonly direction: string,
+        readonly category: string | null,
         readonly capabilities: string[],
     ) {}
 }
@@ -502,14 +523,22 @@ export class EventHandler {
         readonly deliveryGuarantee: string,
         readonly handles: EventRef[],
         readonly sideEffects: SideEffect[],
+        readonly constraints: NamedRule[] = [],
     ) {}
 }
 
-/** The 0010 wiring files, keyed by system; `errors` holds the E5 placement errors of the loader. */
+/** The 0010 wiring files, keyed by system; `errors` and `warnings` are those of the loader. */
 export interface Wiring {
     outbound: Map<string, Record<string, unknown>>;
     inbound: Map<string, Record<string, unknown>>;
     errors: string[];
+    warnings: string[];
+}
+
+/** The messages of a gate; each begins with the code of its rule, such as `0007 E2: `. */
+export interface Findings {
+    errors: string[];
+    warnings: string[];
 }
 
 export class Model {
@@ -525,7 +554,10 @@ export class Model {
     ) {}
 
     /** Set by the CLI from the wiring directory; empty means no wiring files (0010). */
-    wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [] };
+    wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [], warnings: [] };
+
+    /** What the factory could not resolve or does not compile, so no document is dropped without a word. */
+    findings: Findings = { errors: [], warnings: [] };
 
     aggregate(boundedContext: string, name: string): Aggregate | null {
         for (const context of this.boundedContexts) {
@@ -540,6 +572,17 @@ export class Model {
         }
 
         return null;
+    }
+
+    event(ref: EventRef): Event | null {
+        return this.aggregate(ref.boundedContext, ref.aggregate)?.event(ref.event) ?? null;
+    }
+
+    command(ref: CommandRef): { aggregate: Aggregate; command: Command } | null {
+        const aggregate = this.aggregate(ref.boundedContext, ref.aggregate);
+        const command = aggregate?.commands.find((c) => c.name === ref.command && c.boundary === ref.boundary);
+
+        return aggregate == null || command === undefined ? null : { aggregate, command };
     }
 
     aggregates(): Aggregate[] {

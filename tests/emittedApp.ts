@@ -1,6 +1,8 @@
 // Runs emitted modules of a generated app for real: the whole app is written to a temp dir, every package
 // it imports is replaced by a stub, MongoDB by the in-memory stand-in, and a driver script prints one JSON line.
 
+import { removeApp } from './removeApp.ts';
+
 const STUBS = `import { FakeDatabase } from './fakeMongo.ts';
 
 const noop = () => {};
@@ -107,7 +109,7 @@ export const esdb = {
                 : newest !== undefined;
             if (!holds) {
                 return Promise.reject(
-                    new Error("Failed to write events, got HTTP status code '409', expected '200'."),
+                    new Error('a precondition failed'),
                 );
             }
         }
@@ -122,19 +124,22 @@ export const esdb = {
 };
 // The same log behind the store's HTTP API, so the emitted store module itself reads and writes it.
 export const serveEsdb = (): void => {
-    const lines = (rows: unknown[]) => rows.map((row) => JSON.stringify(row) + '\\n').join('');
+    const lines = (rows: unknown[]) =>
+        [...rows, { type: 'end', data: {} }].map((row) => JSON.stringify(row) + '\\n').join('');
     const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }, async (request) => {
         const headers = { server: 'EventSourcingDB (stand-in)' };
         const body = await request.json();
-        if (new URL(request.url).pathname === '/api/v1/read-events') {
-            const rows = esdb.events.filter((e) => e.subject === body.subject).map((payload) => ({ type: 'event', payload }));
+        if (new URL(request.url).pathname === '/api/v2/data/read-events') {
+            const rows = esdb.events.filter((e) => e.subject === body.subject).map((data) => ({ type: 'event', data }));
             return new Response(lines(rows), { headers });
         }
         try {
             await esdb.writeEvents(body.events, body.preconditions);
-            return new Response('[]', { headers });
+            return new Response(lines(body.events.map((data: unknown) => ({ type: 'event', data }))), { headers });
         } catch {
-            return new Response('state conflict: a precondition failed', { status: 409, headers });
+            const code = 'https://docs.eventsourcingdb.io/errors/precondition-violated';
+            const data = { code, description: 'a precondition failed', details: { precondition: 0 } };
+            return new Response(lines([{ type: 'error', data }]), { headers });
         }
     });
     Deno.env.set('ESDB_URL', 'http://127.0.0.1:' + server.addr.port);
@@ -270,7 +275,7 @@ export const runEmittedRaw = async (
             stderr: new TextDecoder().decode(out.stderr),
         };
     } finally {
-        await Deno.remove(dir, { recursive: true });
+        await removeApp(dir);
     }
 };
 

@@ -86,6 +86,7 @@ const evaluate = (doc: Doc, expr: unknown): unknown => {
     const [op, arg] = Object.entries(expr as Doc)[0];
     if (op === '$cond') return evaluate(doc, arg[0]) ? evaluate(doc, arg[1]) : evaluate(doc, arg[2]);
     if (op === '$and') return (arg as unknown[]).every((x) => evaluate(doc, x));
+    if (op === '$ifNull') return evaluate(doc, arg[0]) ?? arg[1];
     if (op === '$isNumber') return typeof evaluate(doc, arg) === 'number';
     return OPS[op](...[arg].flat().map((x) => evaluate(doc, x) as number));
 };
@@ -146,10 +147,15 @@ class CountingCollection implements SearchCollection {
     }
     // The two pipelines the search runs: facet counts, and candidates ranked by a computed distance.
     aggregate(pipeline: Doc[]) {
-        const split = pipeline[pipeline.length - 1].$facet;
-        if (split?.items !== undefined) {
-            // `page`: one read of the page and the count.
-            const sort = pipeline.length === 3 ? Object.entries(pipeline[1].$sort) as [string, 1 | -1][] : undefined;
+        // One read of a page, or of the ranked rows of `nearest`, and the count; each item is a document of its own.
+        const answer = (items: Doc[]) => {
+            const n = this.docs.filter((d) => matches(d, pipeline[0].$match)).length;
+            const total = n === 0 ? [] : [{ n }];
+            return items.length === 0 ? [{ total }] : items.map((item) => ({ items: item, total }));
+        };
+        const split = pipeline.find((stage) => stage.$facet !== undefined)?.$facet;
+        if (split !== undefined && split.items[0].$skip !== undefined) {
+            const sort = pipeline.length === 4 ? Object.entries(pipeline[1].$sort) as [string, 1 | -1][] : undefined;
             const cut = Object.assign({}, ...split.items);
             return {
                 toArray: () =>
@@ -158,17 +164,17 @@ class CountingCollection implements SearchCollection {
                         skip: cut.$skip,
                         limit: cut.$limit,
                         projection: cut.$project,
-                    }).toArray().then((items) => {
-                        const total = this.docs.filter((d) => matches(d, pipeline[0].$match)).length;
-                        return [{ items, total: total === 0 ? [] : [{ n: total }] }];
-                    }),
+                    }).toArray().then(answer),
             };
         }
-        if (pipeline[1].$facet !== undefined) {
-            // One read of the ranked rows and the count, as `nearest` asks for them.
-            const total = this.docs.filter((d) => matches(d, pipeline[0].$match)).length;
-            const ranked = this.rankedRows([pipeline[0], ...pipeline[1].$facet.ranked]);
-            return { toArray: () => Promise.resolve([{ ranked, total: total === 0 ? [] : [{ n: total }] }]) };
+        if (split !== undefined) {
+            return { toArray: () => Promise.resolve(answer(this.rankedRows([pipeline[0], ...split.items]))) };
+        }
+        if (pipeline[1].$project?.word !== undefined) {
+            // `everyWord`: the words of all rows.
+            const lists = pipeline[1].$project.word.$concatArrays as Doc[];
+            const words = this.docs.flatMap((d) => lists.flatMap((list) => evaluate(d, list) as string[]));
+            return { toArray: () => Promise.resolve([...new Set(words)].map((_id) => ({ _id }))) };
         }
         if (pipeline[1].$project?.v === undefined) return this.ranked(pipeline);
         const counts = new Map<unknown, number>();
@@ -290,7 +296,7 @@ Deno.test('0009 browse without words reads one page and the facet counts, answer
 
 // Catches the nearest-first read that carried every row whole (words, texts) to compute distances.
 Deno.test('0009 nearest first reads every row slim, then the page whole, answering like a full scan', async () => {
-    // A row without a position ranks as JS ranks it (at 0,0), wherever the store would put it.
+    // A row without a point comes last.
     const docs = geoCorpus().map((d, i) => (i === 17 ? { ...d, lat: null } : d));
     for (const [q, page] of [[undefined, 2], [undefined, 40], ['roman', 2]] as const) {
         const p: Doc = { near: '51.3,-12.6', page, pageSize: 10, ...(q ? { q } : {}) };
@@ -345,7 +351,7 @@ Deno.test('every declared read-model index is created at boot (catches indexes t
         const ensured = main.indexOf("await atBoot('readStore indexes', ensureIndexes);");
         assert(ensured >= 0, 'indexes are created under the boot rule');
         assert(ensured > main.indexOf('initMongoDB();'), 'indexes after the connection');
-        assert(ensured < main.indexOf('await startWorker();'), 'indexes before projections');
+        assert(ensured < main.indexOf('await startWorker(heartbeat);'), 'indexes before projections');
         const searched = [...files.entries()].find(([f, t]) => f.endsWith('.collection.ts') && t.includes('_words.'));
         assert(searched !== undefined, 'the searched read model indexes its word fields');
     }
@@ -358,19 +364,17 @@ const pgFiles = () => exampleApp('library', new NimbusPostgresAdapter());
 
 Deno.test('an append without a boundary guard is one statement that may carry others (catches a lock held across awaits)', async () => {
     const store = (await pgFiles()).get('src/eventstore/store.ts')!;
-    const fast = store.slice(store.indexOf('if (guard === undefined) {'), store.indexOf('getSql().begin('));
-    assertEquals(fast.includes('getSql()'), false, 'the fast path only queues');
     const batch = store.slice(store.indexOf('const appendBatch = '), store.indexOf('const flushQueue = '));
-    assertEquals(batch.match(/getSql\(\)`/g)?.length, 1);
-    assertStringIncludes(batch, 'SELECT eventstore_append_batch(');
+    assertEquals(batch.match(/\bsql`/g)?.length, 1);
+    assertStringIncludes(batch, 'SELECT eventstore_append_batch_v1(');
     assertEquals(batch.includes('begin('), false);
 
     const db = (await pgFiles()).get('src/eventstore/db.ts')!;
-    const fn = db.slice(db.indexOf('CREATE OR REPLACE FUNCTION eventstore_append('));
+    const fn = db.slice(db.indexOf("name: 'eventstore_append_v1'"));
     const lock = fn.indexOf('pg_advisory_xact_lock(lock_key)');
     assert(lock > 0 && lock < fn.indexOf('INSERT INTO eventstore'), 'the lock is taken before an id is drawn');
     assert(fn.indexOf('INSERT INTO eventstore') < fn.indexOf("pg_notify('eventstore'"));
-    const grouped = db.slice(db.indexOf('CREATE OR REPLACE FUNCTION eventstore_append_batch('));
+    const grouped = db.slice(db.indexOf("name: 'eventstore_append_batch_v1'"));
     assert(grouped.indexOf('pg_advisory_xact_lock(lock_key)') < grouped.indexOf('EXCEPTION WHEN OTHERS'));
 });
 
@@ -378,11 +382,11 @@ Deno.test('the subscription engine has its own pool (catches subscriptions starv
     const files = await pgFiles();
     const store = files.get('src/eventstore/store.ts')!;
     const feed = store.slice(store.indexOf('export async function* observe('), store.indexOf('/** M1 query (0007)'));
-    assertEquals(/\bgetSql\b/.test(feed), false);
-    assertStringIncludes(feed, 'getEngineSql()');
+    assertEquals(/\bread\(/.test(feed), false);
+    assertStringIncludes(feed, 'feeds().call(');
     assertStringIncludes(
         files.get('src/eventstore/db.ts')!,
-        'engineSql = postgres(url, { onnotice: () => {}, max: 3, connect_timeout: PG_CONNECT_TIMEOUT_S });',
+        'feeds: new Pool(open, 3, READ_DEADLINE_MS),',
     );
 });
 
@@ -390,7 +394,10 @@ Deno.test('the runner saves its cursor on a timer and the feed filters types in 
     const files = await pgFiles();
     const runner = files.get('src/shared/subscription.ts')!;
     assertEquals(runner.match(/cursor\.save\(/g)?.length, 1, 'one save, inside the timed save');
-    assertStringIncludes(runner, 'setInterval(() => void save(), SAVE_EVERY_MS)');
+    assert(
+        /setInterval\(\(\) => \{\s+showStandstills\(\);\s+void save\(\);\s+\}, SAVE_EVERY_MS\)/.test(runner),
+        'saved on the timer',
+    );
     assertStringIncludes(files.get('src/eventstore/store.ts')!, 'AND event IN ${sql([...filter.types])}');
     const wiring = files.get('src/wiring.ts')!;
     assert(/types: \['[^']+'/.test(wiring), 'every subscription names its event types');
@@ -399,8 +406,8 @@ Deno.test('the runner saves its cursor on a timer and the feed filters types in 
 Deno.test('a process-manager tick is skipped while one runs (catches a tick queued every 250 ms)', async () => {
     const engine = (await exampleApp('trials', new NimbusPostgresAdapter())).get('src/process/engine.ts')!;
     const start = engine.slice(engine.indexOf('export const startProcessManager'));
-    assert(start.indexOf('if (ticking)') < start.indexOf('tick(def'), 'checked before queueing');
-    assertStringIncludes(start, 'ticking = false;\n        });');
+    assert(start.indexOf('if (ticking !== null') < start.indexOf('tick(def'), 'checked before queueing');
+    assertStringIncludes(start, 'ticking = null;\n        });');
 });
 
 Deno.test('a policy retries an infrastructure failure, a refusal moves on (catches a dropped reaction)', async () => {

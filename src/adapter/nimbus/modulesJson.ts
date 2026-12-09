@@ -304,7 +304,7 @@ export const modulesJson = (input: ModulesInput): string => {
         roles: ['api', 'worker', 'all'],
         services: ['eventstore', 'readstore', 'api', 'worker'],
         ops: ['status', 'retry', 'skip', 'retry-instance', 'skip-instance'],
-        healthStatus: ['httpApi', 'eventStore', 'readStore', 'subscriptions', 'processes'],
+        healthStatus: ['httpApi', 'eventStore', 'readStore', 'subscriptions', 'processes', 'worker'],
     };
     if (input.eventStore === 'postgresql') {
         names.eventStore = { table: 'eventstore', appendLock: 4711, notifyChannel: 'eventstore' };

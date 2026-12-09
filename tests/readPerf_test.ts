@@ -45,7 +45,8 @@ Deno.test('a search reads its words from a vocabulary the projection keeps', asy
         assertEquals(search.includes('.distinct('), false);
         const hidden = store.get('src/read/circulation/catalog/projections/catalog.hidden.ts')!;
         assertStringIncludes(hidden, "_vocabulary'");
-        assertStringIncludes(store.get('src/mongodb.ts')!, 'await reconcileCatalogWords();');
+        assertStringIncludes(hidden, '        reconcileCatalogWords,\n');
+        assertStringIncludes(store.get('src/mongodb.ts')!, 'await upgradeCatalogRows();');
     }
 });
 
@@ -60,7 +61,10 @@ Deno.test('HTTP runs in worker isolates; PostgreSQL workers hand their appends t
             main,
             "const server = appRole === 'worker' || workers.length > 0 ? null : startHttpServer();",
         );
-        assertStringIncludes(main, "if (appRole !== 'api') {\n    await startWorker();");
+        assertStringIncludes(
+            main,
+            "    await atBoot('readStore rows', upgradeReadModels);\n    await startWorker(heartbeat);",
+        );
         const worker = store.get('src/worker.ts')!;
         assertEquals(/startWorker|subscription|BroadcastChannel/i.test(worker), false, name);
         assertEquals(store.get('src/workers.ts')!.includes('BroadcastChannel'), false, name);
@@ -81,7 +85,7 @@ scope.postMessage({ booted: true });
 `;
 
 const READY_DRIVER = `import { db } from './stubs.ts';
-import { SUBSCRIPTION_IDS } from './names.ts';
+import { DERIVED_FIELDS, SUBSCRIPTION_IDS } from './names.ts';
 import { gatherListening, isReady } from './readiness.ts';
 const workers = Array.from({ length: 3 }, () => new Worker(new URL('./worker.ts', import.meta.url).href, { type: 'module' }));
 gatherListening(workers);
@@ -103,8 +107,10 @@ const all = await ask();
 // The main isolate serves only once every subscription knows where it starts (the worker fixes that).
 const startsUnknown = await isReady();
 for (const id of SUBSCRIPTION_IDS) db.collection('subscriptions').docs.push({ _id: id, position: null, state: 'running' });
+const rowsOlder = await isReady();
+for (const [_id, definition] of Object.entries(DERIVED_FIELDS)) db.collection('derived_fields').docs.push({ _id, definition });
 const startsFixed = await isReady();
-console.log(JSON.stringify({ before, partly, all, startsUnknown, startsFixed }));
+console.log(JSON.stringify({ before, partly, all, startsUnknown, rowsOlder, startsFixed }));
 Deno.exit(0);
 `;
 
@@ -115,12 +121,9 @@ Deno.test('readiness answers 503 until every HTTP isolate listens', async () => 
         const http = store.get('src/http.ts')!;
         assertStringIncludes(
             http,
-            "app.use('/_dev/catalog', async (c: Context, next: Next) => await isReady() ? await next() : c.text('starting', 503));",
+            "await isReady() ? c.json({ ready: true }) : starting(c, 'the app is not ready yet')",
         );
-        assertStringIncludes(
-            http,
-            "app.use('/health', async (c: Context, next: Next) => isListening() ? await next() : c.text('starting', 503));",
-        );
+        assertStringIncludes(http, "isListening() ? await next() : starting(c, 'not every HTTP isolate listens yet')");
         assertStringIncludes(http, 'reportListening();');
         const worker = store.get('src/worker.ts')!;
         assert(worker.indexOf('awaitAllListening();') < worker.indexOf('startHttpServer();'), name);
@@ -132,5 +135,6 @@ Deno.test('readiness answers 503 until every HTTP isolate listens', async () => 
     assertEquals(answer.partly, [false, false, false], 'ready while one isolate did not listen yet');
     assertEquals(answer.all, [true, true, true]);
     assertEquals(answer.startsUnknown, false, 'ready before a subscription that starts at the end knew its start');
+    assertEquals(answer.rowsOlder, false, 'ready before the worker had upgraded the rows');
     assertEquals(answer.startsFixed, true);
 });

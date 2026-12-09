@@ -1,5 +1,13 @@
 import type { Model } from '../model/types.ts';
 
+/** The generator's own list of what it wrote, one path per line. */
+export const LIST_PATH = '.generated-files';
+
+const ignoreMissing = (error: unknown): null => {
+    if (error instanceof Deno.errors.NotFound) return null;
+    throw error;
+};
+
 /** An in-memory tree of files an adapter wants written, keyed by relative path. */
 export class GeneratedProject {
     private readonly fileMap = new Map<string, string>();
@@ -12,13 +20,27 @@ export class GeneratedProject {
         return this.fileMap;
     }
 
+    /** Writes the tree, and removes what the last generation wrote there and this one does not. */
     async writeTo(directory: string): Promise<void> {
+        const root = directory.replace(/\/+$/, '');
+        for (const path of await this.lastWritten(root)) {
+            if (!this.fileMap.has(path)) await Deno.remove(`${root}/${path}`).catch(ignoreMissing);
+        }
+        this.add(LIST_PATH, [...this.fileMap.keys()].filter((p) => p !== LIST_PATH).sort().join('\n') + '\n');
         for (const [relativePath, contents] of this.fileMap) {
-            const target = `${directory.replace(/\/+$/, '')}/${relativePath}`;
+            const target = `${root}/${relativePath}`;
             const dir = target.slice(0, target.lastIndexOf('/'));
             await Deno.mkdir(dir, { recursive: true });
             await Deno.writeTextFile(target, contents);
         }
+    }
+
+    /** The files of the last generation by its own list; a line that leads out of the folder is none of them. */
+    private async lastWritten(root: string): Promise<string[]> {
+        const list = await Deno.readTextFile(`${root}/${LIST_PATH}`).catch(ignoreMissing);
+        return (list ?? '').split('\n').filter((path) =>
+            path !== '' && !path.startsWith('/') && !/[\\\0]/.test(path) && !path.split('/').includes('..')
+        );
     }
 }
 

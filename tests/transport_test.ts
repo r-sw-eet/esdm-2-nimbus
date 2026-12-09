@@ -54,13 +54,17 @@ const request = async (conn: Deno.Conn) => {
         return { path: text.split(' ')[1], body: JSON.parse(text.slice(end + 4, end + 4 + length) || '{}') };
     }
 };
-const line = (event: unknown) => JSON.stringify({ type: 'event', payload: event }) + '\\n';
+const line = (event: unknown) => JSON.stringify({ type: 'event', data: event }) + '\\n';
 const chunk = (text: string) => enc.encode(enc.encode(text).length.toString(16) + '\\r\\n' + text + '\\r\\n');
 const serve = async (conn: Deno.Conn) => {
     const req = await request(conn);
     if (req === null) return conn.close();
-    if (req.path !== '/api/v1/observe-events') {
-        await conn.write(enc.encode('HTTP/1.1 200 OK\\r\\ncontent-length: 0\\r\\nconnection: close\\r\\n\\r\\n'));
+    if (req.path !== '/api/v2/data/observe-events') {
+        // A read of the head, or of the event at one position.
+        const read = req.path === '/api/v2/data/read-events'
+            ? line(stored[Number(req.body.options.lowerBound?.id ?? stored.length) - 1]) + '{"type":"end","data":{}}\\n'
+            : '';
+        await conn.write(enc.encode('HTTP/1.1 200 OK\\r\\ncontent-length: ' + read.length + '\\r\\nconnection: close\\r\\n\\r\\n' + read));
         return conn.close();
     }
     const after = Number(req.body.options?.lowerBound?.id ?? 0);
@@ -90,7 +94,7 @@ const serve = async (conn: Deno.Conn) => {
     if (pending.length > 0) await conn.write(chunk(pending.map(line).join('')));
     for (;;) {
         await sleep(500);
-        await conn.write(chunk(JSON.stringify({ type: 'heartbeat', payload: {} }) + '\\n'));
+        await conn.write(chunk(JSON.stringify({ type: 'heartbeat', data: {} }) + '\\n'));
     }
 };
 (async () => {
@@ -105,7 +109,7 @@ const handle = (e: { id: string }) => {
 void run({ id: 'rows_1', start: 'beginning', subject: '/row', types: ['t.a'], key: (e: { subject: string }) => e.subject, handle });
 let maxAttempts = 0;
 const seen = new Set<string>();
-const end = Date.now() + 20_000;
+const end = Date.now() + 60_000;
 for (;;) {
     const status = (await statuses(['rows_1']))[0];
     maxAttempts = Math.max(maxAttempts, status.attempts);
@@ -163,7 +167,10 @@ const testTls = async (dir: string) => {
         '-out',
         'cert.csr',
     );
-    await Deno.writeTextFile(dir + '/ext.cnf', 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
+    await Deno.writeTextFile(
+        dir + '/ext.cnf',
+        'subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n',
+    );
     await openssl(
         dir,
         'x509',
@@ -209,6 +216,7 @@ const TRANSPORT_PLANS: [string, string[]][] = [
     ['a body that ends mid-line, twice', ['eof', 'eof']],
 ];
 for (const [name, plan] of TRANSPORT_PLANS) {
+    // blueprint-test: R6-7.feed-transport-failure-is-transient
     Deno.test(`R6-7.feed-transport-failure-is-transient: ${name}, then the feed runs uncounted`, async () => {
         const answer = await runPlan(plan);
         assertEquals(answer, {
@@ -224,7 +232,8 @@ for (const [name, plan] of TRANSPORT_PLANS) {
 }
 
 // Catches a peer that closes an established TLS connection read as a TLS failure: it is the transport, an outage.
-Deno.test('R6-7.feed-transport-failure-is-transient: over TLS, a dropped request and a body cut off twice', async () => {
+// blueprint-test: R6-7.tls-peer-close-is-transient
+Deno.test('R6-7.tls-peer-close-is-transient: nimbus, a dropped request and a body cut off twice', async () => {
     const plan = ['drop', 'drop', 'cut', 'cut'];
     const answer = await runTlsPlan(plan, true);
     assertEquals(answer, {
@@ -239,6 +248,7 @@ Deno.test('R6-7.feed-transport-failure-is-transient: over TLS, a dropped request
 });
 
 // Catches a failed TLS handshake read as an outage: a certificate the client does not trust must count.
+// blueprint-test: R6-7.feed-protocol-violation-counts
 Deno.test('R6-7.feed-protocol-violation-counts: a TLS handshake on an untrusted certificate halts at 3', async () => {
     const answer = await runTlsPlan([], false);
     assertEquals({ state: answer.state, attempts: answer.attempts, applied: answer.applied }, {
@@ -249,6 +259,7 @@ Deno.test('R6-7.feed-protocol-violation-counts: a TLS handshake on an untrusted 
 });
 
 // Catches a protocol violation read as an outage: an answer that is no HTTP must count, and halts at 3.
+// blueprint-test: R6-7.feed-protocol-violation-counts
 Deno.test('R6-7.feed-protocol-violation-counts: an answer that is not HTTP halts the subscription at 3', async () => {
     const answer = await runPlan(['garbage', 'garbage', 'garbage']);
     assertEquals({ state: answer.state, attempts: answer.attempts, applied: answer.applied }, {
@@ -265,7 +276,10 @@ const mongoUrl = Deno.env.get('ESDM_IT_MONGO_URL');
 // on a connection that prepared the feed query) arrives, cut sends the read on and passes half of the answer before it closes.
 const PG_FEED = (faults: string[]) =>
     `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { head as storeHead, type StoreEvent, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 import { ensure, load } from './src/shared/cursor.ts';
@@ -283,7 +297,29 @@ const hasBind = (bytes: Uint8Array) => {
     }
     return false;
 };
-const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
+const cert = Deno.env.get('W_TLS_CERT');
+const open = Deno.listen({ hostname: '127.0.0.1', port: 0 });
+const listener: Deno.Listener = cert === undefined
+    ? open
+    : Deno.listenTls({ hostname: '127.0.0.1', port: 0, cert, key: Deno.env.get('W_TLS_KEY')! });
+let secured = 0;
+if (cert !== undefined) {
+    // PostgreSQL asks for TLS inside its own protocol: a yes, then the bytes go to the TLS listener as they are.
+    void (async () => {
+        for await (const conn of open) {
+            void (async () => {
+                await conn.read(new Uint8Array(8));
+                await conn.write(new TextEncoder().encode('S'));
+                const inner = await Deno.connect({ hostname: '127.0.0.1', port: (listener.addr as Deno.NetAddr).port });
+                secured++;
+                await Promise.all([
+                    conn.readable.pipeTo(inner.writable).catch(() => {}),
+                    inner.readable.pipeTo(conn.writable).catch(() => {}),
+                ]);
+            })().catch(() => {});
+        }
+    })();
+}
 (async () => {
     for await (const conn of listener) {
         const upstream = await Deno.connect({ hostname: target.hostname, port: Number(target.port || 5432) });
@@ -301,7 +337,7 @@ const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
                 if (n === null) return close();
                 const bytes = buf.slice(0, n);
                 // Only the feed's own read: the driver's type lookup on a new connection binds too.
-                feedConn ||= dec.decode(bytes).includes('LEFT JOIN LATERAL');
+                feedConn ||= dec.decode(bytes).includes('ids AS MATERIALIZED');
                 if (!first && feedConn && hasBind(bytes) && injected < faults.length) {
                     const fault = faults[injected++];
                     if (fault === 'drop') return close();
@@ -327,10 +363,11 @@ const listener = Deno.listen({ hostname: '127.0.0.1', port: 0 });
 })();
 const proxied = new URL(target.href);
 proxied.hostname = '127.0.0.1';
-proxied.port = String((listener.addr as Deno.NetAddr).port);
+proxied.port = String((open.addr as Deno.NetAddr).port);
+if (cert !== undefined) proxied.searchParams.set('sslmode', 'verify-full');
 
 setupEventStore(target.href);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 for (let i = 1; i <= 3; i++) {
     await writeEvents([{
@@ -351,7 +388,7 @@ void run({
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let maxAttempts = 0;
 const seen = new Set<string>();
-const end = Date.now() + 30_000;
+const end = Date.now() + 60_000;
 for (;;) {
     const s = (await statuses(['it_1']))[0];
     maxAttempts = Math.max(maxAttempts, s.attempts);
@@ -363,7 +400,7 @@ for (;;) {
 const s = (await statuses(['it_1']))[0];
 console.log(JSON.stringify({
     applied: applied.size, injected, cursor: await load('it_1'), state: s.state, attempts: s.attempts, maxAttempts,
-    retried: seen.has('retrying'), error: s.error ?? null,
+    retried: seen.has('retrying'), error: s.error ?? null, secured: secured > 0,
 }));
 Deno.exit(0);
 `;
@@ -375,30 +412,50 @@ const pgFiles = () =>
         return new NimbusPostgresAdapter().generate(createModel(await loadDirectory(dir)), { appName: 'it' }).files();
     })();
 
+const pgFeed = async (env: Record<string, string>, secured: boolean) => {
+    const { line, result } = await runDriver(await pgFiles(), PG_FEED(['drop', 'cut', 'cut']), {
+        POSTGRES_URL: pgUrl!,
+        MONGO_URL: mongoUrl!,
+        MONGO_DB: 'esdm_it_transport',
+        ...env,
+    });
+    assertEquals(
+        { ...result, error: undefined },
+        {
+            applied: 3,
+            injected: 3,
+            cursor: 3,
+            state: 'running',
+            attempts: 0,
+            maxAttempts: 0,
+            retried: true,
+            error: undefined,
+            secured,
+        },
+        line,
+    );
+};
+
 // Catches a lost PostgreSQL connection counted against the read cursor instead of retried as an outage.
+// blueprint-test: R6-7.feed-transport-failure-is-transient
 Deno.test({
     name: 'R6-7.feed-transport-failure-is-transient: nimbus-postgres, a dropped read and a cut answer twice',
     ignore: pgUrl === undefined || mongoUrl === undefined,
+    fn: () => pgFeed({}, false),
+});
+
+// blueprint-test: R6-7.tls-peer-close-is-transient
+Deno.test({
+    name: 'R6-7.tls-peer-close-is-transient: nimbus-postgres, a dropped read and a cut answer twice',
+    ignore: pgUrl === undefined || mongoUrl === undefined,
     fn: async () => {
-        const { line, result } = await runDriver(await pgFiles(), PG_FEED(['drop', 'cut', 'cut']), {
-            POSTGRES_URL: pgUrl!,
-            MONGO_URL: mongoUrl!,
-            MONGO_DB: 'esdm_it_transport',
-        });
-        assertEquals(
-            { ...result, error: undefined },
-            {
-                applied: 3,
-                injected: 3,
-                cursor: 3,
-                state: 'running',
-                attempts: 0,
-                maxAttempts: 0,
-                retried: true,
-                error: undefined,
-            },
-            line,
-        );
+        const dir = await Deno.makeTempDir({ prefix: 'esdm-tls-' });
+        try {
+            const { cert, key } = await testTls(dir);
+            await pgFeed({ W_TLS_CERT: cert, W_TLS_KEY: key, DENO_CERT: dir + '/ca.pem' }, true);
+        } finally {
+            await Deno.remove(dir, { recursive: true });
+        }
     },
 });
 

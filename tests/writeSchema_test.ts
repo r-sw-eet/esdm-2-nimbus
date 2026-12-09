@@ -11,12 +11,16 @@ import { checkDrivers, runDriver } from './liveStores.ts';
 // checked against the same event schema the subscriptions check stored events with (1002 section 15).
 
 const postgres = Deno.env.get('ESDM_IT_POSTGRES_URL');
+const mongo = Deno.env.get('ESDM_IT_MONGO_URL');
 const esdbUrl = Deno.env.get('ESDM_IT_ESDB_URL');
 const esdbToken = Deno.env.get('ESDM_IT_ESDB_TOKEN');
 
-const PG_STORE = `import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+const PG_STORE = `import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 `;
 const ESDB_STORE = `import { connect } from './src/eventstore/store.ts';
@@ -28,6 +32,9 @@ import { load } from './src/eventstore/store.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 import { app } from './src/http.ts';
 initCommandRouter();
+(await import('./src/mongodb.ts')).initMongoDB();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const tag = crypto.randomUUID().slice(0, 8);
 const row = (slug: string, branchCodes: unknown) => ({
     slug, name: 'Firma ' + slug, city: 'Altrup', district: 'ML', branchCodes, branchTitles: ['Mechanik'],
@@ -111,9 +118,13 @@ for (const target of TARGETS) {
     Deno.test({
         name:
             `${target.name}: a command or event whose data breaks the event schema is refused with 400 and never stored`,
-        ignore: target.env === null,
+        ignore: target.env === null || mongo === undefined,
         fn: async () => {
-            const { result } = await runDriver(await target.files(), driverOf(target), target.env!);
+            const { result } = await runDriver(await target.files(), driverOf(target), {
+                ...target.env!,
+                MONGO_URL: mongo!,
+                MONGO_DB: 'esdm_it_write_schema',
+            });
             assertEquals(result, {
                 plain: 200,
                 mixed: {

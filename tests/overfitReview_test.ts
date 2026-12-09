@@ -44,7 +44,7 @@ const listed = (id: string, name: string, branchTitles: string[]) =>
         lat: 51, lng: 7, listedOn: '2026-01-01',
     });
 const ask = async (q: string) => {
-    const answer = await findCompaniesTunedQueryHandler({ data: { params: { q: [q] } } } as never);
+    const answer = await findCompaniesTunedQueryHandler({ data: { params: [['q', q]] } } as never);
     return { ids: answer.items.map((item) => item.id), total: answer.total, hits: answer.hits };
 };
 const vocabulary = () =>
@@ -424,8 +424,8 @@ wiring.route = () => {
     calls.push(Date.now() - started);
     return calls.length <= 2 ? Promise.reject(new Error('fetch failed')) : Promise.resolve();
 };
-startProcessManager(loanWatchProcessManager, 'test');
-while (instances.docs[0].outbox.length > 0 && Date.now() - started < 6000) await sleep(20);
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
+while (instances.docs[0].outbox.length > 0 && Date.now() - started < 60_000) await sleep(20);
 const sentAt = Date.now() - started;
 await sleep(700);
 console.log(JSON.stringify({ calls, sentAt, outbox: instances.docs[0].outbox.length }));
@@ -485,10 +485,14 @@ export async function* observe(after: number | null, filter: { subject: string }
             continue;
         }
         position = Number(next.id);
-        yield { position, event: next };
+        yield { position, hash: 'h' + position, event: next };
     }
 }
 export const head = () => Promise.resolve(log.length === 0 ? null : log.length);
+export const newest = head;
+export const prepare = (): Promise<void> => Promise.resolve();
+export const probe = (): Promise<void> => Promise.resolve();
+export const hashAt = (position: number) => Promise.resolve(log[position - 1] === undefined ? null : 'h' + position);
 // deno-lint-ignore no-explicit-any
 export const storeEventToNimbusEvent = (event: any) => ({ ...event, data: event.data.payload });
 `;

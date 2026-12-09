@@ -163,7 +163,10 @@ Deno.test('projections resume from the stored cursor of their subscription, not 
     const repository = files.get('src/read/tasks/task-list/projections/taskList.repository.ts')!;
     const wiring = files.get('src/wiring.ts')!;
 
-    assertStringIncludes(files.get('src/shared/cursor.ts')!, '{ $max: { position } }');
+    assertStringIncludes(
+        files.get('src/shared/cursor.ts')!,
+        '$or: [{ position: { $lt: position } }, { position: null }]',
+    );
     assertEquals(repository.includes('getLastProjectedEventId'), false);
     assertEquals(repository.includes('revision: -1'), false);
     assertStringIncludes(wiring, "        id: 'task_list_1',\n        start: 'beginning',\n        subject: '/task',");

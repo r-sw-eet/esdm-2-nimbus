@@ -1,5 +1,6 @@
 import { assert, assertEquals } from '@std/assert';
 import { AdapterRegistry } from '../src/adapter/registry.ts';
+import { exampleDir } from './family.ts';
 
 // `targets --json` is the contract esdm-studio reads to populate its target picker;
 // the sibling generators emit the same three keys.
@@ -21,4 +22,32 @@ Deno.test('targets --json describes every registered target', async () => {
         assertEquals(entry.slug, adapters[index].slug());
     });
     assert(parsed.length > 0);
+});
+
+// blueprint-test: R9-14.every-finding-is-printed
+Deno.test('generate prints the findings of every proposal and writes nothing', async () => {
+    const model = 'model/courses.esdm.yaml';
+    const dir = await exampleDir('courses', [
+        { file: model, from: 'readModel: notices', to: 'readModel: notes' },
+        { file: model, from: 'rule: seats >= 1', to: 'rule: places >= 1' },
+        { file: model, from: 'rule: price > 0', to: 'rule: price' },
+        { file: 'model/course.statemachine.yaml', from: 'minimum-changed, ', to: '' },
+    ]);
+    try {
+        const { code, stdout } = await new Deno.Command(Deno.execPath(), {
+            args: ['run', '-A', 'src/main.ts', 'generate', dir, '--target', 'nimbus-postgres', '--skip-lint'],
+            cwd: new URL('..', import.meta.url).pathname,
+        }).output();
+        const lines = new TextDecoder().decode(stdout).split('\n').map((l) => l.trim());
+        const heads = lines.flatMap((l) => /^(?:error|warning) (?:core|\d{4} [EW]\d+)(?=: )/.exec(l)?.[0] ?? []);
+        assertEquals([code, heads.toSorted()], [1, [
+            'error 0002 E2',
+            'error 0002 E4',
+            'error core',
+            'warning 0001 W1',
+        ]]);
+        assertEquals(await Deno.stat(dir + '/generated').then(() => true, () => false), false);
+    } finally {
+        await Deno.remove(dir, { recursive: true });
+    }
 });

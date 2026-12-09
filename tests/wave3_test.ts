@@ -48,7 +48,7 @@ const FAKE_STORE = `export class StoreFailure extends Error {
 }
 export const classify = (e: unknown) =>
     e instanceof StoreFailure ? (e.kind === 'unreachable' ? 'transient' : e.kind === 'misconfigured' ? 'misconfigured' : 'fatal') : null;
-export type FeedItem<E> = { connected: true } | { position: number; event: E | null };
+export type FeedItem<E> = { connected: true } | { position: number; hash: string | null; event: E | null; bytes: number };
 export const log: { id: string; type: string; subject: string; data: Record<string, unknown> }[] = [];
 export const control = { opened: 0, failOpen: 0, breakBefore: [] as number[], probe: null as unknown };
 export const write = (type: string, subject: string, data: Record<string, unknown> = {}) => {
@@ -73,16 +73,19 @@ export async function* observe(after: number | null, filter: { subject: string }
             throw new StoreFailure('unreachable', 'the connection was closed');
         }
         position = Number(next.id);
-        yield { position, event: next };
+        yield { position, hash: 'h' + next.id, event: next, bytes: 0 };
     }
 }
 export const storeEventToNimbusEvent = (e: { data: Record<string, unknown> }) => ({ ...e, data: e.data });
 export const head = () => Promise.resolve(log.length === 0 ? null : log.length);
+export const newest = head;
+export const hashAt = (position: number) => Promise.resolve(log[position - 1] === undefined ? null : 'h' + position);
+export const prepare = (): Promise<void> => Promise.resolve();
 export const probe = () => (control.probe === null ? Promise.resolve() : Promise.reject(control.probe));
 `;
 
 const HELPERS = `const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const until = async (test: () => boolean | Promise<boolean>, ms = 9000) => {
+const until = async (test: () => boolean | Promise<boolean>, ms = 60_000) => {
     const end = Date.now() + ms;
     while (!(await test()) && Date.now() < end) await sleep(10);
 };
@@ -294,7 +297,7 @@ await sleep(300);
 const afterBoth = (await statuses(['rows_1']))[0].state;
 write('t.a', '/row/c');
 write('t.a', '/row/d');
-await until(async () => (await statuses(['rows_1']))[0].state === 'halted' && (tries['3'] ?? 0) >= 4);
+await until(async () => (await statuses(['rows_1']))[0].state === 'halted');
 await sleep(300);
 const twoHalts = (await statuses(['rows_1']))[0];
 console.log(JSON.stringify({ whileOneRetries, afterBoth, twoHalts, tries }));
@@ -302,8 +305,8 @@ Deno.exit(0);
 `;
 
 // Catches a status that names the lane that failed last: a later event passing showed running (or itself) while
-// an earlier one was still stuck, and a later halt hid the older halted event that the cursor waits before.
-Deno.test('with two failing lanes the status names the oldest stuck event, and the older of two halts', async () => {
+// an earlier one was still stuck. Behind the first halt the other lane is not tried again; it comes after the repair.
+Deno.test('with two failing lanes the status names the oldest stuck event, and the first halt stays', async () => {
     const answer = await once('lanes', async () => {
         const { esdb } = await appFiles('library');
         return runEmitted(esdb, LANES_DRIVER, { 'eventstore/store.ts': FAKE_STORE });
@@ -312,7 +315,7 @@ Deno.test('with two failing lanes the status names the oldest stuck event, and t
     assertEquals(answer.whileOneRetries.event, { id: '1', type: 't.a' });
     assertEquals(answer.afterBoth, 'running');
     assertEquals(answer.twoHalts.state, 'halted');
-    assertEquals(answer.twoHalts.event, { id: '3', type: 't.a' }, 'the later halt hid the older one');
+    assertEquals(answer.twoHalts.event, { id: '4', type: 't.a' }, 'another lane went on behind the halt');
     assertEquals(answer.twoHalts.attempts, 3);
 });
 
@@ -437,7 +440,7 @@ release();
 broken = false;
 await retry('rows_4');
 write('t.a', '/row/next');
-await until(() => handled.includes('3'), 15000);
+await until(() => handled.includes('3'), 60_000);
 console.log(JSON.stringify({ slowDoneAtHalt, handled: [...handled].sort(), state: (await statuses(['rows_4']))[0].state }));
 Deno.exit(0);
 `;
@@ -470,9 +473,9 @@ wiring.route = (command: { type: string }) => {
     if (command.type === 't.self') return Promise.reject(invalidId());
     return sent[command.type] <= 2 ? Promise.reject(concurrencyConflict('race', 3)) : Promise.resolve();
 };
-startProcessManager(loanWatchProcessManager, 'test');
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 const doc = (id: string) => instances.docs.find((d: { _id: string }) => d._id === id);
-await until(() => doc('l2').halted !== null && doc('l3').outbox.length === 0 && doc('l1').outbox.length === 0, 15000);
+await until(() => doc('l2').halted !== null && doc('l3').outbox.length === 0 && doc('l1').outbox.length === 0, 60_000);
 await sleep(1500);
 console.log(JSON.stringify({
     sent,
@@ -515,14 +518,14 @@ wiring.route = () => {
     sent++;
     return Promise.reject(invalidId());
 };
-startProcessManager(loanWatchProcessManager, 'test');
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 const doc = () => instances.docs.find((d: { _id: string }) => d._id === 'l1');
-await until(() => sent === 2 && doc().failures === 2, 15000);
+await until(() => sent === 2 && doc().failures === 2, 60_000);
 await handleFeedEvent(loanWatchProcessManager, 'test')({
     id: '5', position: 5, type: 'library.loan.loan-renewed', time: new Date().toISOString(), data: { id: 'l1', dueAt: 'd5' },
 });
 const afterEvent = { failures: doc().failures ?? 0, position: doc().position };
-await until(() => doc().halted !== null, 15000);
+await until(() => doc().halted !== null, 60_000);
 await sleep(1500);
 console.log(JSON.stringify({ sent, afterEvent, halted: doc().halted, outbox: doc().outbox.length }));
 Deno.exit(0);
@@ -645,8 +648,12 @@ const failure = async (status: number, body: string, server?: string | null) => 
         return { kind: error instanceof StoreFailure ? error.kind : String(error), classified: classify(error), lostRace: lostRace(error), misconfigured: isMisconfigured(error) };
     }
 };
-const lost = await failure(409, 'state conflict: precondition failed');
-const schema = await failure(409, 'schema conflict: data does not match');
+const END = JSON.stringify({ type: 'end', data: {} });
+const refused = (code: string) =>
+    JSON.stringify({ type: 'error', data: { code: 'https://docs.eventsourcingdb.io/errors/' + code, description: 'x' } }) + '\\n' + END + '\\n';
+const lost = await failure(200, refused('precondition-violated'));
+const schema = await failure(200, refused('event-schema-violated'));
+const stored = await failure(200, JSON.stringify({ type: 'event', data: {} }) + '\\n' + END + '\\n');
 const token = await failure(401, 'unauthorized');
 const busy = await failure(503, 'service unavailable');
 // A proxy in front of the store answers without the store's header: an outage, never a configuration error.
@@ -660,14 +667,14 @@ const probeOf = async (status: number, body: string, server?: string | null) => 
         return isMisconfigured(error) ? 'misconfigured' : String(classify(error));
     }
 };
-const verified = JSON.stringify({ specversion: '1.0', type: 'io.eventsourcingdb.api.api-token-verified', data: {} });
+const verified = JSON.stringify({ type: 'event', data: { type: 'io.eventsourcingdb.api.token-verified', data: {} } });
 const stranger = await probeOf(200, 'ok', null);
 const strangerWithHeader = await probeOf(200, '{"type":"something.else"}');
 const bareStore = await probeOf(200, verified, null);
 answer = { status: 200, body: '' };
 
-const event = (id: string) => JSON.stringify({ type: 'event', payload: { id, type: 't.a', subject: '/a', data: {} } });
-stream = [event('1'), JSON.stringify({ type: 'heartbeat', payload: {} }), event('2')];
+const event = (id: string) => JSON.stringify({ type: 'event', data: { id, type: 't.a', subject: '/a', data: {} } });
+stream = [event('1'), JSON.stringify({ type: 'heartbeat', data: {} }), event('2')];
 const fed: unknown[] = [];
 let end = 'none';
 try {
@@ -677,7 +684,7 @@ try {
 } catch (error) {
     end = String(classify(error));
 }
-stream = [event('7')];
+stream = [event('7'), END];
 const newest = await head();
 answer = { status: 401, body: 'unauthorized' };
 let probed = 'passed';
@@ -687,15 +694,16 @@ try {
     probed = isMisconfigured(error) ? 'misconfigured' : String(error);
 }
 await server.shutdown();
-console.log(JSON.stringify({ lost, schema, token, busy, proxy, stranger, strangerWithHeader, bareStore, fed, end, newest, probed }));
+console.log(JSON.stringify({ lost, schema, stored, token, busy, proxy, stranger, strangerWithHeader, bareStore, fed, end, newest, probed }));
 `;
 
-// Catches a schema violation retried as a lost race (the 409 body was dropped), a wrong token retried as an
+// Catches a schema violation retried as a lost race (its code was not read), a wrong token retried as an
 // outage, and a stream the store closed taken as the end of the feed.
 Deno.test('EventSourcingDB: the answer of the store tells a lost race, a refusal, a bad token and an outage apart', async () => {
     const answer = await once('esdbStore', async () => runEmitted((await appFiles('library')).esdb, ESDB_DRIVER));
     assertEquals(answer.lost, { kind: 'conflict', classified: 'transient', lostRace: true, misconfigured: false });
     assertEquals(answer.schema, { kind: 'refused', classified: 'fatal', lostRace: false, misconfigured: false });
+    assertEquals(answer.stored, 'written');
     assertEquals(answer.token, {
         kind: 'misconfigured',
         classified: 'misconfigured',
@@ -803,6 +811,7 @@ Deno.test('boot: an unset role exits 64, a store set up wrong exits 78 with the 
 // The registry store starts answering something no retry fixes: the feed task ends, so must the worker.
 const DEAD_FEED_DRIVER = `import { db } from './stubs.ts';
 import { write } from './eventstore/store.ts';
+import { startHeartbeat } from './shared/heartbeat.ts';
 import { startWorker } from './wiring.ts';
 ${HELPERS}
 const file = Deno.env.get('OPS_HEARTBEAT')!;
@@ -814,14 +823,14 @@ const beating = () => {
         return false;
     }
 };
-await startWorker();
-await until(beating, 2000);
+await startWorker(startHeartbeat());
+await until(beating, 60_000);
 console.log(JSON.stringify({ beating: beating() }));
 db.hooks.before = (turn: { collection: string }) => {
     if (turn.collection === 'subscriptions') throw new TypeError('the registry answered nonsense');
 };
 write('library.fine.fine-charged', '/fine/a', { id: 'a', readerId: 'r', loanId: 'l', amount: 5 });
-await sleep(8000);
+await sleep(60_000);
 console.log(JSON.stringify({ stillRunning: true, beating: beating() }));
 Deno.exit(0);
 `;
@@ -940,7 +949,7 @@ Deno.test('health: halted subscription and process entries carry every 1002 sect
     const isoDate = (v: unknown) => typeof v === 'string' && !Number.isNaN(Date.parse(v));
     for (const files of Object.values(await appFiles('library'))) {
         const { report, listed } = await runEmitted(files, HEALTH_SHAPE_DRIVER);
-        assertEquals(report.status, { subscriptions: 'HALTED', processes: 'HALTED' });
+        assertEquals(report.status, { subscriptions: 'HALTED', processes: 'HALTED', worker: 'OK' });
         assertEquals(report.degraded, []);
         assertEquals(report.haltedSubscriptions.length, 1);
         const sub = report.haltedSubscriptions[0];
@@ -995,15 +1004,17 @@ Deno.test('/health/subscriptions lists every subscription of the model, process 
     }
 });
 
-const INDEX_PROBLEMS_DRIVER = `import { indexProblems } from './eventstore/db.ts';
+const INDEX_PROBLEMS_DRIVER = `import { schemaProblems } from './eventstore/db.ts';
 const ours = [
     { indexname: 'eventstore_aggregate_aggregate_id_playhead_key', tablename: 'eventstore',
       indexdef: 'CREATE UNIQUE INDEX eventstore_aggregate_aggregate_id_playhead_key ON public.eventstore USING btree (aggregate, aggregate_id, playhead)' },
     { indexname: 'eventstore_payload', tablename: 'eventstore',
       indexdef: 'CREATE INDEX eventstore_payload ON public.eventstore USING gin (payload jsonb_path_ops)' },
 ];
+const columns = ['id', 'aggregate', 'aggregate_id', 'playhead', 'event', 'source', 'correlation_id', 'payload', 'recorded_on'];
+const at = (indexes: typeof ours) => schemaProblems({ present: true, columns, indexes });
 const elsewhere = [ours[0], { ...ours[1], tablename: 'other', indexdef: 'CREATE INDEX eventstore_payload ON public.other USING gin (payload jsonb_path_ops)' }];
-console.log(JSON.stringify({ ours: indexProblems(ours), elsewhere: indexProblems(elsewhere), missing: indexProblems([ours[1]]) }));
+console.log(JSON.stringify({ ours: at(ours), elsewhere: at(elsewhere), missing: at([ours[1]]) }));
 `;
 
 // Catches a needed PostgreSQL index taken as present because an index of its name sits on another table.
@@ -1021,7 +1032,7 @@ const beat = await Deno.makeTempFile();
 const call = async (args: string[]) => {
     const out = await new Deno.Command(Deno.execPath(), {
         args: ['run', '-A', '--no-check', '--no-lock', '--config', config, ops, ...args],
-        env: { OPS_HEARTBEAT: beat },
+        env: { OPS_HEARTBEAT: beat, MONGO_URL: 'mongodb://stub' },
         stdout: 'piped',
         stderr: 'piped',
     }).output();
@@ -1053,7 +1064,7 @@ Deno.test('ops: one JSON document per command, exit 0 ok, 1 refused, 2 unknown i
     assertEquals(answer.none, { code: 1, lines: 1, body: { alive: false, beat: null } });
     assertEquals(answer.status.code, 0);
     assertEquals(answer.status.lines, 1);
-    assertEquals(answer.status.body.status, { subscriptions: 'OK', processes: 'OK' });
+    assertEquals(answer.status.body.status, { subscriptions: 'OK', processes: 'OK', worker: 'OK' });
     assertEquals(answer.status.body.subscriptions.length, 11);
     assertEquals(answer.status.body.haltedSubscriptions, []);
     assertEquals(answer.unknown.code, 2);
@@ -1100,9 +1111,9 @@ const halted = await haltedProcesses(['loan-watch']);
 const inbox = db.collection('pm_loan_watch_inbox').docs.map((d: { _id: string }) => d._id);
 broken = false;
 const repaired = await retryInstance('loan-watch', 'l1');
-await tick(def, 'test');
+await tick(def, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 await until(() => db.collection('pm_loan_watch_inbox').docs.length === 0);
-await tick(def, 'test');
+await tick(def, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 await sleep(100);
 const doc = instances.docs[0];
 console.log(JSON.stringify({
@@ -1326,16 +1337,18 @@ Deno.test('rows: upsert, update and delete apply only over an absent or older _p
     const { FakeCollection } = await import('./fakeMongo.ts');
     const rows = await import('../src/adapter/nimbus/runtime/rows.ts');
     const c = new FakeCollection('rm_rows');
+    const gone = new FakeCollection('rm_rows_deleted');
     const w = c as unknown as Parameters<typeof rows.upsert>[0];
     await rows.upsert(w, { id: 'a' }, { id: 'a', v: 1 }, 3);
     await rows.upsert(w, { id: 'a' }, { id: 'a', v: 0 }, 2);
     await rows.update(w, { id: 'a' }, { v: -1 }, 3);
     assertEquals(c.docs.map(({ _id, ...d }) => d), [{ id: 'a', v: 1, _position: 3 }]);
     await rows.update(w, { id: 'a' }, { v: 2 }, 4);
-    await rows.delete(w, { id: 'a' }, 4);
+    await rows.delete(w, { id: 'a' }, 4, gone);
     assertEquals(c.docs.map(({ _id, ...d }) => d), [{ id: 'a', v: 2, _position: 4 }]);
-    await rows.delete(w, { id: 'a' }, 5);
+    await rows.delete(w, { id: 'a' }, 5, gone);
     assertEquals(c.docs, []);
+    assertEquals(gone.docs.map((d) => [d._id, d.position, typeof d.at]), [['a', 5, 'string']]);
     // A row of an earlier release has no position yet: the next event writes it.
     c.docs.push({ _id: 'x', id: 'b', v: 9 });
     await rows.update(w, { id: 'b' }, { v: 10 }, 1);

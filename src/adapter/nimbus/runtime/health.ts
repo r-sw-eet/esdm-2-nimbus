@@ -1,6 +1,7 @@
 // M16 health: the state of every subscription and process manager instance, read from the stores (1002 section 3),
 // so the api, the worker and the ops CLI give the same answer.
 
+import { silentWorker } from './heartbeat.ts';
 import {
     degraded,
     halted,
@@ -12,7 +13,11 @@ import {
 } from './registry.ts';
 
 export type HealthReport = {
-    readonly status: { subscriptions: 'OK' | 'DEGRADED' | 'HALTED'; processes: 'OK' | 'HALTED' };
+    readonly status: {
+        subscriptions: 'OK' | 'DEGRADED' | 'HALTED';
+        processes: 'OK' | 'HALTED';
+        worker: 'OK' | 'DEGRADED';
+    };
     readonly subscriptions: SubscriptionStatus[];
     readonly haltedSubscriptions: SubscriptionStatus[];
     readonly haltedProcesses: HaltedProcess[];
@@ -29,15 +34,17 @@ export const healthReport = async (
     const stuck = halted(all);
     const slow = degraded(all);
     const processes = await haltedProcesses(processManagers, processCap);
+    const silent = await silentWorker();
 
     return {
         status: {
             subscriptions: stuck.length > 0 ? 'HALTED' : slow.length > 0 ? 'DEGRADED' : 'OK',
             processes: processes.length > 0 ? 'HALTED' : 'OK',
+            worker: silent === null ? 'OK' : 'DEGRADED',
         },
         subscriptions: all,
         haltedSubscriptions: stuck,
         haltedProcesses: processes,
-        degraded: slow,
+        degraded: silent === null ? slow : [silent, ...slow],
     };
 };

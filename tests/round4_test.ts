@@ -29,7 +29,7 @@ const TARGETS: Target[] = [
         env: postgres === undefined || mongo === undefined ? null : { POSTGRES_URL: postgres, MONGO_URL: mongo },
         store: `const pg = await import('./src/eventstore/db.ts');
 pg.setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await pg.getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await pg.appends().call((sql) => sql.unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE'), 10_000);
 await pg.ensureEventStoreSchema();
 `,
         adapter: () => new NimbusPostgresAdapter(),
@@ -111,6 +111,8 @@ import { app } from './src/http.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const tag = crypto.randomUUID().slice(0, 8);
 const list = async (id: unknown) => {
     const response = await app.fetch(new Request('http://it/listing/list-company', {
@@ -187,9 +189,11 @@ const server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen: () => {} }
     if (mode === 'cut') return badBody();
     return new Response('{}', { status: 201 });
 });
+Deno.env.set('POSTBOX_API_KEY', 'key');
 Deno.env.set('POSTBOX_BASE_URL', 'http://127.0.0.1:' + server.addr.port);
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
 await prepareSubscriptions();
 const handler = subscriptions.find((s) => s.id === 'handler_send_welcome_mail_1')!;
 void run(handler);
@@ -262,6 +266,8 @@ import { app } from './src/http.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const post = async (body: unknown) => {
     const r = await app.fetch(new Request('http://it/orders/pay-order', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -306,6 +312,8 @@ import { app } from './src/http.ts';
 import { initCommandRouter } from './src/write/commandRouter.ts';
 initMongoDB();
 initCommandRouter();
+await (await import('./src/mongodb.ts')).upgradeReadModels();
+await (await import('./src/wiring.ts')).prepareSubscriptions();
 const tag = crypto.randomUUID().slice(0, 8);
 const post = async (body: string) => {
     const response = await app.fetch(new Request('http://it/listing/list-company', {

@@ -12,16 +12,18 @@ const postgres = Deno.env.get('ESDM_IT_POSTGRES_URL');
 const esdbUrl = Deno.env.get('ESDM_IT_ESDB_URL');
 const esdbToken = Deno.env.get('ESDM_IT_ESDB_TOKEN');
 
-const PG_STORE =
-    `import { ensureEventStoreSchema, getSql, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+const PG_STORE = `import { ensureEventStoreSchema, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 const stream = async (id: string) =>
     (await getSql()\`SELECT event, causation_id FROM eventstore WHERE aggregate_id = \${id} ORDER BY id\`)
         .map((row) => ({ type: row.event as string, causation: row.causation_id as string | null }));
-const chain = () => verifyEventChain();
+const chain = async () => (await verifyEventChain()).intact;
 `;
 
 const ESDB_STORE = `import { causedBy, load } from './src/eventstore/store.ts';
@@ -31,7 +33,7 @@ const stream = async (id: string) => {
     for await (const event of load('/copy/' + id)) events.push({ type: event.type, causation: causedBy(event) });
     return events;
 };
-const chain = () => Promise.resolve(null);
+const chain = () => Promise.resolve(true);
 `;
 
 const SCENARIO = `import { runAddCopy } from './src/write/circulation/copy/shell/commands/addCopy.command.ts';
@@ -140,7 +142,7 @@ for (const target of TARGETS) {
                 { type: 'library.copy.copy-checked-out', causation: null },
                 { type: 'library.copy.copy-shelved', causation: run + ':shelve:1' },
             ], line);
-            assertEquals(result.chain, null, line);
+            assertEquals(result.chain, true, line);
         },
     });
 }

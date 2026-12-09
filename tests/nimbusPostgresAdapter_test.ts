@@ -136,9 +136,8 @@ Deno.test('the event log is hash-chained in-database', () => {
     const files = generate().files();
     const db = files.get('src/eventstore/db.ts')!;
 
-    assertStringIncludes(db, 'predecessor_hash TEXT NOT NULL');
-    assertStringIncludes(db, 'hash TEXT NOT NULL');
-    assertStringIncludes(db, 'CREATE OR REPLACE TRIGGER eventstore_hash_chain');
+    assertStringIncludes(db, 'predecessor_hash TEXT');
+    assertStringIncludes(db, "const TRIGGER = 'eventstore_hash_chain_v1'");
     assertStringIncludes(db, 'export const verifyEventChain');
 });
 

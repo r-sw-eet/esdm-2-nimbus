@@ -11,7 +11,7 @@ const url = Deno.env.get('ESDM_IT_MONGO_URL');
 // side, each company's events in order, while searches run. The fake store of the other tests answers as the
 // tests' author read the manual; this one answers as MongoDB does.
 const DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureIndexes, initMongoDB } from './src/mongodb.ts';
+import { ensureIndexes, initMongoDB, upgradeReadModels } from './src/mongodb.ts';
 import { projectCompanies } from './src/read/listing/companies/projections/companies.projection.ts';
 import { projectCompaniesTuned } from './src/read/listing/companies-tuned/projections/companiesTuned.projection.ts';
 import { findCompaniesTunedQueryHandler } from './src/read/listing/companies-tuned/queries/findCompaniesTuned.query.ts';
@@ -22,6 +22,7 @@ initMongoDB();
 const db = await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!);
 await db.dropDatabase();
 await ensureIndexes();
+await upgradeReadModels();
 
 let position = 0;
 const apply = async (type: string, payload: Record<string, unknown>) => {
@@ -38,7 +39,7 @@ const listed = (id: string, name: string, branchTitles: string[]) =>
         description: 'Lohnfertigung', lat: 51, lng: 7, listedOn: '2026-01-01',
     });
 const ask = async (q: string) => {
-    const answer = await findCompaniesTunedQueryHandler({ data: { params: { q: [q] } } } as never);
+    const answer = await findCompaniesTunedQueryHandler({ data: { params: [['q', q]] } } as never);
     return { ids: answer.items.map((item) => item.id), total: answer.total, hits: answer.hits };
 };
 const vocabulary = async (rows: string) =>
@@ -137,6 +138,7 @@ const words = db.collection('rm_companies_tuned_vocabulary');
 await words.insertOne({ _id: 'longgone' } as never);
 await words.deleteOne({ _id: BARE[0] } as never);
 await ensureIndexes();
+await upgradeReadModels();
 const afterStart = await equal('rm_companies_tuned');
 
 // A facet value is a string or a string of a list (0009 E4); nothing else counts, in the store as in the process.

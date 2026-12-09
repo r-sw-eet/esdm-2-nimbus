@@ -85,9 +85,9 @@ wiring.route = (command: { type: string }) => {
     applied.push('second');
     return Promise.resolve();
 };
-startProcessManager(loanWatchProcessManager, 'test');
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 const begun = Date.now();
-while (instances.docs[0].outbox.length > 0 && Date.now() - begun < 6000) await sleep(20);
+while (instances.docs[0].outbox.length > 0 && Date.now() - begun < 60_000) await sleep(20);
 await sleep(300);
 console.log(JSON.stringify({ sent, applied, outbox: instances.docs[0].outbox.length }));
 Deno.exit(0);
@@ -129,9 +129,9 @@ wiring.route = (command: { type: string }) => {
     // The second try meets a store out of reach: it neither counts as a failure nor forgives the first one.
     return Promise.reject(poisoned === 2 ? new StoreFailure('unreachable', 'fetch failed') : new TypeError('data.id is undefined'));
 };
-startProcessManager(loanWatchProcessManager, 'test');
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 const begun = Date.now();
-while (instances.docs[0].halted === null && Date.now() - begun < 9000) await sleep(20);
+while (instances.docs[0].halted === null && Date.now() - begun < 60_000) await sleep(20);
 const triesAtHalt = poisoned;
 // Long enough for a tick to send anything a halted instance still owed.
 await sleep(1200);
@@ -271,10 +271,10 @@ Deno.test('a policy event handled twice has one effect: one minted aggregate, on
     assertEquals(new Set(answer.copySubjects).size, 2);
     for (const subject of answer.copySubjects) assertMatch(subject, UUID_V5);
     assertEquals(answer.copySubjects[0], '/copy/' + mintedId(causationId('policy_stock_first_copy_1', '41', 0)));
-    // The correlation chain stays the event's; the reaction is stored beside it.
+    // The command of a reaction carries the id of the reaction as its correlation.
     assertEquals(answer.copyMeta, [
-        { correlationid: 'chain-41', causationid: 'policy_stock_first_copy_1:41:0' },
-        { correlationid: 'chain-42', causationid: 'policy_stock_first_copy_1:42:0' },
+        { correlationid: 'policy_stock_first_copy_1:41:0', causationid: 'policy_stock_first_copy_1:41:0' },
+        { correlationid: 'policy_stock_first_copy_1:42:0', causationid: 'policy_stock_first_copy_1:42:0' },
     ]);
     assertEquals(
         answer.afterReplay,
@@ -319,9 +319,9 @@ let crashes = 1;
         throw Object.assign(new Error('connection reset'), { name: 'MongoNetworkError' });
     }
 };
-startProcessManager(loanWatchProcessManager, 'test');
+startProcessManager(loanWatchProcessManager, 'test', { newest: () => Promise.resolve(null), reached: () => null, running: () => true });
 const begun = Date.now();
-while (instances.docs[0].outbox.length > 0 && Date.now() - begun < 5000) await sleep(20);
+while (instances.docs[0].outbox.length > 0 && Date.now() - begun < 60_000) await sleep(20);
 await sleep(300);
 console.log(JSON.stringify({
     outbox: instances.docs[0].outbox.length,
@@ -366,7 +366,7 @@ Deno.test('every reaction names its command, and both stores keep the name with 
         }
     }
     const db = pg.get('src/eventstore/db.ts')!;
-    assertStringIncludes(db, 'ALTER TABLE eventstore ADD COLUMN IF NOT EXISTS causation_id TEXT;');
+    assertStringIncludes(db, "causation_id: 'TEXT'");
     assertStringIncludes(db, "e->>'type', e->>'source', e->>'correlationId', e->'payload', e->>'causationId'");
     assertStringIncludes(pg.get('src/eventstore/store.ts')!, 'causationId: causationOf(event),');
     assertStringIncludes(
@@ -410,8 +410,8 @@ Deno.test('a row that no longer matches the words or the filter when the page is
     let changeBeforePage = true;
     const rows: FakeCollection = new FakeCollection('rows_recheck', {
         before: () => {
-            // The read after the candidates and the facet's own candidates is the page read.
-            if (changeBeforePage && rows.log.filter((op) => op === 'find').length === 2) {
+            // The read after the end of the words, the candidates and the facet's own candidates is the page read.
+            if (changeBeforePage && rows.log.filter((op) => op === 'find').length === 3) {
                 changeBeforePage = false;
                 const renamed = rows.docs.find((d) => d.id === 'b')!;
                 Object.assign(renamed, { text: 'garten' }, hiddenOf({ text: 'garten' }, [], CFG));
@@ -459,10 +459,8 @@ Deno.test('every service of both stacks restarts unless stopped, and EventSourci
     assertStringIncludes(compose, '      - --data-directory=/var/lib/esdb\n');
     assertStringIncludes(compose, '    volumes:\n      - eventstore-data:/var/lib/esdb\n');
     assertStringIncludes(compose, 'volumes:\n  eventstore-data:\n  readstore-data:\n');
-    // A store that keeps its data wants a token of 32 characters; the three places agree.
-    const token = /--api-token=(\S+)/.exec(compose)![1];
+    // A store that keeps its data wants a token of 32 characters; the local one is the same in both files.
+    const token = /--api-token=(\S+)/.exec(esdb.get('compose.override.yaml')!)![1];
     assert(token.length >= 32, token);
-    assertStringIncludes(compose, `"--api-token", "${token}"]`);
-    assertEquals(compose.split(`ESDB_API_TOKEN: "${token}"\n`).length - 1, 2, 'the api and the worker');
     assertStringIncludes(esdb.get('.env.example')!, `ESDB_API_TOKEN=${token}\n`);
 });

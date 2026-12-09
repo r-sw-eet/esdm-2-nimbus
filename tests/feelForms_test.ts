@@ -28,12 +28,12 @@ import { plan, check, refuse } from './write/boundaries.ts';
 // Two current users on one address break the invariant; a removal clears it.
 const first = plan([ev('accounts.user.registered', { id: 'u1', email: 'a@x.de' })]);
 const second = plan([ev('accounts.user.registered', { id: 'u2', email: 'a@x.de' })]);
-const stored = [{ type: 'registered', data: { id: 'u1', email: 'a@x.de' } }];
+const stored = [{ type: 'accounts.user.registered', data: { id: 'u1', email: 'a@x.de' } }];
 answer.one = check(first[0], [], [ev('accounts.user.registered', { id: 'u1', email: 'a@x.de' })]);
 answer.two = check(second[0], stored, [ev('accounts.user.registered', { id: 'u2', email: 'a@x.de' })]);
 answer.removed = check(
     second[0],
-    [...stored, { type: 'removed', data: { id: 'u1', email: 'a@x.de' } }],
+    [...stored, { type: 'accounts.user.removed', data: { id: 'u1', email: 'a@x.de' } }],
     [ev('accounts.user.registered', { id: 'u2', email: 'a@x.de' })],
 );
 const refusal = refuse('register-user', 'one-user-per-email', 'at-most-one-user');
@@ -51,16 +51,16 @@ const later = (days: number) => new Date(Date.now() + days * 86_400_000).toISOSt
 const opened = await onEvent(def, null, {
     id: '1', position: 1, type: 'library.loan.loan-opened', time: later(0),
     data: { id: 'L1', copyId: 'c', readerId: 'r', remindAt: later(1), dueAt: later(4), email: 'e', title: 't' },
-}, () => 'arm-1');
+});
 const renewed = await onEvent(def, opened!.doc, {
     id: '2', position: 2, type: 'library.loan.loan-renewed', time: later(1),
     data: { id: 'L1', remindAt: later(2), dueAt: later(8) },
-}, () => 'arm-2');
+});
 answer.renewedDue = renewed!.doc.nextDue?.slice(0, 10);
 const returned = await onEvent(def, renewed!.doc, {
     id: '3', position: 3, type: 'library.loan.loan-returned', time: later(2),
     data: { id: 'L1', returnedOn: later(2).slice(0, 10) },
-}, () => 'arm-3');
+});
 answer.retired = returned?.doc.retired ?? null;
 answer.timersAfterRetire = Object.keys(returned!.doc.timers).length;
 // A reserved loan returns onto the hold shelf (the then branch of the if emit), an
@@ -68,15 +68,15 @@ answer.timersAfterRetire = Object.keys(returned!.doc.timers).length;
 const heldOpened = await onEvent(def, null, {
     id: '4', position: 4, type: 'library.loan.loan-opened', time: later(0),
     data: { id: 'L2', copyId: 'c2', readerId: 'r2', remindAt: later(1), dueAt: later(4), email: 'e2', title: 't2' },
-}, () => 'arm-4');
+});
 const held = await onEvent(def, heldOpened!.doc, {
     id: '5', position: 5, type: 'library.loan.hold-placed', time: later(1),
     data: { id: 'L2', heldFor: 'reader-9' },
-}, () => 'arm-5');
+});
 const heldBack = await onEvent(def, held!.doc, {
     id: '6', position: 6, type: 'library.loan.loan-returned', time: later(2),
     data: { id: 'L2', returnedOn: later(2).slice(0, 10) },
-}, () => 'arm-6');
+});
 answer.heldCommands = heldBack!.commands.map((c) => [c.command, c.data.heldFor ?? null]);
 answer.plainCommands = returned!.commands.map((c) => [c.command, c.data.heldFor ?? null]);
 console.log(JSON.stringify(answer));

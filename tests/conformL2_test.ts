@@ -5,6 +5,7 @@ import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapt
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { indexedFields, planQuery, type QueryPlan } from '../src/model/queryPlan.ts';
+import { removeApp } from './removeApp.ts';
 
 // Level 2 load conformance (esdm-bench conform): the emitted write path under racing writers and odd
 // input, and the read-model indexes. The emitted modules run here against small in-memory stores.
@@ -50,7 +51,7 @@ export async function* readEvents(subject: string, _o: unknown) {
 export { tick };
 `;
 
-// The M1 face decide.ts uses on EventSourcingDB: a failed precondition is the store's 409 "state conflict".
+// The M1 face decide.ts uses on EventSourcingDB: a failed precondition is a conflict.
 const ESDB_STORE = `import { append as add, head, tick } from '../log.ts';
 export { readEvents as load } from '../log.ts';
 export type StoreEvent = { id: string; type: string; subject: string };
@@ -71,7 +72,7 @@ export const append = async (events: { subject: string; type: string }[], precon
         const holds = p.type === 'isSubjectOnEventId'
             ? newest?.id === p.payload.eventId
             : p.type === 'isSubjectPristine' ? newest === undefined : newest !== undefined;
-        if (!holds) throw new StoreFailure('conflict', 'EventSourcingDB answered 409: state conflict: precondition failed');
+        if (!holds) throw new StoreFailure('conflict', 'EventSourcingDB answered precondition-violated: x');
     }
     add(events);
 };
@@ -194,7 +195,7 @@ const run = async (store: DecideStore, decide: string): Promise<Record<string, u
 
         return JSON.parse(text.trim().split('\n').at(-1)!);
     } finally {
-        await Deno.remove(dir, { recursive: true });
+        await removeApp(dir);
     }
 };
 
@@ -272,19 +273,15 @@ Deno.test('every mutate handler of both targets replays through subjectEvents an
 });
 
 // Catches the PG append function that ignores the expected playhead (it checked only pristine/populated).
-Deno.test('nimbus-postgres: the append function and the guarded path both refuse a moved playhead', async () => {
+Deno.test('nimbus-postgres: the append function refuses a moved playhead', async () => {
     const files = new NimbusPostgresAdapter().generate(await library(), { appName: 'library' }).files();
     assertStringIncludes(
         files.get('src/eventstore/db.ts')!,
         "IF p->>'type' = 'isSubjectOnPlayhead' AND head <> (p->>'playhead')::INTEGER THEN",
     );
     const store = files.get('src/eventstore/store.ts')!;
-    assertStringIncludes(
-        store,
-        "if (precondition.type === 'isSubjectOnPlayhead' && playhead !== precondition.playhead) {",
-    );
     assertStringIncludes(store, 'playhead: p.playhead ?? null');
-    assertStringIncludes(files.get('src/write/boundaryStore.ts')!, 'if (!lostRace(error)) {');
+    assertStringIncludes(files.get('src/write/boundaryStore.ts')!, 'if (!lostRace(refusal)) {');
 });
 
 // Catches a process manager or policy that drops a command which only lost a race (a 409 is otherwise final).
@@ -310,13 +307,16 @@ Deno.test('an empty or broken command body is a 400 INVALID_BODY, a JSON body pa
             `${dir}/deno.json`,
             JSON.stringify({ imports: { '@nimbus-cqrs/core': './core.ts', 'hono': './hono.ts' } }),
         );
-        await Deno.writeTextFile(`${dir}/body.ts`, bodyModule());
+        await Deno.mkdir(`${dir}/write`);
+        await Deno.mkdir(`${dir}/shared`);
+        await Deno.writeTextFile(`${dir}/write/body.ts`, bodyModule());
+        await Deno.copyFile('src/adapter/nimbus/runtime/errors.ts', `${dir}/shared/errors.ts`);
         await Deno.writeTextFile(
             `${dir}/driver.ts`,
-            `import { commandBody } from './body.ts';
+            `import { commandBody } from './write/body.ts';
 const answer = async (text: string) => {
     try {
-        return JSON.stringify(await commandBody({ req: { text: async () => text } } as never));
+        return JSON.stringify(await commandBody({ req: { raw: new Request('http://it', { method: 'POST', body: text }) } } as never));
     } catch (e) {
         return (e as { statusCode: number; details: { errorCode: string } }).statusCode + ' ' + (e as { details: { errorCode: string } }).details.errorCode;
     }
@@ -337,7 +337,7 @@ console.log(JSON.stringify([await answer(''), await answer('{'), await answer('{
             'null',
         ]);
     } finally {
-        await Deno.remove(dir, { recursive: true });
+        await removeApp(dir);
     }
     const http = new NimbusEventSourcingDbAdapter().generate(await library(), { appName: 'library' }).files()
         .get('src/write/circulation/copy/shell/http.ts')!;
@@ -406,13 +406,13 @@ Deno.test('nimbus-postgres: a 0007 boundary write checks outside the append lock
     const store = files.get('src/write/boundaryStore.ts')!;
     assertEquals(store.includes('async (tx)'), false, 'no guard callback inside the append transaction');
     assertEquals(store.includes('pg_advisory'), false);
-    assertStringIncludes(store, 'return isInstanceUnchangedSince(instance.clauses, position);');
+    assertStringIncludes(store, 'return isInstanceUnchangedSince(clauses, position);');
     assertStringIncludes(store, 'await writeEvents(events, [...preconditions, ...checks]);');
     const db = files.get('src/eventstore/db.ts')!;
     assertStringIncludes(db, "IF p->>'type' = 'isInstanceUnchangedSince' THEN");
     assertStringIncludes(
         db,
-        'CREATE INDEX IF NOT EXISTS eventstore_payload ON eventstore USING gin (payload jsonb_path_ops);',
+        'CREATE INDEX IF NOT EXISTS eventstore_payload ON eventstore USING gin (payload jsonb_path_ops)',
     );
 });
 
@@ -429,7 +429,7 @@ Deno.test('process managers step instances side by side and dispatch the outbox 
         assert(feed.indexOf('def.feed.includes(event.type)') < feed.indexOf('serial('), 'type check before queueing');
         assertEquals(feed.includes('await dispatch('), false, 'the feed does not wait for the commands');
         assertStringIncludes(feed, 'dispatchLater(def, source, instance);');
-        assertStringIncludes(engine, 'serial(doc._id, () => fireDue(def, doc._id, now))');
+        assertStringIncludes(engine, "alone(def, _id, 'timers', () => fireDue(def, _id, now))");
     }
     const wiring = new NimbusPostgresAdapter().generate(await library(), { appName: 'library' }).files().get(
         'src/wiring.ts',

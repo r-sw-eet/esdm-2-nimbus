@@ -30,6 +30,8 @@ interface Trouble {
     error: string;
     attempts: number;
     since: string;
+    /** No failure: the event has no answer yet. */
+    still?: boolean;
 }
 
 interface Memory {
@@ -37,26 +39,35 @@ interface Memory {
     troubles: Map<string, Trouble>;
     shown: string | null;
     halted: boolean;
-    /** The halt this process stored, to replace it when an older event of another lane halts too. */
-    haltedOn?: Trouble;
+    /** The write that shows a standstill, while it is under way: a later state must land after it. */
+    standing: Promise<void> | null;
+    /** The store still shows the `retrying` of a worker that is gone. */
+    leftRetrying: boolean;
 }
 
 const memory = new Map<string, Memory>();
 
-// A failed read is counted apart from an event of the same number.
+// A failed read is counted apart from an event of the same number. Event ids are numbers in both stores.
 const keyOf = (event: EventRef): string => (event.type === 'read-after' ? 'read:' : '') + event.id;
 
 const mine = (id: string): Memory => {
     let entry = memory.get(id);
     if (entry === undefined) {
-        entry = { failures: new Map(), troubles: new Map(), shown: null, halted: false };
+        entry = {
+            failures: new Map(),
+            troubles: new Map(),
+            shown: null,
+            standing: null,
+            halted: false,
+            leftRetrying: false,
+        };
         memory.set(id, entry);
     }
     return entry;
 };
 
 /** Writes until the store takes it: a count or a halt that is lost would give an event fresh attempts. */
-const durably = async (write: () => Promise<unknown>): Promise<void> => {
+export const durably = async (write: () => Promise<unknown>, refused: 'retry' | 'throw' = 'retry'): Promise<void> => {
     for (let attempt = 1;; attempt++) {
         try {
             await write();
@@ -64,6 +75,7 @@ const durably = async (write: () => Promise<unknown>): Promise<void> => {
         } catch (error) {
             // Thrown on, it would end the lane with its event still open and the cursor frozen behind it.
             if (classify(error) !== 'transient') {
+                if (refused === 'throw') throw error;
                 getLogger().error({
                     category: 'Subscriptions',
                     message: 'a failure record was not stored',
@@ -87,7 +99,14 @@ export const register = async (id: string): Promise<void> => {
             }
         }
     })();
-    const entry: Memory = { failures: new Map(), troubles: new Map(), shown: null, halted: doc?.state === 'halted' };
+    const entry: Memory = {
+        failures: new Map(),
+        troubles: new Map(),
+        shown: null,
+        standing: null,
+        halted: doc?.state === 'halted',
+        leftRetrying: doc?.state === 'retrying',
+    };
     for (const [key, count] of Object.entries(doc?.failures ?? {})) entry.failures.set(key, count);
     memory.set(id, entry);
 };
@@ -109,7 +128,14 @@ const fields = (trouble: Trouble | null): Record<string, unknown> => {
     return rest;
 };
 
-const remember = (id: string, event: EventRef, state: 'retrying' | 'halted', error: string, attempts: number) => {
+const remember = (
+    id: string,
+    event: EventRef,
+    state: 'retrying' | 'halted',
+    error: string,
+    attempts: number,
+    since = Date.now(),
+) => {
     const entry = mine(id);
     const key = keyOf(event);
     const before = entry.troubles.get(key);
@@ -118,7 +144,7 @@ const remember = (id: string, event: EventRef, state: 'retrying' | 'halted', err
         event,
         error,
         attempts,
-        since: before?.state === state ? before.since : new Date().toISOString(),
+        since: before?.state === state ? before.since : new Date(since).toISOString(),
     };
     entry.troubles.set(key, trouble);
     return { entry, key, trouble, changed: entry.shown !== key + '/' + state || before?.attempts !== attempts };
@@ -140,9 +166,31 @@ const current = (entry: Memory): Trouble | null =>
 const shownKey = (trouble: Trouble | null): string | null =>
     trouble === null ? null : keyOf(trouble.event) + '/' + trouble.state + '/' + trouble.attempts;
 
+/** True when the event shows a failure or a standstill, which `passed` has to clear. */
+export const isTroubled = (id: string, event: EventRef): boolean => mine(id).troubles.has(keyOf(event));
+
+/** An event without an answer since `since`: shown like a retry until it passes or fails, never counted. */
+export const standstill = (id: string, event: EventRef, error: string, since: number): void => {
+    const entry = mine(id);
+    const before = entry.troubles.get(keyOf(event));
+    if (entry.standing !== null || (before !== undefined && (!before.still || entry.shown !== null))) return;
+    if (before === undefined) {
+        getLogger().error({ category: 'Subscriptions', message: `Subscription ${id}, event ${event.id}: ${error}` });
+    }
+    remember(id, event, 'retrying', error, 0, since).trouble.still = true;
+    entry.standing = showCurrent(id, entry).finally(() => entry.standing = null);
+};
+
 /** A transient failure: shown as retrying, nothing counted. Best effort, since the store may be the one away. */
 export const retrying = async (id: string, event: EventRef, error: string, attempts: number): Promise<void> => {
-    const { entry } = remember(id, event, 'retrying', error, attempts);
+    const entry = mine(id);
+    await entry.standing;
+    if (entry.troubles.get(keyOf(event))?.still) entry.shown = null;
+    remember(id, event, 'retrying', error, attempts);
+    await showCurrent(id, entry);
+};
+
+const showCurrent = async (id: string, entry: Memory): Promise<void> => {
     const shown = current(entry);
     if (entry.halted || shownKey(shown) === entry.shown) return;
     entry.shown = shownKey(shown);
@@ -160,6 +208,7 @@ export const retrying = async (id: string, event: EventRef, error: string, attem
 
 /** A counted failure: its count is stored before the next attempt, so a restart does not give fresh attempts. */
 export const failed = async (id: string, event: EventRef, error: string, attempts: number): Promise<void> => {
+    await mine(id).standing;
     const { entry, key } = remember(id, event, 'retrying', error, attempts);
     entry.failures.set(key, attempts);
     if (entry.halted) return;
@@ -176,6 +225,7 @@ export const failed = async (id: string, event: EventRef, error: string, attempt
 /** The event passed after a failure: the subscription shows the next trouble it still has, or running. */
 export const passed = async (id: string, event: EventRef): Promise<void> => {
     const entry = mine(id);
+    await entry.standing;
     const key = keyOf(event);
     const counted = entry.failures.delete(key);
     entry.troubles.delete(key);
@@ -187,32 +237,73 @@ export const passed = async (id: string, event: EventRef): Promise<void> => {
             { _id: id, state: { $ne: 'halted' } },
             { $set: fields(next), ...(counted ? { $unset: { ['failures.' + key]: '' } } : {}) },
         );
-    if (counted) await durably(write);
-    else await write().catch(() => {});
+    // A lost write would show `retrying` until the next failure.
+    await durably(write);
+};
+
+/** The feed is open: a `retrying` that a stopped worker left behind ends without a new event. */
+export const connected = async (id: string): Promise<void> => {
+    const entry = mine(id);
+    if (!entry.leftRetrying) return;
+    entry.leftRetrying = false;
+    if (entry.troubles.size > 0) return;
+    await durably(async () =>
+        (await subscriptionDocs()).updateOne({ _id: id, state: 'retrying' }, { $set: fields(null) })
+    );
 };
 
 /**
- * The halt: stored before anything else happens, and kept until `ops retry` or `ops skip`. When two lanes halt,
- * the older event is shown, since the cursor stays before it and `ops skip` must pass over that one.
+ * The halt: stored before anything else happens, and kept until `ops retry` or `ops skip`. The first one stays: an
+ * event that fails in another lane meanwhile is behind the cursor and comes again after the repair. False when the
+ * store is past the event already, by another worker or by `ops skip`.
  */
-export const halt = async (id: string, event: EventRef, error: string, attempts: number): Promise<void> => {
+export const halt = async (id: string, event: EventRef, error: string, attempts: number): Promise<boolean> => {
     const { entry, key, trouble } = remember(id, event, 'halted', error, attempts);
-    entry.failures.set(key, attempts);
-    const older = entry.haltedOn !== undefined && positionOf(trouble) < positionOf(entry.haltedOn);
-    if (entry.halted && !older) return;
-    const replaced = entry.haltedOn;
+    if (entry.halted) return true;
     entry.halted = true;
-    entry.haltedOn = trouble;
+    entry.failures.set(key, attempts);
     entry.shown = shownKey(trouble);
-    await durably(async () =>
-        (await subscriptionDocs()).updateOne(
-            replaced === undefined
-                ? { _id: id, state: { $ne: 'halted' } }
-                : { _id: id, state: 'halted', event_id: replaced.event.id },
+    const position = event.type === 'read-after' ? null : positionOf(trouble);
+    const open = position === null
+        ? {}
+        : { skipped: { $ne: event.id }, $or: [{ position: { $lt: position } }, { position: null }] };
+    let outcome: 'halted' | 'passed' | 'gone' = 'halted';
+    await durably(async () => {
+        const docs = await subscriptionDocs();
+        const { matchedCount } = await docs.updateOne(
+            { _id: id, state: { $ne: 'halted' }, ...open },
             { $set: { ...fields(trouble), ['failures.' + key]: attempts } },
-        )
-    );
+        );
+        if (matchedCount === 1) return;
+        const doc = await docs.findOne({ _id: id });
+        if (doc?.state === 'halted') return;
+        const isPast = position !== null && (doc?.skipped?.includes(event.id) || (doc?.position ?? -1) >= position);
+        // Neither: the record changed between the two calls, so the write is tried again.
+        if (doc !== null && !isPast) throw new Error(`the halt of ${id} at event ${event.id} was not stored`);
+        outcome = doc === null ? 'gone' : 'passed';
+    });
+    // Ends the feed and the process: the next start makes the record again.
+    if (outcome === 'gone' as string) throw new Error(`the subscription ${id} has no record to store its halt in`);
+    if (outcome === 'passed' as string) {
+        entry.halted = false;
+        getLogger().warn({
+            category: 'Subscriptions',
+            message: `Subscription ${id} passes event ${event.id}, which the stored cursor is past: ${error}`,
+        });
+        await passed(id, event);
+        return false;
+    }
+    return true;
 };
+
+/** Nothing of the subscription is retried or halted in this process. */
+export const isRunning = (id: string): boolean => {
+    const { halted, troubles } = mine(id);
+    return !halted && troubles.size === 0;
+};
+
+/** True once this process halted the subscription, before the store shows it. */
+export const isHalting = (id: string): boolean => mine(id).halted;
 
 /** True while the stored state of the subscription is halted. */
 export const isHalted = async (id: string): Promise<boolean> =>
@@ -243,12 +334,11 @@ export const retry = async (id: string): Promise<Repair> => {
     return { ok: true, event: { id: String(doc.event_id), type: String(doc.event_type) } };
 };
 
-/** ops skip: the cursor moves past the halted event on purpose; a failed read has no event to pass over. */
+/** ops skip: the worker passes over exactly this event; a failed read has no event to pass over. */
 export const skip = async (id: string, eventId: string): Promise<Repair> => {
     const doc = await haltedDoc(id);
     if (doc === null) return { ok: false, code: 'NOT_HALTED', message: `subscription ${id} is not halted` };
-    const position = Number(eventId);
-    if (doc.event_id !== eventId || doc.event_type === 'read-after' || !Number.isSafeInteger(position)) {
+    if (doc.event_id !== eventId || doc.event_type === 'read-after' || !Number.isSafeInteger(Number(eventId))) {
         return {
             ok: false,
             code: 'WRONG_EVENT',
@@ -257,7 +347,7 @@ export const skip = async (id: string, eventId: string): Promise<Repair> => {
     }
     const result = await (await subscriptionDocs()).updateOne(
         { _id: id, state: 'halted', event_id: eventId },
-        { $set: fields(null), $max: { position }, $unset: { failures: '' } },
+        { $set: fields(null), $addToSet: { skipped: eventId }, $unset: { failures: '' } },
     );
     if (result.matchedCount !== 1) {
         return { ok: false, code: 'NOT_HALTED', message: `subscription ${id} is not halted` };
@@ -355,6 +445,9 @@ export const processCollection = async (manager: string) => {
     );
 };
 
+/** The id `ops`, `/health` and the subscriptions know a process manager by. */
+const processId = (manager: string): string => 'pm_' + manager.replaceAll('-', '_') + '_1';
+
 /**
  * Halts one instance; a failure on its first event creates the document, so the halt is never lost. Written on its
  * own, outside the step that failed.
@@ -369,15 +462,22 @@ export const haltProcess = async (
     const { _id: _key, halted: _halted, ...insert } = fresh;
     getLogger().critical({
         category: manager,
-        message: `instance ${instance} halted: ${halt.error}; ops retry-instance ${manager} ${instance} tries it again`,
+        message: `instance ${instance} halted: ${halt.error}; ops retry-instance ${
+            processId(manager)
+        } ${instance} tries it again`,
     });
-    await durably(async () =>
-        (await processCollection(manager)).updateOne(
-            { _id: instance },
-            { $set: { halted: record }, $setOnInsert: insert },
-            { upsert: true },
-        )
-    );
+    await durably(async () => {
+        try {
+            await (await processCollection(manager)).updateOne(
+                { _id: instance, halted: LIVE_INSTANCE },
+                { $set: { halted: record }, $setOnInsert: insert },
+                { upsert: true },
+            );
+        } catch (error) {
+            // The instance is halted already: the first halt stays.
+            if ((error as { code?: number }).code !== 11000) throw error;
+        }
+    }, 'throw');
 };
 
 /** /health lists at most this many halted instances per process manager, the first by instance id. */
@@ -401,7 +501,7 @@ export const haltedProcesses = async (
             const h = haltOf(doc);
             if (h === null) continue;
             all.push({
-                id: 'pm_' + manager.replaceAll('-', '_') + '_1',
+                id: processId(manager),
                 instance: doc._id,
                 command: h.command,
                 ...(h.command === null && h.event !== null ? { event: h.event } : {}),
@@ -425,7 +525,7 @@ export const inboxCollection = async (manager: string) => {
 
 export type InstanceRepair =
     | { ok: true; command: EventRef | null; event: EventRef | null; inbox: number }
-    | { ok: false; code: 'UNKNOWN_INSTANCE' | 'NOT_HALTED' | 'WRONG_COMMAND'; message: string };
+    | { ok: false; code: 'UNKNOWN_INSTANCE' | 'NOT_HALTED' | 'WRONG_EVENT'; message: string };
 
 const waiting = async (manager: string, instance: string): Promise<number> =>
     await (await inboxCollection(manager)).countDocuments({ instance });
@@ -489,7 +589,7 @@ export const skipInstance = async (manager: string, instance: string, id: string
     } else {
         return {
             ok: false,
-            code: 'WRONG_COMMAND',
+            code: 'WRONG_EVENT',
             message: `instance ${instance} of ${manager} is halted on ${h.command?.id ?? h.event?.id}, not on ${id}`,
         };
     }

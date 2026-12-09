@@ -5,7 +5,7 @@ export type Rec = Record<string, unknown>;
 /** The capability has no call in the wiring files; nothing silently does nothing. */
 export class NotWired extends Error {}
 
-/** A call that did not pass; `transient` only when no attempt reached the system: an answer without 2xx counts. */
+/** A call that did not pass; `transient` only when no attempt got an answer that counts. */
 export class CallFailed extends Error {
     constructor(message: string, readonly transient: boolean) {
         super(message);
@@ -15,6 +15,15 @@ export class CallFailed extends Error {
 
 /** A failed call is tried once more by its handler before the failure is logged. */
 export const HANDLER_ROUNDS = 2;
+export const HANDLER_ROUND_PAUSE_MS = 1000;
+/** The whole call, its answer read to the end. */
+export const OUTBOUND_TIMEOUT_MS = 10_000;
+
+/** The system is overloaded or being deployed: a later attempt gets past it, like one without an answer. */
+export const TRANSIENT_STATUSES: readonly number[] = [429, 502, 503, 504];
+
+/** How much of an answer a log line holds when the wiring asks for it. */
+export const LOGGED_ANSWER_CHARS = 2000;
 
 export type Auth = {
     readonly kind: string;
@@ -36,22 +45,55 @@ const headers = (auth: Auth | null): Record<string, string> => {
 
 const log = (line: Rec) => console.log(JSON.stringify(line));
 
+const WORDS: [string, RegExp][] = [
+    ['timeout', /timed? ?out/i],
+    ['dns', /dns|lookup|resolve|invalid url/i],
+    ['tls', /tls|ssl|certificate|handshake/i],
+    ['refused', /refused|unreachable/i],
+];
+
+/** One word for an attempt without a whole answer. The text of the client holds the filled URL, so it is never told. */
+const wordFor = (error: unknown, status: number): string => {
+    if (status > 0) return 'broken-answer';
+    const texts: string[] = [];
+    for (let e = error as Error | undefined; e !== undefined && texts.length < 8; e = e.cause as Error | undefined) {
+        // Without the URL: a host such as tls.example.org is no reason.
+        texts.push(`${e.name} ${e.message}`.replace(/\S+:\/\/\S+/g, ''));
+    }
+    return WORDS.find(([, pattern]) => texts.some((text) => pattern.test(text)))?.[0] ?? 'reset';
+};
+
 /** The HTTP request with the declared retry; every attempt is one structured log line. */
 export const send = async (
     call: {
         system: string;
         capability: string;
         method: string;
+        /** The path as the wiring file has it, with its holes: what errors and logs may name. */
+        path: string;
         url: string;
+        /** The variable of the base URL; without one the URL is the path alone. */
+        baseEnv: string;
         auth: Auth | null;
         times: number;
         backoffMs: number;
+        logResponse: boolean;
     },
-    body: Rec,
+    body: Rec | null,
     idempotencyKey?: string,
 ): Promise<number> => {
+    const name = `${call.system}.${call.capability} ${call.method} ${call.path}`;
+    const missing = call.auth !== null && env(call.auth.env) === ''
+        ? call.auth.env
+        : call.url.startsWith('/')
+        ? call.baseEnv
+        : null;
+    // A call that can only be refused, or that has no address, never leaves the app.
+    if (missing !== null) {
+        throw new CallFailed(`${name}: ${missing} is not set`, false);
+    }
     let last = '';
-    let answered = false;
+    let counts = false;
     for (let attempt = 1; attempt <= call.times; attempt++) {
         let status = 0;
         try {
@@ -60,27 +102,33 @@ export const send = async (
                 headers: idempotencyKey === undefined
                     ? headers(call.auth)
                     : { ...headers(call.auth), 'Idempotency-Key': idempotencyKey },
-                body: JSON.stringify(body),
-                signal: AbortSignal.timeout(10_000),
+                ...(body === null ? {} : { body: JSON.stringify(body) }),
+                // Another address never gets the body, the credential or the key of this one.
+                redirect: 'manual',
+                signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
             });
             status = response.status;
-            answered = true;
+            if (!TRANSIENT_STATUSES.includes(status)) counts = true;
             // Only an answer that arrived whole counts as delivered; a cut-off body is an unknown
             // outcome, and the same Idempotency-Key keeps the retry of this attempt safe.
             const answer = await response.text();
-            log({ externalCall: `${call.system}.${call.capability}`, attempt, status, answer });
+            log({
+                externalCall: `${call.system}.${call.capability}`,
+                attempt,
+                status,
+                ...(call.logResponse
+                    ? { answer: [...answer.slice(0, 2 * LOGGED_ANSWER_CHARS)].slice(0, LOGGED_ANSWER_CHARS).join('') }
+                    : {}),
+            });
             if (status >= 200 && status < 300) return status;
             last = `HTTP ${status}`;
         } catch (error) {
-            last = answered ? `HTTP ${status} did not answer completely: ${String(error)}` : String(error);
+            last = wordFor(error, status);
             log({ externalCall: `${call.system}.${call.capability}`, attempt, status, error: last });
         }
         if (attempt < call.times) await new Promise((r) => setTimeout(r, call.backoffMs * attempt));
     }
-    throw new CallFailed(
-        `${call.system}.${call.capability} failed after ${call.times} attempt(s): ${last}`,
-        !answered,
-    );
+    throw new CallFailed(`${name}: ${last}`, !counts);
 };
 
 /** Body values typed as the wiring declares them; a missing value stays null. */
@@ -89,8 +137,21 @@ export const asNumber = (v: unknown): number | null => (v == null ? null : Numbe
 export const asString = (v: unknown): string | null => (v == null ? null : String(v));
 export const asBool = (v: unknown): boolean | null => (v == null ? null : Boolean(v));
 
+/** A value in the path of a call: one that would lead to another path is refused before anything is sent. */
+export const segment = (name: string, value: unknown): string => {
+    const text = value == null ? '' : String(value);
+    if (['', '.', '..'].includes(text)) {
+        throw new CallFailed(`the path value ${name} is ${JSON.stringify(text)}`, false);
+    }
+    return encodeURIComponent(text);
+};
+
 /** The base URL: `<SYSTEM>_BASE_URL` (or the file's own `${ENV}`) wins over a literal one. */
 export const baseUrl = (envName: string, literal: string): string => (env(envName) || literal).replace(/\/+$/, '');
+
+/** A handler whose constraint does not hold makes no call; the event is done. */
+export const skipped = (handler: string, event: string, constraint: string): void =>
+    log({ handler, event, skipped: constraint });
 
 /** Runs a handler's calls after the event is stored; a failure is retried, then thrown to the subscription. */
 export const runEffects = async (handler: string, effects: (() => Promise<unknown>)[]): Promise<void> => {
@@ -100,13 +161,9 @@ export const runEffects = async (handler: string, effects: (() => Promise<unknow
                 await effect();
                 break;
             } catch (error) {
-                if (error instanceof NotWired) {
-                    log({ handler, error: error.message });
-                    break;
-                }
                 log({ handler, round, of: HANDLER_ROUNDS, error: String(error) });
-                if (round === HANDLER_ROUNDS) throw error;
-                await new Promise((r) => setTimeout(r, 1000));
+                if (error instanceof NotWired || round === HANDLER_ROUNDS) throw error;
+                await new Promise((r) => setTimeout(r, HANDLER_ROUND_PAUSE_MS));
             }
         }
     }
@@ -143,6 +200,9 @@ export const signatureOk = async (
     const value = (given.startsWith('sha256=') ? given.slice(7) : given).trim().toLowerCase();
     return sameText(value, expected);
 };
+
+/** Names the command of a webhook call like one of a reaction, so the event store knows a repeat of it. */
+export const inboundCausation = (fingerprint: string): string => `inbound:${fingerprint}`;
 
 /** The identity of a webhook call for `idempotent: true`: its path and its raw body. */
 export const fingerprint = async (path: string, raw: Uint8Array<ArrayBuffer>): Promise<string> => {

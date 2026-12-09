@@ -13,12 +13,27 @@ export type StoreEvent = {
     playhead: number;
     event: string;
     source: string;
-    correlationId: string;
+    /** Null for an event that another writer stored without one. */
+    correlationId: string | null;
     /** The reaction (policy or process manager) whose command appended the event, null for a caller's own. */
     causationId: string | null;
     payload: Record<string, unknown>;
     recordedOn: Date;
 };
+
+// Named, never `*`: a later release adds a column under this one's prepared statements.
+export const EVENT_COLUMNS = [
+    'id',
+    'aggregate',
+    'aggregate_id',
+    'playhead',
+    'event',
+    'source',
+    'correlation_id',
+    'causation_id',
+    'payload',
+    'recorded_on',
+];
 
 export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
     return {
@@ -30,7 +45,7 @@ export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
         playhead: Number(row.playhead),
         event: String(row.event),
         source: String(row.source),
-        correlationId: String(row.correlation_id),
+        correlationId: typeof row.correlation_id === 'string' ? row.correlation_id : null,
         causationId: typeof row.causation_id === 'string' ? row.causation_id : null,
         payload: row.payload as Record<string, unknown>,
         recordedOn: row.recorded_on as Date,
@@ -54,7 +69,7 @@ export const storeEventToNimbusEvent = <TEvent extends Event>(
     return {
         specversion: '1.0',
         id: storeEvent.id,
-        correlationid: storeEvent.correlationId,
+        ...(storeEvent.correlationId === null ? {} : { correlationid: storeEvent.correlationId }),
         time: storeEvent.recordedOn.toISOString(),
         source: storeEvent.source,
         type: storeEvent.event,

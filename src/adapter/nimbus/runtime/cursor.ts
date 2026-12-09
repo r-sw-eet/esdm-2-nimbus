@@ -1,5 +1,6 @@
 // M7 cursor: one durable document per subscription in the read store, holding its position and its status.
 
+import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
 
@@ -16,7 +17,13 @@ export type SubscriptionDoc = {
     readonly attempts: number;
     readonly since: string;
     readonly failures?: Record<string, number>;
+    /** The newest event the subscription is done with, as its store names it; absent in records of older releases. */
+    readonly last?: Last;
+    /** Events `ops skip` named that the cursor has not passed yet. */
+    readonly skipped?: string[];
 };
+
+export type Last = { readonly id: string; readonly hash: string };
 
 export type Start = 'beginning' | 'end';
 
@@ -41,9 +48,31 @@ export const runningDoc = (position: number | null): Omit<SubscriptionDoc, '_id'
 export const load = async (id: string): Promise<number | null> =>
     (await (await subscriptionDocs()).findOne({ _id: id }))?.position ?? null;
 
-/** Moves the cursor forward; it never moves back, so a late save of an older position does nothing. */
-export const save = async (id: string, position: number): Promise<void> => {
-    await (await subscriptionDocs()).updateOne({ _id: id }, { $max: { position } });
+/** Where a feed starts: its position, the event that proves the store is the same one, and what it passes over. */
+export const resume = async (
+    id: string,
+): Promise<{ position: number | null; last: Last | null; skipped: string[] }> => {
+    const doc = await (await subscriptionDocs()).findOne({ _id: id });
+    return { position: doc?.position ?? null, last: doc?.last ?? null, skipped: doc?.skipped ?? [] };
+};
+
+/**
+ * Moves the cursor forward, its event with it; it never moves back, so a late save of an older position does
+ * nothing. The skipped events it has passed are forgotten.
+ */
+export const save = async (
+    id: string,
+    position: number,
+    last: Last | null = null,
+    passed: readonly string[] = [],
+): Promise<void> => {
+    await (await subscriptionDocs()).updateOne(
+        { _id: id, $or: [{ position: { $lt: position } }, { position: null }] },
+        {
+            $set: { position, ...(last === null ? {} : { last }) },
+            ...(passed.length === 0 ? {} : { $pull: { skipped: { $in: [...passed] } } }),
+        },
+    );
 };
 
 /**
@@ -65,6 +94,41 @@ export const ensure = async (
             { upsert: true },
         );
     }
+};
+
+/** How long a delete is remembered at least, and how often the worker looks for older ones. */
+export const DELETED_KEEP_MS = 86_400_000;
+export const DELETED_SWEEP_MS = 3_600_000;
+
+/** The memory of the deletes of one read model, and the subscription that writes the read model. */
+export type Deletes = { readonly collection: string; readonly subscription: string };
+
+/** Drops the deletes no redelivery can ask for any more: old ones, below the stored cursor. */
+const forgetDeletes = async ({ collection, subscription }: Deletes): Promise<void> => {
+    const position = await load(subscription);
+    if (position === null) return;
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+    const at = new Date(Date.now() - DELETED_KEEP_MS).toISOString();
+    await db.collection(collection).deleteMany({ at: { $lt: at }, position: { $lt: position } });
+};
+
+/** In the worker, at its start and once an hour. */
+export const startForgetting = (all: readonly Deletes[]): void => {
+    const sweep = () => {
+        for (const deletes of all) {
+            forgetDeletes(deletes).catch((error) => {
+                getLogger().warn({
+                    category: 'Subscriptions',
+                    message: `${deletes.collection} was not cleared, the next round tries it again`,
+                    error: error as Error,
+                });
+            });
+        }
+    };
+    if (all.length === 0) return;
+    sweep();
+    setInterval(sweep, DELETED_SWEEP_MS);
 };
 
 /** Where an id of an earlier release kept its cursor: read it, and drop it once it is carried over. */

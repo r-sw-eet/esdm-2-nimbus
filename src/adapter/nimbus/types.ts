@@ -40,6 +40,12 @@ export const zod = (field: Field): string => {
     }
 };
 
+/** Whether a value may hold content the model does not describe: every object, and whatever has no type. */
+export const isOpen = (field: Field): boolean =>
+    field.jsonType === 'array'
+        ? field.element === null || isOpen(field.element)
+        : !['string', 'boolean', 'integer', 'number'].includes(field.jsonType);
+
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 /** Declared properties are checked, undeclared ones kept: JSON Schema admits additional properties by default. */

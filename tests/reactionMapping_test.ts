@@ -8,9 +8,8 @@ import { createModel } from '../src/model/modelFactory.ts';
 // annotation were silently ignored.
 
 const MODEL_DIR = new URL('../examples/manufacturing/model', import.meta.url).pathname;
-const DEFAULT_MAPPING = '{ requestId: id, customerName: customerName, product: product, quantity: quantity }';
-/** Unique to the reaction document: only a policy carries deliveryGuarantee. */
-const POLICY_ANCHOR = 'scope:\n  domain: manufacturing\ndeliveryGuarantee:';
+const DEFAULT_MAPPING =
+    '{ requestId: id, customerName: customerName, product: product, quantity: quantity, tags: tags }';
 const REACTION = 'src/policies/draftQuoteOnRequest.policy.ts';
 
 /** The example model, optionally carrying the mapping annotation, generated to a file map. */
@@ -20,14 +19,10 @@ const generate = async (mapping: string | null): Promise<Map<string, string>> =>
         for await (const entry of Deno.readDir(MODEL_DIR)) {
             let text = await Deno.readTextFile(`${MODEL_DIR}/${entry.name}`);
             if (entry.name === 'manufacturing.esdm.yaml') {
-                // Independent of whether the fixture itself declares a mapping: drop any, add ours.
-                text = text.replace(/\nmetadata:\n {2}annotations:\n {4}esdm-extensions\.io\/mapping: "[^"]*"/, '');
-                if (mapping !== null) {
-                    text = text.replace(
-                        POLICY_ANCHOR,
-                        `metadata:\n  annotations:\n    esdm-extensions.io/mapping: "${mapping}"\n` + POLICY_ANCHOR,
-                    );
-                }
+                const ours = mapping === null ? '' : `    esdm-extensions.io/mapping: "${mapping}"\n`;
+                const replaced = text.replace(/ {4}esdm-extensions\.io\/mapping: "[^"]*"\n/, ours);
+                assert(replaced !== text || mapping === DEFAULT_MAPPING, 'the example declares no mapping');
+                text = replaced;
             }
             await Deno.writeTextFile(`${work}/${entry.name}`, text);
         }

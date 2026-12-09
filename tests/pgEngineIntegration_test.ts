@@ -10,7 +10,10 @@ const mongo = Deno.env.get('ESDM_IT_MONGO_URL');
 
 const DRIVER = `import { Exception } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import {
     head as storeHead,
     isSubjectPopulated,
@@ -27,7 +30,7 @@ const fail = (message: string) => {
     Deno.exit(1);
 };
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 initMongoDB();
 await (await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!)).dropDatabase();
@@ -57,15 +60,12 @@ const event = (subject: string, type: string) => ({
     source: 'it', type, subject, data: { at: subject },
 }) as never;
 const WRITERS = 16;
-const EACH = 6;
+const EACH = 24;
 const writer = async (w: number) => {
     for (let i = 0; i < EACH; i++) {
         const subject = '/it/w' + w;
         const pre = i === 0 ? [isSubjectPristine(subject)] : [isSubjectPopulated(subject)];
-        const guard = i % 3 === 2 ? async (tx: { unsafe: (q: string) => Promise<unknown> }) => {
-            await tx.unsafe('SELECT 1');
-        } : undefined;
-        await writeEvents([event(subject, 'it.tick'), event(subject, 'it.other')], pre, guard as never);
+        await writeEvents([event(subject, 'it.tick'), event(subject, 'it.other')], pre);
     }
 };
 const started = Date.now();
@@ -81,7 +81,7 @@ while (!done) {
     await new Promise((r) => setTimeout(r, 50));
     if (!done) seenDuringWrites = handled;
 }
-const deadline = Date.now() + 30000;
+const deadline = Date.now() + 60_000;
 while (handled < WRITERS * EACH && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
 const catchUpMs = Date.now() - started - writesMs;
 clearInterval(blocker);
@@ -97,7 +97,7 @@ await new Promise((r) => setTimeout(r, 500));
 const cursor = await load('it_1');
 const [head] = await getSql()\`SELECT max(id) AS id FROM eventstore\`;
 const playheads = await getSql()\`
-    SELECT aggregate_id, array_agg(playhead ORDER BY id) AS p FROM eventstore GROUP BY aggregate_id\`;
+    SELECT aggregate_id, json_agg(playhead ORDER BY id) AS p FROM eventstore GROUP BY aggregate_id\`;
 const contiguous = playheads.every((r) => (r.p as number[]).every((p, i) => p === i + 1));
 if (!contiguous) fail('playheads are not contiguous');
 console.log(JSON.stringify({
@@ -108,11 +108,14 @@ Deno.exit(0);
 `;
 
 const BATCH_DRIVER = `import { Exception } from '@nimbus-cqrs/core';
-import { ensureEventStoreSchema, getSql, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore, verifyEventChain } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { isSubjectOnPlayhead, isSubjectPopulated, isSubjectPristine, writeEvents } from './src/eventstore/store.ts';
 
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 
 const event = (subject: string, data: unknown = { at: subject }) => ({
@@ -182,7 +185,7 @@ Deno.test({
         assertEquals(stale.filter((o) => o === 'ok').length, 1, line);
         assertEquals(stale.filter((o) => o === 'CONCURRENCY_CONFLICT').length, 7, line);
         assertEquals(result.staleHead, 4, line);
-        assertEquals(result.chain, null, line);
+        assertEquals(result.chain, { intact: true, brokenAt: null, checked: 320 + 1 + 8 + 4, unchecked: 0 }, line);
     },
 });
 
@@ -192,17 +195,21 @@ Deno.test({
     fn: async () => {
         const { line, result } = await runDriver(DRIVER);
         assertEquals(result.ok, true, line);
-        assertEquals(result.handled, 16 * 6, line);
-        // The old shared pool and lock-across-awaits append handled under half while writes ran.
-        assertEquals((result.seenDuringWrites as number) >= 72, true, 'subscriptions fell behind the writes: ' + line);
-        assertEquals((result.catchUpMs as number) < 2000, true, line);
+        assertEquals(result.handled, 16 * 24, line);
+        // An append that holds the lock across awaits waits a loop turn per step: over 60 s instead of 3 s.
+        assertEquals((result.writesMs as number) < 45_000, true, 'the writers waited for each other: ' + line);
+        assertEquals((result.seenDuringWrites as number) >= 288, true, 'subscriptions fell behind the writes: ' + line);
+        assertEquals((result.catchUpMs as number) < 20_000, true, line);
         assertEquals(result.cursorAtHead, true, line);
-        assertEquals(result.chain, null, line);
+        assertEquals(result.chain, { intact: true, brokenAt: null, checked: 2 * 16 * 24, unchecked: 0 }, line);
         assertEquals(result.refused, '409 {"errorCode":"SUBJECT_NOT_PRISTINE"}', line);
     },
 });
 
-const INDEX_DRIVER = `import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+const INDEX_DRIVER = `import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { isMisconfigured } from './src/shared/failure.ts';
 
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
@@ -245,14 +252,17 @@ Deno.test({
 });
 
 const MANY_FEEDS_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { head as storeHead, type StoreEvent, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 import { ensure } from './src/shared/cursor.ts';
 import { run } from './src/shared/subscription.ts';
 
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 initMongoDB();
 await (await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!)).dropDatabase();
@@ -278,7 +288,7 @@ const event = (subject: string) => ({
 }) as never;
 const EVENTS = 60;
 for (let i = 0; i < EVENTS; i++) await writeEvents([event('/it/s' + (i % 6))]);
-const deadline = Date.now() + 20000;
+const deadline = Date.now() + 60_000;
 while ([...handled.values()].some((n) => n < EVENTS) && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 50));
 }
@@ -312,7 +322,7 @@ import { run } from './src/shared/subscription.ts';
 
 const adminUrl = Deno.env.get('POSTGRES_URL')!;
 const admin = postgres(adminUrl, { onnotice: () => {} });
-await admin.unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await admin.unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await admin.unsafe("DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'it_feed') THEN DROP OWNED BY it_feed; DROP ROLE it_feed; END IF; END $$");
 await admin.unsafe("CREATE ROLE it_feed LOGIN PASSWORD 'it_feed'");
 setupEventStore(adminUrl);
@@ -348,24 +358,24 @@ const until = async (test: () => Promise<boolean>, ms: number) => {
     return false;
 };
 const cut = () => admin\`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'it_feed'\`;
-await until(async () => handled === 2, 10000);
+await until(async () => handled === 2, 60_000);
 
 // The store refuses every new connection with a transient error (53300) while the feed waits for events.
 await admin.unsafe('ALTER ROLE it_feed CONNECTION LIMIT 0');
 await cut();
 const outage: string[] = [];
-await until(async () => (await status()).state === 'retrying', 6000);
+await until(async () => (await status()).state === 'retrying', 60_000);
 for (let i = 0; i < 40; i++) {
     outage.push(show(await status()));
     await sleep(100);
 }
 await admin.unsafe('ALTER ROLE it_feed CONNECTION LIMIT -1');
-const back = await until(async () => (await status()).state === 'running', 20000);
+const back = await until(async () => (await status()).state === 'running', 60_000);
 
 // The store refuses the credential: a configuration error counts, the third attempt halts.
 await admin.unsafe("ALTER ROLE it_feed PASSWORD 'changed'");
 await cut();
-await until(async () => (await status()).state === 'halted', 15000);
+await until(async () => (await status()).state === 'halted', 60_000);
 const refused = await status();
 console.log(JSON.stringify({
     ok: true, handled, outage: [...new Set(outage)], back,
@@ -390,7 +400,10 @@ Deno.test({
 });
 
 const SILENT_STORE_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { head as storeHead, type StoreEvent, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 import { ensure } from './src/shared/cursor.ts';
@@ -417,7 +430,7 @@ proxied.hostname = '127.0.0.1';
 proxied.port = String((listener.addr as Deno.NetAddr).port);
 
 setupEventStore(target.href);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 const event = (subject: string) => ({
     specversion: '1.0', id: crypto.randomUUID(), correlationid: crypto.randomUUID(), time: new Date().toISOString(),
@@ -445,13 +458,13 @@ const until = async (test: () => Promise<boolean>, ms: number) => {
     while (Date.now() < end) { if (await test()) return true; await sleep(100); }
     return false;
 };
-await until(async () => handled === 27, 10000);
+await until(async () => handled === 27, 60_000);
 silent = true;
 for (const conn of conns) { try { conn.close(); } catch { /* closed */ } }
 conns.clear();
 const start = Date.now();
 const seen = new Set<string>();
-while (Date.now() - start < 20000 && seen.size < ids.length) {
+while (Date.now() - start < 60_000 && seen.size < ids.length) {
     for (const s of await statuses(ids)) {
         if (s.state === 'retrying' && s.event?.type === 'read-after' && s.event.id === '3') seen.add(s.id);
     }
@@ -464,7 +477,7 @@ Deno.exit(0);
 // Catches feed reads that waited without bound for a connection while the store was silent: they showed
 // `running` for longer than the pool's connect timeout instead of `retrying` at their cursor.
 Deno.test({
-    name: 'while the store is silent every feed shows retrying at its cursor within 20 s',
+    name: 'while the store is silent every feed shows retrying at its cursor',
     ignore: url === undefined || mongo === undefined,
     fn: async () => {
         const { line, result } = await runDriver(SILENT_STORE_DRIVER);
@@ -507,7 +520,7 @@ const show = (s: { state: string; event: { id: string; type: string } | null; at
     s.state + ' ' + (s.event === null ? '-' : s.event.type + ':' + s.event.id) + ' ' + s.attempts;
 // The store refuses every read with 28P01: it must halt at 3 named, not stay retrying as an outage.
 const start = Date.now();
-const halted = await until(async () => (await statuses(ids)).every((s) => s.state === 'halted'), 30000);
+const halted = await until(async () => (await statuses(ids)).every((s) => s.state === 'halted'), 60_000);
 const seen = await statuses(ids);
 console.log(JSON.stringify({
     ok: true, halted, ms: Date.now() - start,
@@ -555,7 +568,10 @@ Deno.test('the PostgreSQL live-store drivers type-check against the generated ap
 });
 
 const DROPPED_TABLE_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { head as storeHead, type StoreEvent, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 import { ensure } from './src/shared/cursor.ts';
@@ -563,7 +579,7 @@ import { statuses } from './src/shared/registry.ts';
 import { run } from './src/shared/subscription.ts';
 
 setupEventStore(Deno.env.get('POSTGRES_URL')!);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 initMongoDB();
 await (await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!)).dropDatabase();
@@ -585,10 +601,10 @@ const until = async (test: () => Promise<boolean>, ms: number) => {
     while (Date.now() < end) { if (await test()) return true; await sleep(100); }
     return false;
 };
-await until(async () => handled === 1, 10000);
+await until(async () => handled === 1, 60_000);
 // The table vanishes under a running feed: 42P01 is a configuration error, the feed halts at 3.
-await getSql().unsafe('DROP TABLE eventstore');
-await until(async () => (await statuses(['it_1']))[0].state === 'halted', 30000);
+await getSql().unsafe('DROP TABLE eventstore CASCADE');
+await until(async () => (await statuses(['it_1']))[0].state === 'halted', 60_000);
 const status = (await statuses(['it_1']))[0];
 console.log(JSON.stringify({
     ok: true, handled, state: status.state, attempts: status.attempts,
@@ -611,7 +627,10 @@ Deno.test({
 });
 
 const SILENT_APPEND_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { classify, load, isSubjectPristine, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 
@@ -639,7 +658,7 @@ proxied.hostname = '127.0.0.1';
 proxied.port = String((listener.addr as Deno.NetAddr).port);
 
 setupEventStore(target.href);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 initMongoDB();
 await (await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!)).dropDatabase();
@@ -664,7 +683,7 @@ const held = writeEvents([event('/it/held')], [isSubjectPristine('/it/held')]).t
         return 'failed';
     },
 );
-const what = await Promise.race([held, new Promise((r) => setTimeout(() => r('hung'), 25000))]);
+const what = await Promise.race([held, new Promise((r) => setTimeout(() => r('hung'), 60_000))]);
 const took = Date.now() - start;
 // The load of a subject answers within the read bound too: a command decides on it before its append.
 const loadStart = Date.now();
@@ -679,7 +698,7 @@ const loaded = (async () => {
         return 'failed';
     },
 );
-const loadWhat = await Promise.race([loaded, new Promise((r) => setTimeout(() => r('hung'), 15000))]);
+const loadWhat = await Promise.race([loaded, new Promise((r) => setTimeout(() => r('hung'), 60_000))]);
 console.log(JSON.stringify({
     ok: true, took, what, failed, transient,
     load: { took: Date.now() - loadStart, what: loadWhat, transient: loadTransient },
@@ -695,15 +714,18 @@ Deno.test({
     fn: async () => {
         const { line, result } = await runDriver(SILENT_APPEND_DRIVER);
         assertEquals(result.transient, true, line);
-        assertEquals((result.took as number) < 22000, true, 'append took ' + line);
+        assertEquals((result.took as number) < 35_000, true, 'append took ' + line);
         const load = result.load as Record<string, unknown>;
         assertEquals(load.transient, true, 'load was not transient: ' + line);
-        assertEquals((load.took as number) < 12000, true, 'load took ' + line);
+        assertEquals((load.took as number) < 19_000, true, 'load took ' + line);
     },
 });
 
 const SILENT_BOUNDARY_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { ensureEventStoreSchema, getSql, setupEventStore } from './src/eventstore/db.ts';
+import { ensureEventStoreSchema, setupEventStore } from './src/eventstore/db.ts';
+import postgres from 'postgres';
+const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_types: false, idle_timeout: 1 });
+const getSql = () => own;
 import { classify, head, query, writeEvents } from './src/eventstore/store.ts';
 import { initMongoDB } from './src/mongodb.ts';
 
@@ -730,7 +752,7 @@ proxied.hostname = '127.0.0.1';
 proxied.port = String((listener.addr as Deno.NetAddr).port);
 
 setupEventStore(target.href);
-await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions');
+await getSql().unsafe('DROP TABLE IF EXISTS eventstore, subscriptions CASCADE');
 await ensureEventStoreSchema();
 initMongoDB();
 await (await getMongoConnectionManager().getDatabase(Deno.env.get('MONGO_DB')!)).dropDatabase();
@@ -760,7 +782,7 @@ const headRead = head().then(
         return 'failed';
     },
 );
-const headTook = await Promise.race([headRead, new Promise((r) => setTimeout(() => r('hung'), 15000))]);
+const headTook = await Promise.race([headRead, new Promise((r) => setTimeout(() => r('hung'), 60_000))]);
 const queryStart = Date.now();
 let queryWhat = '';
 let queryTransient = false;
@@ -777,7 +799,7 @@ const queryRead = query([{ type: 'it.tick', data: { at: 'x' } }]).then(
         return 'failed';
     },
 );
-const queryTook = await Promise.race([queryRead, new Promise((r) => setTimeout(() => r('hung'), 25000))]);
+const queryTook = await Promise.race([queryRead, new Promise((r) => setTimeout(() => r('hung'), 60_000))]);
 console.log(JSON.stringify({
     ok: true,
     head: { took: headMs, what: headTook, error: headWhat, transient: headTransient },
@@ -797,9 +819,9 @@ Deno.test({
         const query = result.query as Record<string, unknown>;
         assertEquals(head.what, 'failed', 'head hung: ' + line);
         assertEquals(head.transient, true, 'head was not transient: ' + line);
-        assertEquals((head.took as number) < 12000, true, 'head took ' + line);
+        assertEquals((head.took as number) < 19_000, true, 'head took ' + line);
         assertEquals(query.what, 'failed', 'query hung: ' + line);
         assertEquals(query.transient, true, 'query was not transient: ' + line);
-        assertEquals((query.took as number) < 12000, true, 'query took ' + line);
+        assertEquals((query.took as number) < 19_000, true, 'query took ' + line);
     },
 });

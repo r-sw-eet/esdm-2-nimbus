@@ -1,3 +1,4 @@
+import { hasFeelPrefix, withoutFeelPrefix } from '../feel/feel.ts';
 import type { RawDocument } from './documentLoader.ts';
 import {
     Admit,
@@ -15,6 +16,7 @@ import {
     ExternalSystem,
     Feature,
     Field,
+    Findings,
     Lifecycle,
     lifecycleFromName,
     Model,
@@ -36,6 +38,84 @@ import {
 
 const LIFECYCLE_ANNOTATION = 'esdm-extensions.io/lifecycle';
 const MAPPING_ANNOTATION = 'esdm-extensions.io/mapping';
+const ALLOWED_ANNOTATION = 'esdm-extensions.io/allowed-while-broken';
+const LANG_ANNOTATION = 'esdm-extensions.io/lang';
+
+/** Kinds that carry no behaviour a generated app could have. */
+const DESCRIPTIVE = ['subdomain', 'context-mapping', 'entity', 'value-object', 'domain-service', 'actor', 'story'];
+const COMPILED = [
+    'domain',
+    'bounded-context',
+    'aggregate',
+    'event',
+    'command',
+    'state-machine',
+    'read-model',
+    'query',
+    'feature',
+    'policy',
+    'dynamic-consistency-boundary',
+    'process-manager',
+    'external-system',
+    'event-handler',
+];
+
+/** Rules that no generator compiles (0002), by kind. */
+const NOT_COMPILED: Record<string, string[]> = {
+    'command': ['constraints'],
+    'value-object': ['invariants', 'constraints'],
+    'entity': ['invariants', 'constraints'],
+    'domain-service': ['rules'],
+    'process-manager': ['invariants', 'constraints'],
+};
+
+const NAMESPACE = 'esdm-extensions.io/';
+/** Where an annotation of the namespace is read; an empty list is every kind. A misplaced mapping is an error of 0005. */
+const ANNOTATIONS: Record<string, string[]> = {
+    'lang': [],
+    'mapping': [],
+    'lifecycle': ['command', 'event'],
+    'allowed-while-broken': ['command'],
+    'facets': ['query'],
+    ...Object.fromEntries(
+        [
+            'search-fields',
+            'geo-point',
+            'search-prefix',
+            'search-typos',
+            'search-second-spelling',
+            'search-synonyms',
+            'search-stemming',
+            'search-prefixes',
+        ].map((name) => [name, ['read-model']]),
+    ),
+};
+
+const MACHINE_KEYS = {
+    document: [
+        'apiVersion',
+        'kind',
+        'name',
+        'description',
+        'metadata',
+        'scope',
+        'initial',
+        'states',
+        'transitions',
+        'admits',
+        'neutral',
+    ],
+    scope: ['domain', 'boundedContext', 'aggregate'],
+    states: ['name', 'final', 'description'],
+    transitions: ['on', 'to', 'description'],
+    admits: ['command', 'from', 'when', 'description'],
+};
+
+/** What the generator config adds to the documents: `options.rules.lang` (0002) and `options.reactions` (0005). */
+export interface ModelOptions {
+    rules?: unknown;
+    reactions?: unknown;
+}
 
 /**
  * Turns raw ESDM documents into a resolved {@linkcode Model}: groups by kind,
@@ -43,11 +123,68 @@ const MAPPING_ANNOTATION = 'esdm-extensions.io/mapping';
  * aggregate, read-model -> events, query -> read-model). This is the "parse +
  * map" stage; it knows nothing about any target framework.
  */
-export const createModel = (documents: RawDocument[]): Model => {
+export const createModel = (documents: RawDocument[], options: ModelOptions = {}): Model => {
+    const findings: Findings = { errors: [], warnings: [] };
+    const projectLang = record(options.rules)['lang'];
+    if (projectLang != null && projectLang !== 'feel') {
+        findings.errors.push(`0002 E5: options.rules.lang: "${projectLang}" is not a known language, only "feel" is`);
+    }
+    /** Whether the whole document is FEEL: by the config of the project or by its annotation. */
+    const declared = (document: RawDocument): boolean =>
+        projectLang === 'feel' || annotation(document, LANG_ANNOTATION) === 'feel';
+    const rules = (document: RawDocument, key: string, field = 'rule'): NamedRule[] =>
+        list(document[key]).map((raw) => {
+            const rule = String(record(raw)[field] ?? '');
+
+            return new NamedRule(
+                String(record(raw)['name'] ?? ''),
+                withoutFeelPrefix(rule),
+                declared(document) || hasFeelPrefix(rule),
+            );
+        });
+
     const byKind = new Map<string, RawDocument[]>();
+    const documented = new Set<string>();
     for (const document of documents) {
         const kind = String(document['kind'] ?? '');
+        const { boundedContext, aggregate } = record(document['scope']);
+        const identity = JSON.stringify([kind, boundedContext ?? null, aggregate ?? null, document['name']]);
+        // Two domains have an error of their own.
+        if (documented.has(identity) && kind !== '' && kind !== 'domain') {
+            findings.errors.push(`core: ${kind} "${document['name']}": the model has this document twice`);
+            continue;
+        }
+        documented.add(identity);
         byKind.set(kind, [...(byKind.get(kind) ?? []), document]);
+        const at = `${kind} "${document['name']}"`;
+        const lang = annotation(document, LANG_ANNOTATION);
+        if (lang !== null && lang !== 'feel') {
+            findings.errors.push(`0002 E5: ${at}: "${lang}" is not a known language, only "feel" is`);
+        }
+        for (const name of Object.keys(annotations(document)).filter((n) => n.startsWith(NAMESPACE))) {
+            const kinds = ANNOTATIONS[name.slice(NAMESPACE.length)];
+            if (kinds === undefined || !(kinds.length === 0 || kinds.includes(kind))) {
+                findings.warnings.push(`0002 W3: ${at}: the annotation "${name}" means nothing here`);
+            }
+        }
+        if (!COMPILED.includes(kind)) {
+            if (String(document['apiVersion'] ?? '').includes('/state-machine/')) {
+                findings.errors.push(`0001 E10: ${at}: the kind is not state-machine`);
+            } else if (!DESCRIPTIVE.includes(kind)) {
+                findings.warnings.push(`0002 W2: ${at}: the kind is not known, the document is not compiled`);
+            }
+        }
+        for (const [on, keys] of Object.entries(NOT_COMPILED)) {
+            if (kind !== on) continue;
+            for (const key of keys) {
+                for (const raw of list(document[key])) {
+                    const rule = record(raw);
+                    if (declared(document) || hasFeelPrefix(String(rule['rule'] ?? ''))) {
+                        findings.warnings.push(`0002 W2: ${at}: ${key} "${rule['name']}" is FEEL and is not compiled`);
+                    }
+                }
+            }
+        }
     }
 
     const domainName = singleDomainName(byKind.get('domain') ?? []);
@@ -68,121 +205,212 @@ export const createModel = (documents: RawDocument[]): Model => {
         return found;
     };
 
+    /** Rows and refusals name no context, so a name stands for one thing in the whole model. */
+    const meet = (what: string, name: string, own: string, has: (context: BoundedContext) => boolean) => {
+        const other = [...contexts.values()].find((c) => c.name !== own && has(c));
+        if (other !== undefined) {
+            findings.errors.push(`core: ${what} "${name}": the contexts "${other.name}" and "${own}" both have it`);
+        }
+    };
+
     // Aggregates, indexed by "context/aggregate" so events/commands can attach.
     const aggregateIndex = new Map<string, Aggregate>();
+    const rejected = rejectedBy(byKind.get('feature') ?? []);
     for (const document of byKind.get('aggregate') ?? []) {
         const scope = record(document['scope']);
         const contextName = String(scope['boundedContext'] ?? 'default');
         const identityField = String(record(document['identifiedBy'])['field'] ?? 'id');
         const state = schemaWithIdentity(Schema.fromRaw(record(document['state'])), identityField);
 
-        const aggregate = new Aggregate(String(document['name']), domainName, contextName, identityField, state);
+        const aggregate = new Aggregate(
+            String(document['name']),
+            domainName,
+            contextName,
+            identityField,
+            state,
+            [],
+            [],
+            // One in prose that a scenario proves is enforced elsewhere, such as by the state machine.
+            rules(document, 'invariants').filter((i) => i.feel || !rejected.has(`${document['name']}/${i.name}`)),
+        );
 
+        const namesake = [...aggregateIndex.values()].find((a) => a.name === aggregate.name);
+        if (namesake !== undefined) {
+            findings.errors.push(
+                `core: aggregate "${aggregate.name}": the contexts "${namesake.boundedContext}" and "${contextName}" ` +
+                    'both have it, and event types and subjects name no context, so the streams would meet',
+            );
+        }
         context(contextName).aggregates.push(aggregate);
         aggregateIndex.set(`${contextName}/${aggregate.name}`, aggregate);
     }
 
+    // The free-standing events of a context and the commands bound to its boundaries live in one unit of its name.
+    const free = (contextName: string, at: string): Aggregate | undefined => {
+        const key = `${contextName}/${contextName}`;
+        const found = aggregateIndex.get(key);
+        const namesake = [...aggregateIndex.values()].find((a) => !a.free && a.name === contextName);
+        if (namesake !== undefined) {
+            findings.errors.push(
+                `0007 E10: ${at}: the context "${contextName}" has the name of an aggregate of ` +
+                    `"${namesake.boundedContext}", so the streams would meet`,
+            );
+            return undefined;
+        }
+        if (found !== undefined) return found;
+        const unit = new Aggregate(contextName, domainName, contextName, 'id', new Schema([]), [], [], [], true);
+        context(contextName).aggregates.push(unit);
+        aggregateIndex.set(key, unit);
+        return unit;
+    };
+    const unitOf = (document: RawDocument, bound: boolean): Aggregate | undefined => {
+        const scope = record(document['scope']);
+        const contextName = String(scope['boundedContext'] ?? 'default');
+        const at = `${document['kind']} "${document['name']}"`;
+        if (scope['aggregate'] == null) {
+            if (!bound || scope['dynamicConsistencyBoundary'] != null) return free(contextName, at);
+            findings.errors.push(`0007 E7: ${at}: the scope names neither an aggregate nor a boundary`);
+            return undefined;
+        }
+        const found = aggregateIndex.get(`${contextName}/${scope['aggregate']}`);
+        if (found === undefined || found.free) {
+            findings.errors.push(
+                `core: ${at}: the aggregate "${scope['aggregate']}" does not exist in "${contextName}"`,
+            );
+            return undefined;
+        }
+        return found;
+    };
+
     // Commands first: they tell us which events are create/delete.
     const rawCommands = byKind.get('command') ?? [];
-    const eventLifecycle = new Map<string, Lifecycle>();
+    const publishers = new Map<string, { command: string; lifecycle: Lifecycle }[]>();
     for (const document of rawCommands) {
+        const scope = record(document['scope']);
         const lifecycle = lifecycleFromName(String(document['name']), annotation(document, LIFECYCLE_ANNOTATION));
-        for (const eventName of list(document['publishes'])) {
-            eventLifecycle.set(String(eventName), lifecycle);
-        }
+        const names = list(document['publishes']).map(String);
+        names.forEach((name, index) => {
+            const key = `${scope['boundedContext']}/${scope['aggregate']}/${name}`;
+            // Of several events the first creates and the last deletes; the others change what is there.
+            const own = lifecycle === 'create' && index > 0 || lifecycle === 'delete' && index < names.length - 1
+                ? 'mutate'
+                : lifecycle;
+            publishers.set(key, [...publishers.get(key) ?? [], { command: String(document['name']), lifecycle: own }]);
+        });
     }
 
     // Events.
     for (const document of byKind.get('event') ?? []) {
-        const scope = record(document['scope']);
-        const contextName = String(scope['boundedContext'] ?? 'default');
-        const aggregateName = String(scope['aggregate'] ?? '');
-        const aggregate = aggregateIndex.get(`${contextName}/${aggregateName}`);
+        const aggregate = unitOf(document, false);
         if (aggregate === undefined) {
             continue;
         }
 
         const name = String(document['name']);
         const annotated = annotation(document, LIFECYCLE_ANNOTATION);
+        const published = publishers.get(`${aggregate.boundedContext}/${aggregate.name}/${name}`) ?? [];
         const lifecycle = annotated !== null
             ? lifecycleFromName(name, annotated)
-            : eventLifecycle.get(name) ?? 'mutate';
+            : aggregate.free
+            ? 'create'
+            : published[0]?.lifecycle ?? 'mutate';
+        const other = published.find((p) => p.lifecycle !== lifecycle);
+        if (annotated === null && !aggregate.free && other !== undefined) {
+            findings.errors.push(
+                `core: event "${name}": "${
+                    published[0].command
+                }" publishes it as ${lifecycle}, "${other.command}" as ` +
+                    `${other.lifecycle}; the annotation "${LIFECYCLE_ANNOTATION}" on the event decides`,
+            );
+        }
 
         aggregate.events.push(
             new Event(
                 name,
                 domainName,
-                contextName,
-                aggregateName,
-                schemaWithIdentity(Schema.fromRaw(record(document['data'])), aggregate.identityField),
+                aggregate.boundedContext,
+                aggregate.name,
+                aggregate.free
+                    ? Schema.fromRaw(record(document['data']))
+                    : schemaWithIdentity(Schema.fromRaw(record(document['data'])), aggregate.identityField),
                 lifecycle,
-                annotation(document, 'cloudevents.type') ?? `${domainName}.${aggregateName}.${name}`,
+                annotation(document, 'cloudevents.type') ?? `${domainName}.${aggregate.name}.${name}`,
             ),
         );
     }
 
+    const typed = new Map<string, Event>();
+    for (const event of [...aggregateIndex.values()].flatMap((a) => a.events)) {
+        const other = typed.get(event.type);
+        // The same event of an aggregate that stands in two contexts has the error of the aggregate.
+        if (other !== undefined && !(other.aggregate === event.aggregate && other.name === event.name)) {
+            findings.errors.push(`core: event "${event.name}": "${other.name}" has the type "${event.type}" too`);
+        }
+        typed.set(event.type, other ?? event);
+    }
+
     // Commands -> aggregates (now that events exist).
     for (const document of rawCommands) {
-        const scope = record(document['scope']);
-        const contextName = String(scope['boundedContext'] ?? 'default');
-        const aggregateName = String(scope['aggregate'] ?? '');
-        const aggregate = aggregateIndex.get(`${contextName}/${aggregateName}`);
+        const aggregate = unitOf(document, true);
         if (aggregate === undefined) {
             continue;
         }
 
         const publishes = list(document['publishes']).map((e) => String(e));
+        for (const name of publishes.filter((e) => aggregate.event(e) === null)) {
+            findings.errors.push(
+                aggregate.free
+                    ? `0007 E7: command "${
+                        document['name']
+                    }": "${name}" is not a free-standing event of "${aggregate.name}"`
+                    : `core: command "${
+                        document['name']
+                    }": "${name}" is not an event of the aggregate "${aggregate.name}"`,
+            );
+        }
+        if (publishes.length === 0) {
+            findings.errors.push(`core: command "${document['name']}": it publishes no event, so it would do nothing`);
+        }
+        const lifecycle = aggregate.free
+            ? 'create'
+            : lifecycleFromName(String(document['name']), annotation(document, LIFECYCLE_ANNOTATION));
+        if (
+            lifecycle !== 'create' &&
+            record(record(document['data'])['properties'])[aggregate.identityField] === undefined
+        ) {
+            findings.errors.push(
+                `core: command "${
+                    document['name']
+                }": its lifecycle is ${lifecycle} and it has no "${aggregate.identityField}", ` +
+                    `so it names no ${aggregate.name}`,
+            );
+        }
+        const namesake = [...aggregateIndex.values()].some((a) =>
+            a.boundedContext === aggregate.boundedContext && a.commands.some((c) => c.name === document['name'])
+        );
+        if (namesake) {
+            findings.errors.push(
+                `core: command "${document['name']}": "${aggregate.boundedContext}" has a second command of this name`,
+            );
+        }
         aggregate.commands.push(
             new Command(
                 String(document['name']),
                 domainName,
-                contextName,
-                aggregateName,
+                aggregate.boundedContext,
+                aggregate.name,
                 Schema.fromRaw(record(document['data'])),
                 publishes,
-                lifecycleFromName(String(document['name']), annotation(document, LIFECYCLE_ANNOTATION)),
+                lifecycle,
+                aggregate.free ? String(record(document['scope'])['dynamicConsistencyBoundary']) : null,
+                (annotation(document, ALLOWED_ANNOTATION)?.split(',') ?? []).map((name) => name.trim()),
             ),
         );
     }
 
     // State machines (extension): attach an aggregate lifecycle.
     for (const document of byKind.get('state-machine') ?? []) {
-        const scope = record(document['scope']);
-        const contextName = String(scope['boundedContext'] ?? 'default');
-        const aggregateName = String(scope['aggregate'] ?? '');
-        const aggregate = aggregateIndex.get(`${contextName}/${aggregateName}`);
-        if (aggregate === undefined) {
-            continue;
-        }
-
-        const states = list(document['states']).map((state) => {
-            const raw = record(state);
-
-            return new State(String(raw['name'] ?? ''), Boolean(raw['final'] ?? false));
-        });
-        const transitions = list(document['transitions']).map((transition) => {
-            const raw = record(transition);
-
-            return new Transition(String(raw['on'] ?? ''), String(raw['to'] ?? ''));
-        });
-        const admits = list(document['admits']).map((admit) => {
-            const raw = record(admit);
-
-            return new Admit(
-                String(raw['command'] ?? ''),
-                list(raw['from']).map((s) => String(s)),
-                raw['when'] != null ? String(raw['when']) : null,
-            );
-        });
-
-        aggregate.stateMachine = new StateMachine(
-            contextName,
-            aggregateName,
-            String(document['initial'] ?? ''),
-            states,
-            transitions,
-            admits,
-        );
+        attachStateMachine(document, aggregateIndex, findings);
     }
 
     // Read models.
@@ -192,13 +420,22 @@ export const createModel = (documents: RawDocument[]): Model => {
         const projections = list(document['projections']).map((projection) => {
             const raw = record(projection);
 
+            const producer = String(raw['boundedContext'] ?? contextName);
+
             return new Projection(
-                String(raw['aggregate'] ?? ''),
+                producer,
+                String(raw['aggregate'] ?? producer),
                 String(raw['event'] ?? ''),
                 raw['rule'] != null ? String(raw['rule']) : null,
             );
         });
 
+        meet(
+            'read model',
+            String(document['name']),
+            contextName,
+            (c) => c.readModel(String(document['name'])) !== null,
+        );
         context(contextName).readModels.push(
             new ReadModel(
                 String(document['name']),
@@ -224,23 +461,164 @@ export const createModel = (documents: RawDocument[]): Model => {
                 String(document['readModel'] ?? ''),
                 Schema.fromRaw(record(document['parameters'])),
                 annotations(document),
-                list(document['constraints']).map((raw) =>
-                    new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['rule'] ?? ''))
-                ),
+                rules(document, 'constraints'),
                 record(document['result']),
             ),
         );
     }
 
-    return new Model(
+    const eventRef = (raw: unknown): EventRef => {
+        const r = record(raw);
+        const contextName = String(r['boundedContext'] ?? '');
+
+        return new EventRef(contextName, String(r['aggregate'] ?? unitName(contextName)), String(r['event'] ?? ''));
+    };
+    const commandRef = (raw: unknown): CommandRef => {
+        const r = record(raw);
+        const contextName = String(r['boundedContext'] ?? '');
+        const boundary = r['dynamicConsistencyBoundary'] ?? null;
+
+        return new CommandRef(
+            contextName,
+            String(r['aggregate'] ?? unitName(contextName)),
+            String(r['command'] ?? ''),
+            boundary === null ? null : String(boundary),
+        );
+    };
+    /** Where a reference without an aggregate leads: the free unit of the context, if it has one. */
+    const unitName = (contextName: string): string =>
+        aggregateIndex.get(`${contextName}/${contextName}`)?.free ? contextName : '';
+
+    const mappings = record(options.reactions);
+    for (const name of Object.keys(mappings)) {
+        if (!(byKind.get('policy') ?? []).some((d) => d['name'] === name)) {
+            findings.errors.push(`0005 E7: options.reactions: "${name}" is not a policy of the model`);
+        } else if (typeof mappings[name] !== 'string') {
+            findings.errors.push(`0005 E4: policy "${name}": the mapping in options.reactions is not a text`);
+        }
+    }
+    for (const [kind, text] of byKind.entries()) {
+        if (kind === 'policy') continue;
+        for (const document of text) {
+            if (annotation(document, MAPPING_ANNOTATION) !== null) {
+                findings.errors.push(`0005 E6: ${kind} "${document['name']}": a mapping belongs to a policy only`);
+            }
+        }
+    }
+    const policies = (byKind.get('policy') ?? []).map((d) => {
+        const name = String(d['name']);
+
+        return new Policy(
+            name,
+            domainName,
+            list(d['handles']).map(eventRef),
+            list(d['emits']).map(commandRef),
+            typeof mappings[name] === 'string' ? mappings[name] : annotation(d, MAPPING_ANNOTATION) ?? '',
+            rules(d, 'constraints'),
+        );
+    });
+    const features = byKind.get('feature') ?? [];
+    for (const document of features.filter((d) => !('aggregate' in record(d['scope'])))) {
+        findings.warnings.push(
+            `core: feature "${
+                document['name']
+            }": only a feature of an aggregate becomes a test, the document is not compiled`,
+        );
+    }
+
+    const boundaryDocuments = byKind.get('dynamic-consistency-boundary') ?? [];
+    for (const document of boundaryDocuments) {
+        const contextName = String(record(document['scope'])['boundedContext'] ?? 'default');
+        meet(
+            'boundary',
+            String(document['name']),
+            contextName,
+            (c) =>
+                boundaryDocuments.some((d) =>
+                    d['name'] === document['name'] && record(d['scope'])['boundedContext'] === c.name &&
+                    c.name < contextName
+                ),
+        );
+    }
+
+    const model = new Model(
         domainName,
         [...contexts.values()],
-        parseFeatures(byKind.get('feature') ?? [], domainName),
-        parsePolicies(byKind.get('policy') ?? [], domainName),
-        parseBoundaries(byKind.get('dynamic-consistency-boundary') ?? []),
-        parseProcessManagers(byKind.get('process-manager') ?? []),
+        parseFeatures(features, domainName),
+        policies,
+        boundaryDocuments.map((document) =>
+            new Boundary(
+                String(document['name']),
+                String(record(document['scope'])['boundedContext'] ?? 'default'),
+                isCompiled(document, declared, ['consults.criteria', 'invariants.rule'], findings),
+                list(document['identifiedBy']).map((raw) => {
+                    const key = record(raw);
+                    const text = (name: string) => key[name] != null ? String(key[name]) : null;
+
+                    return new BoundaryKey(
+                        String(key['name'] ?? ''),
+                        String(key['source'] ?? ''),
+                        text('field'),
+                        text('value'),
+                        text('generator'),
+                    );
+                }),
+                list(document['consults']).map((raw) => {
+                    const ref = eventRef(raw);
+                    const criteria = withoutFeelPrefix(String(record(raw)['criteria'] ?? ''));
+
+                    return new Consult(ref.boundedContext, ref.aggregate, ref.event, criteria);
+                }),
+                rules(document, 'invariants'),
+            )
+        ),
+        (byKind.get('process-manager') ?? []).map((document) => {
+            const correlated = record(document['correlatedBy']);
+
+            return new ProcessManager(
+                String(document['name']),
+                isCompiled(document, declared, ['reactions.rule', 'endsWhen.condition'], findings),
+                String(document['deliveryGuarantee'] ?? ''),
+                String(record(document['idempotency'])['owner'] ?? ''),
+                String(correlated['source'] ?? ''),
+                String(correlated['field'] ?? ''),
+                Schema.fromRaw(record(document['state'])),
+                list(document['startsWhen']).map(eventRef),
+                rules(document, 'endsWhen', 'condition'),
+                list(document['timers']).map((raw) => {
+                    const t = record(raw);
+                    const after = record(t['after']);
+
+                    return new PmTimer(
+                        String(t['name'] ?? ''),
+                        t['after'] != null
+                            ? { value: Number(after['value'] ?? 0), unit: String(after['unit'] ?? '') }
+                            : null,
+                        t['at'] != null ? String(t['at']) : null,
+                    );
+                }),
+                list(document['reactions']).map((raw) => {
+                    const r = record(raw);
+                    const when = record(r['when']);
+
+                    return new PmReaction(
+                        'event' in when ? eventRef(when) : null,
+                        when['timer'] != null ? String(when['timer']) : null,
+                        withoutFeelPrefix(String(r['rule'] ?? '')),
+                        list(r['setTimers']).map(String),
+                        list(r['cancelTimers']).map(String),
+                        list(r['emits']).map(commandRef),
+                    );
+                }),
+            );
+        }),
         (byKind.get('external-system') ?? []).map((d) =>
-            new ExternalSystem(String(d['name']), String(d['direction'] ?? ''), list(d['capabilities']).map(String))
+            new ExternalSystem(
+                String(d['name']),
+                String(d['direction'] ?? ''),
+                typeof d['category'] === 'string' ? d['category'] : null,
+                list(d['capabilities']).map(String),
+            )
         ),
         (byKind.get('event-handler') ?? []).map((d) =>
             new EventHandler(
@@ -255,138 +633,127 @@ export const createModel = (documents: RawDocument[]): Model => {
                         String(r['rule'] ?? ''),
                     );
                 }),
+                rules(d, 'constraints'),
             )
         ),
     );
+    model.findings = findings;
+
+    return model;
 };
 
-const eventRef = (raw: unknown): EventRef => {
-    const r = record(raw);
-
-    return new EventRef(String(r['boundedContext'] ?? ''), String(r['aggregate'] ?? ''), String(r['event'] ?? ''));
-};
-
-const parseProcessManagers = (docs: RawDocument[]): ProcessManager[] =>
-    docs.map((document) => {
-        const correlated = record(document['correlatedBy']);
-        const timers = list(document['timers']).map((raw) => {
-            const t = record(raw);
-            const after = record(t['after']);
-
-            return new PmTimer(
-                String(t['name'] ?? ''),
-                t['after'] != null ? { value: Number(after['value'] ?? 0), unit: String(after['unit'] ?? '') } : null,
-                t['at'] != null ? String(t['at']) : null,
-            );
-        });
-        const reactions = list(document['reactions']).map((raw) => {
-            const r = record(raw);
-            const when = record(r['when']);
-
-            return new PmReaction(
-                'event' in when ? eventRef(when) : null,
-                when['timer'] != null ? String(when['timer']) : null,
-                String(r['rule'] ?? ''),
-                list(r['setTimers']).map(String),
-                list(r['cancelTimers']).map(String),
-                list(r['emits']).map((e) => {
-                    const c = record(e);
-
-                    return new CommandRef(
-                        String(c['boundedContext'] ?? ''),
-                        String(c['aggregate'] ?? ''),
-                        String(c['command'] ?? ''),
-                    );
-                }),
-            );
-        });
-
-        return new ProcessManager(
-            String(document['name']),
-            annotation(document, 'esdm-extensions.io/lang') === 'feel',
-            String(document['deliveryGuarantee'] ?? ''),
-            String(record(document['idempotency'])['owner'] ?? ''),
-            String(correlated['source'] ?? ''),
-            String(correlated['field'] ?? ''),
-            Schema.fromRaw(record(document['state'])),
-            list(document['startsWhen']).map(eventRef),
-            list(document['endsWhen']).map((raw) =>
-                new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['condition'] ?? ''))
-            ),
-            timers,
-            reactions,
-        );
+/**
+ * Process managers and boundaries are compiled as a whole: by the declaration of the document, or when every one of
+ * their strings has the prefix. A mix is an error, because half a rule set is none.
+ */
+const isCompiled = (
+    document: RawDocument,
+    declared: (document: RawDocument) => boolean,
+    strings: string[],
+    findings: Findings,
+): boolean => {
+    if (declared(document)) return true;
+    const marked = strings.flatMap((path) => {
+        const [key, field] = path.split('.');
+        return list(document[key]).map((raw) => hasFeelPrefix(String(record(raw)[field] ?? '')));
     });
-
-const parseBoundaries = (docs: RawDocument[]): Boundary[] =>
-    docs.map((document) =>
-        new Boundary(
-            String(document['name']),
-            String(record(document['scope'])['boundedContext'] ?? 'default'),
-            annotation(document, 'esdm-extensions.io/lang') === 'feel',
-            list(document['identifiedBy']).map((raw) => {
-                const key = record(raw);
-
-                return new BoundaryKey(
-                    String(key['name'] ?? ''),
-                    String(key['source'] ?? ''),
-                    key['field'] != null ? String(key['field']) : null,
-                );
-            }),
-            list(document['consults']).map((raw) => {
-                const consult = record(raw);
-
-                return new Consult(
-                    String(consult['boundedContext'] ?? ''),
-                    String(consult['aggregate'] ?? ''),
-                    String(consult['event'] ?? ''),
-                    String(consult['criteria'] ?? ''),
-                );
-            }),
-            list(document['invariants']).map((raw) =>
-                new NamedRule(String(record(raw)['name'] ?? ''), String(record(raw)['rule'] ?? ''))
-            ),
-        )
-    );
-
-const parsePolicies = (policyDocs: RawDocument[], domainName: string): Policy[] => {
-    const policies: Policy[] = [];
-    for (const document of policyDocs) {
-        const handle = list(document['handles'])[0];
-        const emit = list(document['emits'])[0];
-        if (
-            handle === null || typeof handle !== 'object' || emit === null || typeof emit !== 'object' ||
-            !('aggregate' in (handle as RawDocument)) || !('aggregate' in (emit as RawDocument))
-        ) {
-            continue; // only aggregate-bound handle/emit are supported for now
-        }
-        const handleRec = handle as RawDocument;
-        const emitRec = emit as RawDocument;
-
-        policies.push(
-            new Policy(
-                String(document['name']),
-                domainName,
-                String(handleRec['boundedContext'] ?? 'default'),
-                String(handleRec['aggregate']),
-                String(handleRec['event'] ?? ''),
-                String(emitRec['boundedContext'] ?? 'default'),
-                String(emitRec['aggregate']),
-                String(emitRec['command'] ?? ''),
-                annotation(document, MAPPING_ANNOTATION) ?? '',
-            ),
+    if (!marked.includes(true)) return false;
+    if (marked.includes(false)) {
+        findings.errors.push(
+            `0002 E6: ${document['kind']} "${document['name']}": some rules have the prefix "feel: " and some have not`,
         );
     }
 
-    return policies;
+    return true;
 };
+
+/** Resolves a state-machine document (0001); what it cannot attach is an error, never a skipped document. */
+const attachStateMachine = (document: RawDocument, aggregates: Map<string, Aggregate>, findings: Findings): void => {
+    const name = String(document['name'] ?? '');
+    const fail = (code: string, message: string) =>
+        findings.errors.push(`0001 ${code}: state machine "${name}": ${message}`);
+    const scope = record(document['scope']);
+    const contextName = String(scope['boundedContext'] ?? 'default');
+    const aggregateName = String(scope['aggregate'] ?? '');
+
+    const unknown = (where: string, raw: unknown, keys: string[]) => {
+        for (const key of Object.keys(record(raw)).filter((k) => !keys.includes(k))) {
+            fail('E10', `${where} has the unknown key "${key}"`);
+        }
+    };
+    unknown('the document', document, MACHINE_KEYS.document);
+    unknown('scope', scope, MACHINE_KEYS.scope);
+    for (const part of ['states', 'transitions', 'admits'] as const) {
+        list(document[part]).forEach((raw, i) => unknown(`${part}[${i}]`, raw, MACHINE_KEYS[part]));
+    }
+    list(document['admits']).forEach((raw, i) => {
+        const admit = record(raw);
+        if (list(admit['from']).length === 0) {
+            fail('E7', `admits[${i}] "${admit['command']}" has no "from"`);
+        }
+    });
+
+    const aggregate = aggregates.get(`${contextName}/${aggregateName}`);
+    if (aggregate === undefined || aggregate.free) {
+        fail('E1', `the aggregate "${aggregateName}" does not exist in the context "${contextName}"`);
+        return;
+    }
+    if (aggregate.stateMachine !== null) {
+        fail('E9', `the aggregate "${aggregateName}" has the state machine "${aggregate.stateMachine.name}" already`);
+        return;
+    }
+
+    aggregate.stateMachine = new StateMachine(
+        contextName,
+        aggregateName,
+        String(document['initial'] ?? ''),
+        list(document['states']).map((raw) => {
+            const state = record(raw);
+
+            return new State(String(state['name'] ?? ''), state['final'] === true);
+        }),
+        list(document['transitions']).map((raw) => {
+            const transition = record(raw);
+
+            return new Transition(String(transition['on'] ?? ''), String(transition['to'] ?? ''));
+        }),
+        list(document['admits']).map((raw) => {
+            const admit = record(raw);
+            const when = admit['when'];
+
+            return new Admit(
+                String(admit['command'] ?? ''),
+                list(admit['from']).map(String),
+                when != null ? withoutFeelPrefix(String(when)) : null,
+            );
+        }),
+        list(document['neutral']).map(String),
+        name,
+    );
+};
+
+/** The invariant a rejection names (ESDM 0.15), or the reason of an older model. */
+const rejection = (then: Record<string, unknown>): string => {
+    const raw = record(then['rejection']);
+
+    return String(raw['invariant'] ?? raw['reason'] ?? 'rejected');
+};
+
+/** The invariants that rejections name, as "aggregate/invariant". */
+const rejectedBy = (featureDocs: RawDocument[]): Set<string> =>
+    new Set(
+        featureDocs.flatMap((document) =>
+            list(document['scenarios']).map((raw) => record(record(raw)['then'])).filter((then) => 'rejection' in then)
+                .map((then) => `${record(document['scope'])['aggregate']}/${rejection(then)}`)
+        ),
+    );
 
 const parseFeatures = (featureDocs: RawDocument[], domainName: string): Feature[] => {
     const features: Feature[] = [];
     for (const document of featureDocs) {
         const scope = record(document['scope']);
         if (!('aggregate' in scope)) {
-            continue; // only the aggregate variant is supported for now
+            continue;
         }
 
         const scenarios = list(document['scenarios']).map((raw) => {
@@ -400,7 +767,7 @@ const parseFeatures = (featureDocs: RawDocument[], domainName: string): Feature[
                 String(when['command'] ?? ''),
                 record(when['data']),
                 parseExamples(then['events']),
-                'rejection' in then ? String(record(then['rejection'])['reason'] ?? 'rejected') : null,
+                'rejection' in then ? rejection(then) : null,
             );
         });
 
@@ -428,6 +795,13 @@ const parseExamples = (raw: unknown): EventExample[] =>
 const singleDomainName = (domainDocs: RawDocument[]): string => {
     if (domainDocs.length === 0) {
         throw new Error('Model contains no `domain` document.');
+    }
+    if (domainDocs.length > 1) {
+        throw new Error(
+            `the model has ${domainDocs.length} domains (${
+                domainDocs.map((d) => d['name']).join(', ')
+            }), an app has one`,
+        );
     }
 
     return String(domainDocs[0]['name']);
