@@ -6,7 +6,7 @@ import { FULL } from './stores.ts';
 // The event store module of a generated app: errors, silence, locks and shared transactions.
 
 const PG: Options = { targets: ['nimbus-postgres'] };
-const ESDB: Options = { targets: ['nimbus'] };
+const ESDB: Options = { targets: ['nimbus-esdb'] };
 const NO_EVENTS: Options = { ...ESDB, events: false };
 
 const JUDGE = `import { classify, isMisconfigured } from './src/shared/failure.ts';

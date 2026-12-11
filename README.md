@@ -1,6 +1,6 @@
 # esdm-2-nimbus
 
-Version: v0.3.0 (blueprint 0.3: targeted process-manager lane writes, lanes that never die silently, versions in
+Version: v0.3.1 (blueprint 0.3: targeted process-manager lane writes, lanes that never die silently, versions in
 modules.json)
 
 Implements blueprint 0.3
@@ -45,7 +45,7 @@ is kept):
 ## Pipeline
 
 ```
-BPMN            ESDM YAML  ──esdm lint──▶  parse + wire model  ──FEEL gate──▶  Nimbus adapter  ──▶  generated/nimbus/
+BPMN            ESDM YAML  ──esdm lint──▶  parse + wire model  ──FEEL gate──▶  Nimbus adapter  ──▶  generated/nimbus-esdb/
 (authoring/) ─▶ (model/)     (structure)   (framework-agnostic)  (guards bind    (the only stack-
  bpmn-2-esdm                                                      to real fields) aware layer)
 ```
@@ -235,7 +235,7 @@ options:
 A key that nothing reads is a warning. `wiring` names the folder of the external systems when it is not beside the
 model, and `options.reactions` has the mappings of policies (0005).
 
-Each target writes into its own subdirectory (`generated/nimbus/`, `generated/nimbus-postgres/`). Run the emitted app
+Each target writes into its own subdirectory (`generated/nimbus-esdb/`, `generated/nimbus-postgres/`). Run the emitted app
 with `docker compose up -d --build` inside that directory. Every service of the stack has `restart: unless-stopped`, and
 the stores keep their data on the named volumes `eventstore-data` and `readstore-data`, so a restart of the host or of
 one container loses nothing. That is the local stack: `compose.override.yaml` has a known secret and opens the stores on

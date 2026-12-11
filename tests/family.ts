@@ -12,7 +12,7 @@ export type Json = any;
 export type Case = { id: string; input: Json; expect: Json };
 export type Suite = { suite: string; function: string; description: string; data?: Json; cases: Case[] };
 export type Edit = { file: string; from: string | null; to: string | null } | { file: string; drop: true };
-export type TargetName = 'nimbus' | 'nimbus-postgres';
+export type TargetName = 'nimbus-esdb' | 'nimbus-postgres';
 
 export const VECTORS = new URL('./family/vectors/', import.meta.url).pathname;
 export const EXAMPLES = new URL('./family/examples/', import.meta.url).pathname;
@@ -71,7 +71,7 @@ export const exampleDir = async (example: string, edits: Edit[]): Promise<string
 };
 
 const adapters = {
-    'nimbus': () => new NimbusEventSourcingDbAdapter(),
+    'nimbus-esdb': () => new NimbusEventSourcingDbAdapter(),
     'nimbus-postgres': () => new NimbusPostgresAdapter(),
 };
 

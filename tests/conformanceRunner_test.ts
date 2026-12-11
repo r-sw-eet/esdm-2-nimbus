@@ -20,7 +20,7 @@ const wiringOf = (side: string, systems: string[]): Json[] =>
 const WIRING = { outbound: wiringOf('outbound', ['postbox', 'psp']), inbound: wiringOf('inbound', ['psp']) };
 
 // blueprint-test: C4-3.override-publishes-only-the-api
-for (const target of ['nimbus', 'nimbus-postgres'] as TargetName[]) {
+for (const target of ['nimbus-esdb', 'nimbus-postgres'] as TargetName[]) {
     Deno.test(`${target}: of the app only the api has a port, and both roles call the mock`, async () => {
         const dir = await writeFiles(await familyApp('0010-external-systems', target));
         const emitted = await mergedCompose(dir, 'c4-runner').finally(() => Deno.remove(dir, { recursive: true }));

@@ -5,7 +5,7 @@
  *
  * Usage: deno run -A scripts/conformance.ts <app> [--keep] [--skip-gen] [--record] [--only=<target>]
  *
- * --record (oracle mode): write the nimbus-postgres observations to the golden file, then compare nimbus.
+ * --record (oracle mode): write the nimbus-postgres observations to the golden file, then compare nimbus-esdb.
  */
 import { parse as parseYaml, parseAll as parseYamlAll } from '@std/yaml';
 import { canonical, capture, compare, hasRows, type Json, normalize, type Observation } from './conformanceRules.ts';
@@ -18,7 +18,7 @@ const EXT = Deno.env.get('C4_DIR') ?? `${WS}/esdm-extensions/conformance`;
 const WORK = `${REPO}/.c4work`;
 
 const TARGETS: Record<string, { target: string; slug: string; port: number; mock: number }> = {
-    'nimbus': { target: 'nimbus-eventsourcingdb', slug: 'nimbus', port: 18110, mock: 18114 },
+    'nimbus-esdb': { target: 'nimbus-eventsourcingdb', slug: 'nimbus-esdb', port: 18110, mock: 18114 },
     'nimbus-postgres': { target: 'nimbus-postgres', slug: 'nimbus-postgres', port: 18111, mock: 18115 },
 };
 const READY_TIMEOUT = 300_000;
@@ -265,7 +265,7 @@ if (!record && golden === null) {
 // The registry masks `playhead` on EventSourcingDB targets only, so the golden is recorded from the
 // Postgres target; the ESDB target is then compared against it in the same run.
 const only = [...flags].find((f) => f.startsWith('--only='))?.slice('--only='.length);
-const order = (record ? ['nimbus-postgres', 'nimbus'] : Object.keys(TARGETS)).filter((t) => !only || t === only);
+const order = (record ? ['nimbus-postgres', 'nimbus-esdb'] : Object.keys(TARGETS)).filter((t) => !only || t === only);
 unsortedQueries = await loadUnsortedQueries(`${WS}/${scenario.model}`);
 
 let exitCode = 0;

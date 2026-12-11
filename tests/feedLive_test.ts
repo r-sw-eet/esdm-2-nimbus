@@ -18,7 +18,7 @@ await until(() => handled.length > 0);
 await settled('rows_1');
 await wait(200);
 return { fresh, handled, cursor: await cursor() };`);
-    const first = app.target === 'nimbus' ? 0 : 1;
+    const first = app.target === 'nimbus-esdb' ? 0 : 1;
     assertEquals(got, { fresh: [null, null, null], handled: [String(first)], cursor: first });
 });
 
@@ -148,7 +148,7 @@ return { first, waiting, all: behind };`);
 });
 
 const PG = { targets: ['nimbus-postgres' as const] };
-const ESDB = { targets: ['nimbus' as const] };
+const ESDB = { targets: ['nimbus-esdb' as const] };
 
 // blueprint-test: P1001-2.postgres-feed-waits-for-open-transactions
 live('a feed never passes a position whose transaction is still open', PG, async (app) => {

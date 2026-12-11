@@ -29,7 +29,7 @@ const merged = async (example: string, target: TargetName): Promise<Json> => {
 };
 
 /** The names the command line takes; the first target is `nimbus-eventsourcingdb` there. */
-const cliName = (target: TargetName): string => target === 'nimbus' ? 'nimbus-eventsourcingdb' : target;
+const cliName = (target: TargetName): string => target === 'nimbus-esdb' ? 'nimbus-eventsourcingdb' : target;
 
 const storesOf = (file: Json): string[] =>
     Object.keys(file.services).filter((name) => file.services[name].build === undefined);
@@ -71,7 +71,7 @@ for (const target of BOTH) {
     Deno.test(`${target}: the data of every store is on a named volume`, async () => {
         const file = await compose('library', target);
         const data: Record<string, RegExp> = {
-            eventstore: target === 'nimbus'
+            eventstore: target === 'nimbus-esdb'
                 ? /^([\w-]+):(\/var\/lib\/esdb)$/
                 : /^([\w-]+):(\/var\/lib\/postgresql\/data)$/,
             readstore: /^([\w-]+):(\/data\/db)$/,
@@ -84,7 +84,7 @@ for (const target of BOTH) {
             assertEquals(mounts.length, 1, store);
             assert(mounts[0][1] in file.volumes, `${store}: ${mounts[0][1]} is not named at the top level`);
         }
-        if (target !== 'nimbus') return;
+        if (target !== 'nimbus-esdb') return;
         const command: string[] = file.services.eventstore.command;
         assert(command.includes('--data-directory=/var/lib/esdb'), command.join(' '));
         assert(!command.some((c) => c.includes('temporary')), command.join(' '));
@@ -205,7 +205,7 @@ Deno.test('nimbus-postgres: the healthcheck of PostgreSQL asks over TCP', async 
 
 // blueprint-test: R7-12.one-token-for-store-app-and-healthcheck
 Deno.test('nimbus: the store, its healthcheck, the api and the worker have one token', async () => {
-    const { services } = await merged('library', 'nimbus');
+    const { services } = await merged('library', 'nimbus-esdb');
     const check: string[] = services.eventstore.healthcheck.test;
     const tokens = [
         (services.eventstore.command as string[]).find((c) => c.startsWith('--api-token='))!.slice(
@@ -237,10 +237,40 @@ Deno.test('targets --json lists every target with name, description and slug', a
     await Deno.remove(model, { recursive: true });
 });
 
+// blueprint-test: R7-19.slug-names-the-store
+Deno.test('every slug is the generator and the short name of its event store', async () => {
+    const { code, stdout } = await main('targets', '--json');
+    assertEquals(code, 0);
+    const targets: Record<string, string>[] = JSON.parse(stdout);
+    const slugs = targets.map((t) => t.slug);
+    assertEquals(new Set(slugs).size, slugs.length, slugs.join(' '));
+    const short: Record<string, string> = { eventsourcingdb: 'esdb', postgresql: 'postgres' };
+    const model = await exampleDir('todo', []);
+    for (const { slug } of targets) {
+        const out = await Deno.makeTempDir({ prefix: 'esdm-out-' });
+        const run = await main(
+            'generate',
+            '--model',
+            model,
+            '--out',
+            `${out}/generated`,
+            '--target',
+            slug,
+            '--skip-lint',
+        );
+        assertEquals(run.code, 0, run.stderr);
+        const modules = JSON.parse(await Deno.readTextFile(`${out}/generated/${slug}/modules.json`));
+        assertEquals(slug, `nimbus-${short[modules.eventStore]}`);
+        assertEquals([...Deno.readDirSync(`${out}/generated`)].map((e) => e.name), [slug]);
+        await Deno.remove(out, { recursive: true });
+    }
+    await Deno.remove(model, { recursive: true });
+});
+
 const refused = async (edits: Edit[], ...flags: string[]) => {
     const model = await exampleDir('todo', edits);
     const out = await Deno.makeTempDir({ prefix: 'esdm-out-' });
-    const run = await main('generate', '--model', model, '--out', out, '--target', cliName('nimbus'), ...flags);
+    const run = await main('generate', '--model', model, '--out', out, '--target', cliName('nimbus-esdb'), ...flags);
     const written = [...Deno.readDirSync(out)].map((e) => e.name);
     for (const dir of [model, out]) await Deno.remove(dir, { recursive: true });
     return { ...run, written };

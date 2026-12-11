@@ -242,7 +242,7 @@ return { code, error: answer.error, bounded: performance.now() - from < 45_000 }
 });
 
 // blueprint-test: R7-14.verify-is-a-usage-error-on-eventsourcingdb
-live('ops verify is a usage error on EventSourcingDB', { targets: ['nimbus'], events: false }, async (app) => {
+live('ops verify is a usage error on EventSourcingDB', { targets: ['nimbus-esdb'], events: false }, async (app) => {
     const out = await new Deno.Command(Deno.execPath(), {
         args: ['run', '-A', '--no-check', 'src/ops.ts', 'verify'],
         cwd: app.dir,
