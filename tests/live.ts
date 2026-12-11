@@ -9,7 +9,7 @@ const TELEMETRY = await Deno.readTextFile(new URL('./telemetry.ts', import.meta.
 const PROXY = await Deno.readTextFile(new URL('./proxy.ts', import.meta.url));
 const NAMES = [...KIT.matchAll(/^export const (\w+)/gm)].map((m) => m[1]);
 
-export const BOTH: TargetName[] = ['nimbus', 'nimbus-postgres'];
+export const BOTH: TargetName[] = ['nimbus-esdb', 'nimbus-postgres'];
 
 export type App = {
     target: TargetName;
@@ -128,7 +128,7 @@ export const withApp = async (target: TargetName, options: Options, test: (app: 
             : await modelApp(options.model, target),
     );
     options.files?.(files);
-    const esdb = target === 'nimbus' && options.events !== false ? await freshEventSourcingDb() : null;
+    const esdb = target === 'nimbus-esdb' && options.events !== false ? await freshEventSourcingDb() : null;
     const dir = await writeFiles(files, { 'kit.ts': KIT, 'proxy.ts': PROXY, 'telemetry.ts': TELEMETRY });
     const own: Record<string, string> = {
         ...closedSystems(files),

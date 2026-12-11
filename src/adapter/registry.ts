@@ -18,7 +18,7 @@ export class AdapterRegistry {
     }
 
     get(name: string): Adapter {
-        const adapter = this.adapters.get(name);
+        const adapter = this.adapters.get(name) ?? this.all().find((a) => a.slug() === name);
         if (adapter === undefined) {
             throw new Error(`Unknown target "${name}". Available: ${[...this.adapters.keys()].join(', ')}.`);
         }

@@ -75,7 +75,7 @@ return [await equal(), await found('glasblaeser'), await found('glasblaser'), aw
 });
 
 // blueprint-test: S3-query.vocabulary-holds-under-parallel-renames
-for (const target of ['nimbus', 'nimbus-postgres'] as const) {
+for (const target of ['nimbus-esdb', 'nimbus-postgres'] as const) {
     Deno.test({
         name: `${target}: 40 companies renamed side by side keep the vocabulary right`,
         ignore: !FULL,
@@ -178,7 +178,7 @@ for (const seed of input) {
 return broken;`;
 
 // blueprint-test: S3-query.vocabulary-holds-under-random-failures
-for (const target of ['nimbus', 'nimbus-postgres'] as const) {
+for (const target of ['nimbus-esdb', 'nimbus-postgres'] as const) {
     Deno.test({
         name: `${target}: the vocabulary holds under random failures, 400 seeds`,
         ignore: !FULL,

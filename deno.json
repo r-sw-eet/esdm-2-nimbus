@@ -1,5 +1,5 @@
 {
-    "version": "0.3.0",
+    "version": "0.3.1",
     "tasks": {
         "gen": "deno run --allow-read --allow-write --allow-env --allow-run src/main.ts generate",
         "targets": "deno run src/main.ts targets",

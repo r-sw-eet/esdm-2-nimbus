@@ -50,9 +50,9 @@ for (const target of TARGETS) {
         )!;
         const json = JSON.parse(text);
 
-        assertEquals(denoJson.version, '0.3.0');
+        assertEquals(denoJson.version, '0.3.1');
         assertEquals(json.generatorVersion, denoJson.version);
-        assertEquals(json.blueprint, '0.3.0');
+        assertEquals(json.blueprint, '0.3.1');
         assertEquals(Object.keys(json).slice(1, 4), ['generator', 'generatorVersion', 'blueprint']);
     });
 }

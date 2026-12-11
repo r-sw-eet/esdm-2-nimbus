@@ -10,7 +10,7 @@ Generate each app's runnable output into its own **gitignored** `generated/` sub
 both targets are emitted, side by side:
 
 ```sh
-deno task examples            # all apps × both targets → examples/<app>/generated/{nimbus,nimbus-postgres}/
+deno task examples            # all apps × both targets → examples/<app>/generated/{nimbus-esdb,nimbus-postgres}/
 scripts/examples.sh --check   # smoke gate: temp dir, fail loudly, write nothing
 ```
 

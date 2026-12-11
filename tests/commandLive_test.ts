@@ -218,7 +218,7 @@ for (const body of [company('a'), company('b'), company('c', 7), 'not json']) an
 for (const query of ['page=two', 'district=ML']) answers.push((await get('/listing/find-companies?' + query)).status);
 `;
 
-const storeOf = (target: string) => target === 'nimbus' ? 'eventsourcingdb' : 'postgresql';
+const storeOf = (target: string) => target === 'nimbus-esdb' ? 'eventsourcingdb' : 'postgresql';
 const COMMAND = 'directory.company.list-company';
 const QUERY = 'directory.listing.find-companies';
 
@@ -379,7 +379,7 @@ for (const [subject, preconditions] of tries) {
     seen.push({ race: pg ? error?.statusCode === 409 : error?.kind === 'conflict', text: String(error?.message) });
 }
 return { seen, stored: (await events()).length };`);
-    const broken = app.target === 'nimbus'
+    const broken = app.target === 'nimbus-esdb'
         ? [/isSubjectOnEventId/, /isSubjectPristine/, /isSubjectPopulated/]
         : [/c1 moved on since it was read/, /c1 already has events/, /c2 has no events/];
     assertEquals(got.stored, 2);

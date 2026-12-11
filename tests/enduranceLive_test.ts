@@ -6,7 +6,7 @@ import { freshEventSourcingDb, FULL } from './stores.ts';
 // Feeds and appends when a halt, a restore, a silent server, a restart or a second worker comes in between.
 
 const POSTGRES: Options = { targets: ['nimbus-postgres'] };
-const ESDB: Options = { targets: ['nimbus'] };
+const ESDB: Options = { targets: ['nimbus-esdb'] };
 const exists = (path: string): Promise<boolean> => Deno.stat(path).then(() => true, () => false);
 const until = async (ask: () => boolean | Promise<boolean>, ms = 60_000): Promise<boolean> => {
     const end = performance.now() + ms;
@@ -272,7 +272,7 @@ return { failed, moved: after > before, stillBusy };`);
 
 // blueprint-test: R11-4.restore-under-a-running-worker-halts
 live('an older event store behind a running feed halts it', {}, async (app) => {
-    const older = app.target === 'nimbus' ? await freshEventSourcingDb() : null;
+    const older = app.target === 'nimbus-esdb' ? await freshEventSourcingDb() : null;
     try {
         const got = await app.ask(
             `

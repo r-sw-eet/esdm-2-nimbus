@@ -186,7 +186,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
     }
 
     slug(): string {
-        return 'nimbus';
+        return 'nimbus-esdb';
     }
 
     generate(model: Model, options: Record<string, unknown>): GeneratedProject {
@@ -319,7 +319,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
     /** The target name of 1001 section 5 (`--target` of the CLI). */
     protected targetName(): string {
-        return 'nimbus';
+        return 'nimbus-esdb';
     }
 
     // ---- store seam (override these to swap the event store) ---------------

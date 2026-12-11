@@ -6,7 +6,7 @@ import { live, type Options } from './live.ts';
 // The numbers a generated app runs with, and the bounds of its memos, sends and reads.
 
 const NO_EVENTS: Options = { events: false };
-const NO_STORE: Options = { ...NO_EVENTS, targets: ['nimbus'] };
+const NO_STORE: Options = { ...NO_EVENTS, targets: ['nimbus-esdb'] };
 
 const COMMON = {
     './src/shared/failure.ts': {
@@ -45,7 +45,7 @@ const COMMON = {
     './src/otel.ts': { EXPORT_INTERVAL_MS: 10_000 },
 };
 const OF_STORE = {
-    'nimbus': { './src/eventstore/store.ts': { STALL_MS: 10_000 } },
+    'nimbus-esdb': { './src/eventstore/store.ts': { STALL_MS: 10_000 } },
     'nimbus-postgres': {
         './src/eventstore/store.ts': {
             READ_DEADLINE_MS: 10_000,

@@ -170,7 +170,7 @@ const checkAll = (suite: Suite, answers: Json[], cases = suite.cases): Promise<v
 const pure = (name: string, fn: (input: Json) => Json | Promise<Json>): Promise<void> =>
     check(load(name), async (c) => ({ value: await fn(c.input) }));
 
-const TARGETS: TargetName[] = ['nimbus', 'nimbus-postgres'];
+const TARGETS: TargetName[] = ['nimbus-esdb', 'nimbus-postgres'];
 
 Deno.test('the runner has a function for every vector file, and a file for every function', () => {
     const files = [...Deno.readDirSync(VECTORS)].map((f) => f.name).filter((f) => f.endsWith('.json'));
@@ -352,7 +352,7 @@ Deno.test('V.open-value', async () => {
     const suite = load('open-value');
     const body = `import { unkept } from './src/shared/openValue.ts';
 return input.map((i: any) => unkept(i.value) === null ? { value: 'kept' } : { error: 'INVALID_INPUT' });`;
-    await checkAll(suite, await askApp(await familyApp('courses', 'nimbus'), body, inputs(suite)));
+    await checkAll(suite, await askApp(await familyApp('courses', 'nimbus-esdb'), body, inputs(suite)));
 });
 
 // blueprint-test: V.door-value
@@ -364,7 +364,7 @@ return input.map((i: any) => {
     const value = judge(i.schema, i.value, [], issues);
     return issues.length === 0 ? { value } : { error: 'INVALID_INPUT', path: issues[0].path };
 });`;
-    await checkAll(suite, await askApp(await familyApp('courses', 'nimbus'), body, inputs(suite)));
+    await checkAll(suite, await askApp(await familyApp('courses', 'nimbus-esdb'), body, inputs(suite)));
 });
 
 // blueprint-test: V.causation-id
@@ -601,7 +601,7 @@ Deno.test('V.classify', async () => {
     const tls = ['tls-closed-by-peer', 'tls-handshake', 'tls-certificate', 'tls-version'];
     // The store of one target never throws what only the driver of the other one knows.
     const foreign: Record<TargetName, (i: Json) => boolean> = {
-        'nimbus': (i) => (i.root ?? i).source === 'postgresql' || i.store === 'postgresql',
+        'nimbus-esdb': (i) => (i.root ?? i).source === 'postgresql' || i.store === 'postgresql',
         'nimbus-postgres': (i) =>
             i.source === 'eventsourcingdb' || tls.includes(i.failure) ||
             ['malformed-http', 'body-ends-early'].includes(i.failure),
@@ -642,7 +642,7 @@ return input.map((i: any) => {
         return window.savable;
     }) };
 });`;
-    await checkAll(suite, await askApp(await familyApp('library', 'nimbus'), body, inputs(suite)));
+    await checkAll(suite, await askApp(await familyApp('library', 'nimbus-esdb'), body, inputs(suite)));
 });
 
 // blueprint-test: V.safe-id
@@ -723,7 +723,7 @@ for (const i of input) {
     answers.push(await (await app.fetch(new Request('http://it/q?' + i.raw))).json());
 }
 return answers;`;
-    await checkAll(suite, await askApp(await familyApp('0008-query-parameters', 'nimbus'), body, asked));
+    await checkAll(suite, await askApp(await familyApp('0008-query-parameters', 'nimbus-esdb'), body, asked));
 });
 
 // blueprint-test: V.check-payload
@@ -782,7 +782,7 @@ Deno.test('V.store-time', async () => {
 return input.map((i: any) => ({ value: storeEventToNimbusEvent({
     specversion: '1.0', id: '1', time: i.time, source: 'https://it', subject: '/a/1', type: 't', data: {},
 } as any).time }));`;
-    await checkAll(suite, await askApp(await familyApp('library', 'nimbus'), body, inputs(suite)));
+    await checkAll(suite, await askApp(await familyApp('library', 'nimbus-esdb'), body, inputs(suite)));
     // PostgreSQL keeps microseconds: what has more digits can never stand in the store.
     const held = suite.cases.filter((c) => !/\.\d{7,}/.test(c.input.time));
     const pg = `import { connect, load, prepare, storeEventToNimbusEvent } from './src/eventstore/store.ts';
@@ -854,7 +854,11 @@ const askManagers = async (cases: Case[], prepared: Json[], body: string): Promi
     for (const [manager, { example, imports }] of Object.entries(PM_HEADS)) {
         const places = cases.flatMap((c, i) => (c.input.manager ?? 'loan-watch') === manager ? [i] : []);
         if (places.length === 0) continue;
-        const got = await askApp(await familyApp(example, 'nimbus'), imports + body, places.map((i) => prepared[i]));
+        const got = await askApp(
+            await familyApp(example, 'nimbus-esdb'),
+            imports + body,
+            places.map((i) => prepared[i]),
+        );
         places.forEach((place, i) => (answers[place] = got[i]));
     }
     return answers;
@@ -949,7 +953,7 @@ for (const i of input) {
     answers.push(told === written ? { value: told } : { told, written });
 }
 return answers;`;
-    await checkAll(suite, await askApp(await familyApp('library', 'nimbus'), body, inputs(suite), stores.mongo()));
+    await checkAll(suite, await askApp(await familyApp('library', 'nimbus-esdb'), body, inputs(suite), stores.mongo()));
 });
 
 // ---- aggregates and boundaries ------------------------------------------------------------------------------
@@ -961,7 +965,7 @@ Deno.test('V.state-machine', async () => {
     for (const [name, model] of Object.entries<Json>(suite.data.models)) {
         const places = suite.cases.flatMap((c, i) => c.input.model === name ? [i] : []);
         const of = suite.data.events[name] === undefined ? 'library' : name;
-        const files = await familyApp(model.example, 'nimbus', model.edits, model.folder);
+        const files = await familyApp(model.example, 'nimbus-esdb', model.edits, model.folder);
         const asked = places.map((p) => suite.cases[p].input).map((i: Json) => {
             const at = [...files.keys()].find((f) =>
                 f.endsWith(`/${i.aggregate}/core/commands/${camel(i.command)}.command.ts`)
@@ -1004,7 +1008,7 @@ const askBoundaries = async (suite: Suite, cases: Case[], body: string): Promise
     for (const [name, model] of Object.entries<Json>(suite.data.models)) {
         const places = cases.flatMap((c, i) => c.input.model === name ? [i] : []);
         if (places.length === 0) continue;
-        const got = await askApp(await familyApp(model.example, 'nimbus', model.edits), body, {
+        const got = await askApp(await familyApp(model.example, 'nimbus-esdb', model.edits), body, {
             events: suite.data.events ?? null,
             cases: places.map((p) => cases[p].input),
         });
@@ -1156,7 +1160,7 @@ const readModelOf = (files: Map<string, string>, query: string) => {
 };
 
 const listAnswers = async (suite: Suite, example: string): Promise<void> => {
-    const files = await familyApp(example, 'nimbus');
+    const files = await familyApp(example, 'nimbus-esdb');
     const answers: Json[] = new Array(suite.cases.length);
     const body = QUERIES + `const answers: any[] = [];
 for (const i of input.cases) {
@@ -1208,7 +1212,7 @@ const judgeProduct = (suite: string, wanted: { id: string; want: Json }[], answe
 
 const listProduct = async (places: Place[], suite: Suite): Promise<void> => {
     const [model] = Object.values<Json>(suite.data.models);
-    const files = await familyApp(model.example, 'nimbus', model.edits);
+    const files = await familyApp(model.example, 'nimbus-esdb', model.edits);
     const at = readModelOf(files, suite.cases[0].input.query);
     const wanted: { id: string; want: Json }[] = [];
     const requests = places.map((place) => {
@@ -1247,7 +1251,7 @@ Deno.test({
 });
 
 const searchProduct = async (places: Place[], suite: Suite): Promise<void> => {
-    const files = await familyApp('0009-search-index', 'nimbus');
+    const files = await familyApp('0009-search-index', 'nimbus-esdb');
     const { data } = suite;
     const models: Record<string, ReturnType<typeof readModelOf>> = Object.fromEntries(
         [...new Set(suite.cases.map((c) => c.input.query))].map((query) => [query, readModelOf(files, query)]),

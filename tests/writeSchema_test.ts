@@ -100,7 +100,7 @@ const TARGETS: Target[] = [
         store: PG_STORE,
     },
     {
-        name: 'nimbus',
+        name: 'nimbus-esdb',
         env: esdbUrl === undefined || esdbToken === undefined ? null : { ESDB_URL: esdbUrl, ESDB_API_TOKEN: esdbToken },
         files: async () => new NimbusEventSourcingDbAdapter().generate(await model(), { appName: 'it' }).files(),
         store: ESDB_STORE,

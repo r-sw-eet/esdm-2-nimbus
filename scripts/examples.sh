@@ -37,11 +37,11 @@ for app_dir in "${apps[@]}"; do
     app="$(basename "$app_dir")"
 
     # Every app is generated with both targets: the one its esdmgen.yaml names
-    # (nimbus-eventsourcingdb → generated/nimbus) and nimbus-postgres.
+    # (nimbus-eventsourcingdb → generated/nimbus-esdb) and nimbus-postgres.
     for target in default nimbus-postgres; do
         if [ "$target" = "default" ]; then
             target_args=()
-            slug="nimbus"
+            slug="nimbus-esdb"
             label="$app"
         else
             target_args=(--target "$target")

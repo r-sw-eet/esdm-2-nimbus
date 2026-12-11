@@ -35,7 +35,7 @@ await pg.ensureEventStoreSchema();
         adapter: () => new NimbusPostgresAdapter(),
     },
     {
-        name: 'nimbus',
+        name: 'nimbus-esdb',
         env: esdbUrl === undefined || esdbToken === undefined || mongo === undefined
             ? null
             : { ESDB_URL: esdbUrl, ESDB_API_TOKEN: esdbToken, MONGO_URL: mongo },

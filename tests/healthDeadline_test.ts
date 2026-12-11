@@ -39,7 +39,7 @@ const model = async () =>
 
 const TARGETS = [
     {
-        name: 'nimbus',
+        name: 'nimbus-esdb',
         files: async () => new NimbusEventSourcingDbAdapter().generate(await model(), { appName: 'it' }).files(),
     },
     {

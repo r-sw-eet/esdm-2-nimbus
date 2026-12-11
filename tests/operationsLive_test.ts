@@ -152,27 +152,31 @@ for (
         ['courses', '/enrolment/book-seat', { course: '@', student: '#', price: 1 }],
     ] as const
 ) {
-    live(`an event above the limit of the store is 413 (${example})`, { example, targets: ['nimbus'] }, async (app) => {
-        const got = await app.ask(
-            `await boot();
+    live(
+        `an event above the limit of the store is 413 (${example})`,
+        { example, targets: ['nimbus-esdb'] },
+        async (app) => {
+            const got = await app.ask(
+                `await boot();
 await started();
 const course = input.path.startsWith('/enrolment') ? (await post('/enrolment/open-course', { title: 'T', seats: 5 })).body.id : '';
 const before = (await events()).length;
 const send = async (text) => { const { status, body } = await post(input.path, JSON.stringify(input.body).replace('@', course).replace('#', text)); return [status, body.error ? body : null, (await events()).length - before]; };
 return [await send('x'.repeat(100_000)), await send('short')];`,
-            { path, body },
-        );
-        assertEquals(got, [[413, {
-            ...TOO_LARGE,
-            message: 'An event of this command is larger than the event store accepts',
-        }, 0], [200, null, 1]]);
-    });
+                { path, body },
+            );
+            assertEquals(got, [[413, {
+                ...TOO_LARGE,
+                message: 'An event of this command is larger than the event store accepts',
+            }, 0], [200, null, 1]]);
+        },
+    );
 }
 
 // blueprint-test: R11-20.event-above-the-limit-of-the-store-is-413
 live(
     'a query too long in the precondition of a write is 413',
-    { example: 'courses', targets: ['nimbus'] },
+    { example: 'courses', targets: ['nimbus-esdb'] },
     async (app) => {
         const got = await app.ask(`await boot();
 await started();
@@ -201,7 +205,7 @@ return { status, body, codes, stored: (await events()).length };`);
 // blueprint-test: R11-20.too-large-event-of-a-reaction-counts
 live(
     'an event of a reaction that is too large counts as a failure',
-    { targets: ['nimbus'], example: 'courses' },
+    { targets: ['nimbus-esdb'], example: 'courses' },
     async (app) => {
         const got = await app.ask(`
 import { createCommand, getRouter } from '@nimbus-cqrs/core';
@@ -339,7 +343,7 @@ for (const target of BOTH) {
     // blueprint-test: R11-23.compose-needs-its-secret
     Deno.test(`${target}: compose.yaml starts nothing without its secret, both files together need none`, async () => {
         const dir = await writeFiles(await familyApp('library', target));
-        const name = target === 'nimbus' ? 'ESDB_API_TOKEN' : 'POSTGRES_PASSWORD';
+        const name = target === 'nimbus-esdb' ? 'ESDB_API_TOKEN' : 'POSTGRES_PASSWORD';
         const secret = crypto.randomUUID() + crypto.randomUUID();
         const project = `${Deno.env.get('ESDM_IT_PREFIX') ?? 'esdm-nimbus-it'}-${crypto.randomUUID().slice(0, 8)}`;
         const compose = (...args: string[]) => ['compose', '-p', project, ...args];
@@ -371,7 +375,7 @@ for (const target of BOTH) {
             const production = await config(deployed(), { [name]: secret });
             assertEquals(ports(production), { eventstore: [], readstore: [], api: ['*:3100'], worker: [] });
             const local = await config(compose());
-            const store = target === 'nimbus' ? '127.0.0.1:3000' : '127.0.0.1:5432';
+            const store = target === 'nimbus-esdb' ? '127.0.0.1:3000' : '127.0.0.1:5432';
             assertEquals(ports(local), {
                 eventstore: [store],
                 readstore: ['127.0.0.1:27017'],
@@ -448,7 +452,7 @@ live('an app with an empty password ends', { targets: ['nimbus-postgres'] }, asy
 });
 
 live('a setting that is missing or no URL ends the app with 78', { events: false }, async (app) => {
-    const store = app.target === 'nimbus' ? ['ESDB_URL', 'ESDB_API_TOKEN'] : ['POSTGRES_URL'];
+    const store = app.target === 'nimbus-esdb' ? ['ESDB_URL', 'ESDB_API_TOKEN'] : ['POSTGRES_URL'];
     const cases = [...store.map((name) => [name, '']), [store[0], 'nowhere'], ['MONGO_URL', '']];
     const codes = await Promise.all(cases.map(async ([name, value]) => {
         const api = app.start('api', { [name]: value, HTTP_PORT: String(freePort()) });

@@ -116,7 +116,7 @@ await (await coll('subscriptions')).updateOne({ _id: 'companies_1' }, { $set: { 
 });
 
 // blueprint-test: S4.api-healthcheck-needs-200
-for (const target of ['nimbus', 'nimbus-postgres'] as const) {
+for (const target of ['nimbus-esdb', 'nimbus-postgres'] as const) {
     Deno.test(`${target}: the healthcheck of the api passes on 200 only`, async () => {
         const { parse } = await import('@std/yaml');
         const compose = parse((await familyApp('0008-query-parameters', target)).get('compose.yaml')!) as Json;
