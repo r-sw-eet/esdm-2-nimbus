@@ -3,6 +3,18 @@ import { snake } from '../../support/str.ts';
 import { GeneratedProject } from '../adapter.ts';
 import { NimbusEventSourcingDbAdapter, runtimeFile, type SubscriptionKind } from './nimbusAdapter.ts';
 import { postgresBoundaryStore } from './boundaryEmitter.ts';
+import {
+    APP_ROLE_PATH,
+    APP_ROLE_VOLUME,
+    needsPersonalStore,
+    opsWithMigrate,
+    OWNER_ROLE_SCRIPT,
+    ownerRoleEnv,
+} from './storeEmitter.ts';
+
+/** The variable of the password of the schema's owner (R15-35), its own beside the app's. */
+export const OWNER_PASSWORD = 'POSTGRES_OWNER_PASSWORD';
+const LOCAL_OWNER_PASSWORD = 'owner';
 import type { DecideStore } from './decideEmitter.ts';
 
 /**
@@ -42,14 +54,23 @@ export class NimbusPostgresAdapter extends NimbusEventSourcingDbAdapter {
         return postgresBoundaryStore();
     }
 
-    protected override otelFrameworks(): string {
+    override otelFrameworks(): string {
         return 'Hono / MongoDB';
     }
 
-    protected override emitStoreBootstrap(project: GeneratedProject, _model: Model): void {
+    override emitStoreBootstrap(project: GeneratedProject, model: Model): void {
+        this.emitOps(project, model);
+        project.add(APP_ROLE_PATH, OWNER_ROLE_SCRIPT);
         project.add('src/eventstore/db.ts', runtimeFile('pgDb.ts'));
         project.add('src/eventstore/events.ts', runtimeFile('pgEvents.ts'));
-        project.add('src/eventstore/store.ts', runtimeFile('pgStore.ts'));
+        if (needsPersonalStore(model)) {
+            // 0003: one transaction writes the event and its personal values and secrets, in the same database.
+            project.add('src/eventstore/raw.ts', runtimeFile('pgStore.ts'));
+            project.add('src/eventstore/store.ts', runtimeFile('classedPgStore.ts'));
+            this.emitPersonalStore(project, model);
+        } else {
+            project.add('src/eventstore/store.ts', runtimeFile('pgStore.ts'));
+        }
         project.add('src/eventstore/legacy.ts', this.legacyCursorsTs());
     }
 
@@ -87,7 +108,7 @@ export const legacyCursors: LegacyCursors = {
         return prefix + snake(item) + '_1';
     }
 
-    protected override workerHooks(): { imports: string[]; onWorker: string[] } {
+    override workerHooks(): { imports: string[]; onWorker: string[] } {
         return {
             imports: ["import { serveAppends } from './eventstore/store.ts';"],
             onWorker: ['serveAppends(worker);'],
@@ -95,49 +116,92 @@ export const legacyCursors: LegacyCursors = {
     }
 
     // An api has 10 connections in all: the main isolate appends for everybody and reads at boot, the others share 8.
-    protected override isolateStoreLines(): string[] {
+    override isolateStoreLines(): string[] {
         return ['connect(Math.max(1, Math.floor(8 / httpWorkerCount())));', 'delegateAppends();'];
     }
 
-    protected override isolateImports(): string[] {
+    override isolateImports(): string[] {
         return ["import { httpWorkerCount } from './workers.ts';"];
     }
 
-    protected override isolateStoreImports(): string[] {
+    override isolateStoreImports(): string[] {
         return ['connect', 'delegateAppends'];
     }
 
-    protected override storePackages(): Record<string, string> {
+    override storePackages(): Record<string, string> {
         return { postgres: 'npm:postgres@^3.4.9' };
     }
 
-    protected override storeSecret(): { name: string; local: string } {
+    override storeSecret(): { name: string; local: string } {
         return { name: 'POSTGRES_PASSWORD', local: 'app' };
     }
 
-    protected override eventStoreEnv(secret: string): [string, string][] {
-        return [['POSTGRES_URL', `postgres://app:${secret}@eventstore:5432/app`]];
+    override eventStoreEnv(secret: string): [string, string][] {
+        return [['POSTGRES_URL', `postgres://app:${secret}@eventstore:5432/app`], ...this.secretsKeyEnv(secret)];
     }
 
-    protected override localEventStore(secret: string): string {
+    /** `ops migrate` beside the other repair commands: the owner makes the schema (R15-35). */
+    protected override emitOps(project: GeneratedProject, model: Model): void {
+        super.emitOps(project, model);
+        project.add('src/ops.ts', opsWithMigrate(project.files().get('src/ops.ts')!));
+    }
+
+    protected override roleScript(): string {
+        return OWNER_ROLE_SCRIPT;
+    }
+
+    override composeSecrets(): [string, string][] {
+        return [['eventstore', 'POSTGRES_PASSWORD'], ['owner', OWNER_PASSWORD]];
+    }
+
+    override eventStoreSecrets(): string[] {
+        return ['eventstore', 'owner'];
+    }
+
+    override migrateService(image: string): string {
+        return `  migrate:
+    build: .
+    image: ${image}
+    # R15-35: the owner of the schema brings it up to this release, then api and worker start as the role app
+    command: ["run", "-A", "src/ops.ts", "migrate"]
+    restart: "no"
+    cpus: "2"
+    mem_limit: 1g
+    environment:
+      POSTGRES_URL: "postgres://owner:\${${OWNER_PASSWORD}:-}@eventstore:5432/app"
+      APP_DB_ROLE: app
+    depends_on:
+      eventstore:
+        condition: service_healthy
+    secrets: [owner]
+`;
+    }
+
+    override localMigrate(): string {
+        return `  migrate:
+    secrets: !reset []
+    environment:
+      POSTGRES_URL: "postgres://owner:${LOCAL_OWNER_PASSWORD}@eventstore:5432/app"
+
+`;
+    }
+
+    override localEventStore(secret: string): string {
         return `    environment:
-      POSTGRES_PASSWORD: ${secret}
-    ports:
+${ownerRoleEnv(secret, LOCAL_OWNER_PASSWORD)}    ports:
       - "127.0.0.1:5433:5432"
 `;
     }
 
-    protected override eventStoreService(secret: string): string {
+    override eventStoreService(secret: string): string {
+        // R15-35: the app runs as a role that is no superuser and owns nothing of the history.
         return `  eventstore:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: app
-      POSTGRES_PASSWORD: "${secret}"
-      POSTGRES_DB: app
-    volumes:
+${ownerRoleEnv(secret, '${' + OWNER_PASSWORD + ':-}')}    volumes:
       - eventstore-data:/var/lib/postgresql/data
-    healthcheck:
+${APP_ROLE_VOLUME}    healthcheck:
       # over TCP: the init-time server answers on the socket only, then restarts
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U app -d app"]
       interval: 30s
@@ -148,21 +212,36 @@ export const legacyCursors: LegacyCursors = {
 `;
     }
 
-    protected override legacyEventStoreHealthKey(): string {
+    override legacyEventStoreHealthKey(): string {
         return 'postgres';
     }
 
-    protected override eventStoreLabel(): string {
+    override eventStoreLabel(): string {
         return 'PostgreSQL event store';
+    }
+
+    protected override personalPasswordReadme(): string {
+        return '';
+    }
+
+    protected override roleReadme(): string {
+        return '';
     }
 
     protected override storeReadme(): string {
         return `- Upgrade from an app that was generated before 0.3: stop it before the new one starts, once. The new one adds columns to
   \`eventstore\`, and the older one misreads rows at that moment.
-`;
+- Two roles, neither a superuser: \`owner\` owns the schema and \`app\` runs api and worker. The one-shot service \`migrate\`
+  (\`ops migrate\`) brings the schema up to this release as \`owner\` before api and worker start; \`app\` may read and append
+  events, never change or delete one, and cannot give itself more. \`${OWNER_PASSWORD}\` is the owner's password, its own
+  beside \`POSTGRES_PASSWORD\`. \`${APP_ROLE_PATH}\` makes both roles when the volume is new and leaves the image's superuser
+  without a password (\`docker compose exec\` still reaches it).
+- On a volume of a release before 0.4, \`app\` is the image's superuser and stays one. Move the data to a new volume once:
+  \`pg_dump --no-owner --no-privileges\` from the old one, restore it as \`owner\` into the new one, then start the stack.
+${this.personalReadme()}`;
     }
 
-    protected override appReadme(appName: string): string {
+    override appReadme(appName: string): string {
         return `# ${appName} (generated)
 
 Generated by **esdm-2-nimbus** with the \`nimbus-postgres\` target —

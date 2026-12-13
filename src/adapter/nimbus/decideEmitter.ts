@@ -1,9 +1,18 @@
 // The write side's decide-then-append contract (README "Concurrency and odd input"), emitted per store:
 // append on the version the decision read, re-decide on a lost race, 409 CONCURRENCY_CONFLICT after MUTATE_ATTEMPTS.
 
+import { knowsCallers } from '../../model/callers.ts';
+import type { Model } from '../../model/types.ts';
+
 export const DECIDE_PATH = 'src/write/decide.ts';
-export const BODY_PATH = 'src/write/body.ts';
 export const REACTION_PATH = 'src/shared/reaction.ts';
+/** The access rule, the caller on events and the caller of reactions (0004); see `runtime/access.ts`. */
+export const ACCESS_PATH = 'src/shared/access.ts';
+
+/** Whether the app knows callers (0004); the model layer owns the answer. */
+export const callerAware = (model: Model | null | undefined): boolean => knowsCallers(model);
+
+export { BODY_PATH, bodyModule } from './bodyEmitter.ts';
 
 /** The emitted `src/shared/reaction.ts`: how a reaction names its commands and the identities it mints. */
 export const reactionModule = (): string => Deno.readTextFileSync(new URL('./runtime/reaction.ts', import.meta.url));
@@ -219,77 +228,5 @@ export const mutate = async <T>(
         }
     }
     throw concurrencyConflict(command, MUTATE_ATTEMPTS);
-};
-`;
-
-/** The emitted \`src/write/body.ts\`: a command body that is not JSON is the caller's error (400). */
-export const bodyModule = (): string =>
-    `import { InvalidInputException } from '@nimbus-cqrs/core';
-import type { Context } from 'hono';
-import { bodyTooLarge } from '../shared/errors.ts';
-
-// The router validates the data against the command schema, as it did for c.req.json().
-// deno-lint-ignore no-explicit-any
-export const commandBody = async (c: Context): Promise<any> => {
-    return parseBody(await rawBody(c));
-};
-
-/** The largest body of a request: an event made of it fits into every store and every page of a feed. */
-export const MAX_BODY_BYTES = 1_048_576;
-
-/** The body as it came, counted while it arrives: what Content-Length says changes nothing. */
-export const rawBody = async (c: Context): Promise<Uint8Array<ArrayBuffer>> => {
-    // Never unpacked: a small body could become a large one.
-    if (!['', 'identity'].includes((c.req.raw.headers.get('content-encoding') ?? '').trim().toLowerCase())) throw invalidBody();
-    const parts: Uint8Array[] = [];
-    let size = 0;
-    for await (const part of c.req.raw.body ?? []) {
-        size += part.byteLength;
-        if (size > MAX_BODY_BYTES) throw bodyTooLarge(MAX_BODY_BYTES);
-        parts.push(part);
-    }
-    const body = new Uint8Array(size);
-    let at = 0;
-    for (const part of parts) {
-        body.set(part, at);
-        at += part.byteLength;
-    }
-    return body;
-};
-
-const invalidBody = () =>
-    new InvalidInputException('The request body is not valid JSON', { errorCode: 'INVALID_BODY' });
-
-/** Objects and lists of a body inside each other: below what every JSON parser and store takes. */
-export const MAX_BODY_DEPTH = 100;
-
-/** What no command may hold, at any depth: a list of open values instead of recursion, so no body ends the stack. */
-const unfit = (body: unknown): string | null => {
-    const open: [unknown, number][] = [[body, 1]];
-    for (let next = open.pop(); next !== undefined; next = open.pop()) {
-        const [value, depth] = next;
-        if (typeof value === 'string') {
-            if (value.includes('\\0')) return 'A text of the request body holds a NUL character';
-            if (!value.isWellFormed()) return 'A text of the request body holds half a character (a lone surrogate)';
-        }
-        if (value === null || typeof value !== 'object') continue;
-        if (depth > MAX_BODY_DEPTH) return 'The request body is nested deeper than ' + MAX_BODY_DEPTH + ' levels';
-        for (const [key, child] of Object.entries(value)) open.push([key, depth + 1], [child, depth + 1]);
-    }
-    return null;
-};
-
-/** A body that is no UTF-8 or no JSON, or starts with a byte order mark, is refused, and so is a text that a store would refuse or change. */
-// deno-lint-ignore no-explicit-any
-export const parseBody = (raw: Uint8Array<ArrayBuffer>): any => {
-    let body: unknown;
-    try {
-        body = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw));
-    } catch (_error) {
-        throw invalidBody();
-    }
-    const problem = unfit(body);
-    if (problem !== null) throw new InvalidInputException(problem, { errorCode: 'INVALID_INPUT' });
-    return body;
 };
 `;

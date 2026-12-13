@@ -1,7 +1,10 @@
 import type { CallPlan, HandlerPlan, RoutePlan, SystemPlan, WiringPlan } from '../../model/wiring.ts';
 import { camel, snake } from '../../support/str.ts';
+import { commonScope, scopeOf } from '../../feel/feel.ts';
+import type { Model } from '../../model/types.ts';
 import { compileFeel, compilePredicate, feelImport, mappedField, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
+import { flagsLiteral, reactionWhen, whenPredicate } from './systemEmitter.ts';
 
 /** Emission of external systems (proposal 0010) for the Nimbus targets. */
 
@@ -104,10 +107,16 @@ export const externalHandler = (
     plan: WiringPlan,
     handler: HandlerPlan,
     store: { imports: string[]; eventVar: string; eventType: string; toNimbus: string },
+    model: Model | null = null,
 ): string => {
     const fn = camel(handler.name) + 'Handler';
+    const gate = handlerGate(model, handler.name);
     const lines = [
         ...store.imports,
+        ...(gate === null ? [] : [
+            "import { flagsReady, flagValues } from '../../shared/flags.ts';",
+            "import { reactionGate } from '../../shared/writePath.ts';",
+        ]),
         "import { causationId } from '../../shared/reaction.ts';",
         `import { ${
             [...new Set(handler.calls.map((c) => callFn(plan, c.system, c.capability)))].join(', ')
@@ -133,6 +142,12 @@ export const externalHandler = (
         '        return;',
         '    }',
         '    const data = (event.data ?? {}) as Rec;',
+        // 0002 flags: a false `when` skips the event for good, logged, never a failure.
+        ...(gate === null ? [] : [
+            `    if (!(await reactionGate(${q(handler.name)}, event.id, ${flagsLiteral}, (flags) => ${gate}))) {`,
+            '        return;',
+            '    }',
+        ]),
         ...(handler.constraints.length === 0 ? [] : [
             '    const broken = CONSTRAINTS.find(({ holds }) => !holds(data));',
             '    if (broken !== undefined) {',
@@ -151,6 +166,16 @@ export const externalHandler = (
     ];
     lines.unshift(...feelImport(lines.join('\n'), '../../shared/feel.ts'));
     return lines.join('\n') + '\n';
+};
+
+/** The 0002 `when` of an event handler as a predicate over `flags` and `data` (the event's data), or null. */
+const handlerGate = (model: Model | null, name: string): string | null => {
+    const handler = model?.eventHandlers.find((h) => h.name === name);
+    if (model == null || handler === undefined || !reactionWhen(handler.when)) return null;
+    const scopes = handler.handles.flatMap((ref) => model.event(ref) ?? []).map((e) => scopeOf(e.data));
+    return whenPredicate(model, handler.when, {
+        event: { type: { is: 'object', of: commonScope(scopes) }, ts: 'data' },
+    });
 };
 
 const routeBlock = (route: RoutePlan, source: string): string[] => {
@@ -196,6 +221,10 @@ const routeBlock = (route: RoutePlan, source: string): string[] => {
         ...payload,
         '        },',
         '        ...DOOR,',
+        // 0004 section 9: the route calls its command as the system actor of the wiring, named by the route.
+        ...(route.actor !== null
+            ? [`        caller: { ...ANONYMOUS, actors: [${q(route.actor)}], system: ${q(route.name)} },`]
+            : []),
         ...(route.idempotent ? ['        causationid: inboundCausation(key),'] : []),
         '    }));',
         '    const answer = (result ?? {}) as Rec;',
@@ -229,6 +258,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
             ]
             : []),
         "import { Hono } from 'hono';",
+        ...(plan.routes.some((r) => r.actor !== null) ? ["import { ANONYMOUS } from '../shared/caller.ts';"] : []),
         "import { DOOR } from '../shared/door.ts';",
         "import { parseBody, rawBody } from '../write/body.ts';",
         `import { ${runtime.join(', ')} } from './runtime.ts';`,

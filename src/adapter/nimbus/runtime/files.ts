@@ -1,0 +1,367 @@
+// Files of upload fields (0012): the kind from the content, a pending file per upload, kept once its event is stored,
+// dropped when the command is refused, swept when a crash left it; read back only by a caller a query shows it to.
+
+import { Exception, getLogger } from '@nimbus-cqrs/core';
+import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
+import { getEnv } from '@nimbus-cqrs/utils';
+import { ulid } from '@std/ulid';
+import type { Context } from 'hono';
+import type { Caller } from './caller.ts';
+import { accessDenied, fileKind, notFound } from './errors.ts';
+import { describe } from './failure.ts';
+
+/** FILE_SNIFF_BYTES of the blueprint constants: the kind is read from this many first bytes only (R15-48). */
+export const FILE_SNIFF_BYTES = 8_192;
+/** PENDING_FILE_MS: a pending file older than this belongs to no request any more (R15-49). */
+export const PENDING_FILE_MS = 3_600_000;
+/** How often the pending files are swept beside the sweep at boot. */
+export const PENDING_SWEEP_MS = 3_600_000;
+
+export type UploadKind = 'image' | 'document' | 'any';
+
+/** One upload field of a command, generated per command. */
+export interface UploadField {
+    kind: UploadKind;
+    /** upload-max in bytes. */
+    max: number;
+    /** Every command that sets the field is public: then anyone reads the file (0012 section 5). */
+    public: boolean;
+    /** `x-data-class: personal`: the file lives under its data subject (0012 section 6). */
+    personal: boolean;
+}
+
+export interface UploadSpec {
+    fields: Readonly<Record<string, UploadField>>;
+    /** The field of the body that names the data subject of personal files. */
+    subject: string | null;
+}
+
+// ---- the kind (0012 section 2) -----------------------------------------
+
+const starts = (bytes: Uint8Array, signature: number[], at = 0): boolean =>
+    signature.every((byte, i) => bytes[at + i] === byte);
+
+const text = (bytes: Uint8Array, from: number, to: number): string =>
+    String.fromCharCode(...bytes.subarray(from, Math.min(to, bytes.length)));
+
+const u16 = (bytes: Uint8Array, at: number) => bytes[at] | bytes[at + 1] << 8;
+const u32 = (bytes: Uint8Array, at: number) => (u16(bytes, at) | u16(bytes, at + 2) << 16) >>> 0;
+
+/** ODF names its format in an uncompressed `mimetype` entry; OOXML has a `[Content_Types].xml` entry. */
+const zipType = (head: Uint8Array): string => {
+    const names: string[] = [];
+    let odf: string | null = null;
+    for (let at = 0; at + 30 <= head.length && starts(head, [0x50, 0x4b, 0x03, 0x04], at);) {
+        const nameLength = u16(head, at + 26);
+        const extraLength = u16(head, at + 28);
+        const size = u32(head, at + 18);
+        const name = text(head, at + 30, at + 30 + nameLength);
+        names.push(name);
+        const data = at + 30 + nameLength + extraLength;
+        if (name === 'mimetype' && u16(head, at + 8) === 0) odf = text(head, data, data + size);
+        // An entry with a data descriptor names no size here; the next header cannot be found then.
+        if ((u16(head, at + 6) & 0x08) !== 0) break;
+        at = data + size;
+    }
+    if (odf !== null && /^application\/vnd\.oasis\.opendocument\.[a-z.-]+$/.test(odf)) return odf;
+    if (names.includes('[Content_Types].xml')) {
+        const part = names.find((n) => /^(word|xl|ppt)\//.test(n))?.split('/')[0];
+        return part === 'word'
+            ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+            : part === 'xl'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : part === 'ppt'
+            ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+            : 'application/vnd.openxmlformats-officedocument';
+    }
+    return 'application/zip';
+};
+
+/** Valid UTF-8 without NUL in the first bytes; a character cut at the end of the window still counts. */
+const isText = (head: Uint8Array, whole: boolean): boolean => {
+    if (head.includes(0)) return false;
+    try {
+        new TextDecoder('utf-8', { fatal: true }).decode(head, { stream: !whole });
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+/** The type of a file from its first FILE_SNIFF_BYTES only, never from its name (R15-48). */
+export const sniff = (bytes: Uint8Array): string => {
+    const head = bytes.subarray(0, FILE_SNIFF_BYTES);
+    if (starts(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+    if (starts(head, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+    if (text(head, 0, 6) === 'GIF87a' || text(head, 0, 6) === 'GIF89a') return 'image/gif';
+    if (text(head, 0, 4) === 'RIFF' && text(head, 8, 12) === 'WEBP') return 'image/webp';
+    if (text(head, 0, 5) === '%PDF-') return 'application/pdf';
+    if (starts(head, [0x50, 0x4b, 0x03, 0x04])) return zipType(head);
+    if (starts(head, [0x4d, 0x5a])) return 'application/x-msdownload';
+    if (starts(head, [0x7f, 0x45, 0x4c, 0x46])) return 'application/x-executable';
+    if (isText(head, bytes.length <= FILE_SNIFF_BYTES)) return 'text/plain; charset=utf-8';
+    return 'application/octet-stream';
+};
+
+// OOXML whose part folder lies past the first entries is still a document: its content types entry came first.
+const DOCUMENTS =
+    /^(application\/pdf|application\/vnd\.oasis\.opendocument\.|application\/vnd\.openxmlformats-officedocument|text\/plain)/;
+
+/** Whether a detected type is of the kind an upload field takes. */
+export const fitsKind = (kind: UploadKind, type: string): boolean =>
+    kind === 'any' || (kind === 'image' ? type.startsWith('image/') : DOCUMENTS.test(type));
+
+/** Every file of the request with its detected type; one of a wrong kind is 415 (0012 section 2). */
+export const sniffed = (
+    spec: UploadSpec,
+    files: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
+): { field: string; bytes: Uint8Array<ArrayBuffer>; type: string }[] =>
+    [...files].map(([field, bytes]) => {
+        const type = sniff(bytes);
+        if (!fitsKind(spec.fields[field].kind, type)) throw fileKind(field, type);
+        return { field, bytes, type };
+    });
+
+// ---- the store (local) -------------------------------------------------
+
+interface FileMeta {
+    path: string;
+    type: string;
+    size: number;
+    public: boolean;
+    state: 'pending' | 'kept';
+    at: number;
+}
+
+const FILE_ID = /^file_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/** UPLOAD_ENDPOINT is the folder of the `local` store. */
+export const fileRoot = (): string => (Deno.env.get('UPLOAD_ENDPOINT') || 'files').replace(/\/+$/, '');
+
+const metaPath = (id: string) => `${fileRoot()}/.meta/${id}.json`;
+
+/** A tenant or subject as one path segment that never climbs out of its folder. */
+const segment = (value: string | null): string =>
+    value === null || value === '' ? '_' : encodeURIComponent(value).replace(/^\./, '%2E');
+
+const writeMeta = async (id: string, meta: FileMeta): Promise<void> => {
+    const path = metaPath(id);
+    await Deno.mkdir(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+    const temp = `${path}.${crypto.randomUUID()}.tmp`;
+    await Deno.writeTextFile(temp, JSON.stringify(meta));
+    await Deno.rename(temp, path);
+};
+
+const readMeta = async (id: string): Promise<FileMeta | null> => {
+    if (!FILE_ID.test(id)) return null;
+    try {
+        return JSON.parse(await Deno.readTextFile(metaPath(id)));
+    } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return null;
+        throw error;
+    }
+};
+
+const removeFile = async (path: string): Promise<void> => {
+    await Deno.remove(path).catch((error) => {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    });
+};
+
+/**
+ * Stores the files as pending under `<tenant>/<file id>`, personal ones under `<tenant>/persons/<subject>/<file id>`,
+ * and puts their minted ids into the data (0012 section 3).
+ */
+export const storePending = async (
+    spec: UploadSpec,
+    caller: Caller,
+    data: Record<string, unknown>,
+    files: { field: string; bytes: Uint8Array<ArrayBuffer>; type: string }[],
+): Promise<string[]> => {
+    const ids: string[] = [];
+    try {
+        for (const { field, bytes, type } of files) {
+            const id = 'file_' + ulid();
+            const subject = spec.subject === null ? null : data[spec.subject];
+            const folder = spec.fields[field].personal
+                ? `${segment(caller.tenant)}/persons/${segment(typeof subject === 'string' ? subject : null)}`
+                : segment(caller.tenant);
+            const path = `${folder}/${id}`;
+            await Deno.mkdir(`${fileRoot()}/${folder}`, { recursive: true });
+            await Deno.writeFile(`${fileRoot()}/${path}`, bytes);
+            ids.push(id);
+            await writeMeta(id, {
+                path,
+                type,
+                size: bytes.byteLength,
+                public: spec.fields[field].public,
+                state: 'pending',
+                at: Date.now(),
+            });
+            data[field] = id;
+        }
+    } catch (error) {
+        await dropPending(ids);
+        throw error;
+    }
+    return ids;
+};
+
+/** The files of a stored event: from now on they answer reads (R15-49). */
+export const keepPending = async (ids: string[]): Promise<void> => {
+    for (const id of ids) {
+        const meta = await readMeta(id);
+        if (meta !== null && meta.state === 'pending') await writeMeta(id, { ...meta, state: 'kept' });
+    }
+};
+
+/** The files of a refused or failed command; a file kept already stays. */
+export const dropPending = async (ids: string[]): Promise<void> => {
+    for (const id of ids) {
+        const meta = await readMeta(id);
+        if (meta === null || meta.state !== 'pending') continue;
+        await removeFile(`${fileRoot()}/${meta.path}`);
+        await removeFile(metaPath(id));
+    }
+};
+
+const KEEP_ATTEMPTS = 3;
+
+/** The stored event refers to the files from now on: a failed keep is tried again, never answered as a refusal. */
+const keepStored = async (ids: string[]): Promise<void> => {
+    for (let attempt = 1;; attempt++) {
+        try {
+            return await keepPending(ids);
+        } catch (error) {
+            if (attempt >= KEEP_ATTEMPTS) {
+                getLogger().error({ category: 'Files', message: 'stored files stay pending', error: error as Error });
+                return;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 100 * attempt));
+        }
+    }
+};
+
+/**
+ * Runs the command of the files: kept once it answers, dropped when it is refused (4xx). Any other failure leaves
+ * them pending, since the event may be stored; the sweep settles them.
+ */
+export const withFiles = async <T>(ids: string[], run: () => Promise<T>): Promise<T> => {
+    let result: T;
+    try {
+        result = await run();
+    } catch (error) {
+        if (error instanceof Exception && (error.statusCode ?? 500) < 500) await dropPending(ids);
+        throw error;
+    }
+    await keepStored(ids);
+    return result;
+};
+
+/** Deletes the pending files older than PENDING_FILE_MS: what a crash between store and keep left (R15-49). */
+export const sweepPending = async (now = Date.now()): Promise<number> => {
+    let swept = 0;
+    try {
+        for await (const entry of Deno.readDir(`${fileRoot()}/.meta`)) {
+            const id = entry.name.replace(/\.json$/, '');
+            if (!entry.isFile || !FILE_ID.test(id)) continue;
+            const meta = await readMeta(id).catch(() => null);
+            if (meta === null || meta.state !== 'pending' || now - meta.at < PENDING_FILE_MS) continue;
+            await dropPending([id]);
+            swept++;
+        }
+    } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return swept;
+};
+
+let sweeping: ReturnType<typeof setInterval> | null = null;
+
+/** The sweep at boot and then once per PENDING_SWEEP_MS. */
+export const startFileSweep = async (): Promise<void> => {
+    await sweepPending();
+    if (sweeping !== null) return;
+    const timer = setInterval(
+        () =>
+            void sweepPending().catch((error) =>
+                getLogger().warn({ category: 'Files', message: `the pending files were not swept: ${describe(error)}` })
+            ),
+        PENDING_SWEEP_MS,
+    );
+    Deno.unrefTimer(timer);
+    sweeping = timer;
+};
+
+/** `forget` of a data subject deletes the person's files in every tenant (0012 section 6). */
+export const forgetFiles = async (subject: string): Promise<void> => {
+    try {
+        for await (const tenant of Deno.readDir(fileRoot())) {
+            if (!tenant.isDirectory || tenant.name === '.meta') continue;
+            await Deno.remove(`${fileRoot()}/${tenant.name}/persons/${segment(subject)}`, { recursive: true })
+                .catch((error) => {
+                    if (!(error instanceof Deno.errors.NotFound)) throw error;
+                });
+        }
+    } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+};
+
+// ---- reading a file (0012 section 5, R15-50) ---------------------------
+
+/** A query whose read model may hold file ids: who passes its door and which of its rows the caller sees. */
+export interface FileReader {
+    collection: string;
+    /** The columns that hold file ids. */
+    fields: readonly string[];
+    /** The door's actors; null on a public query. */
+    actors: readonly string[] | null;
+    /** The row rule as a store filter; null without one. */
+    rows: ((caller: Caller) => Record<string, unknown>) | null;
+}
+
+const shows = async (reader: FileReader, caller: Caller, id: string): Promise<boolean> => {
+    if (reader.actors !== null && !caller.actors.some((actor) => reader.actors!.includes(actor))) return false;
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+    const holds = { $or: reader.fields.map((field) => ({ [field]: id })) };
+    const filter = reader.rows === null ? holds : { $and: [holds, reader.rows(caller)] };
+    return (await db.collection(reader.collection).findOne(filter, { projection: { _id: 1 } })) !== null;
+};
+
+/** GET /files/<id>: a kept file to anyone when it is public, else to a caller a query shows it to. */
+export const fileAnswer = async (
+    c: Context,
+    readers: readonly FileReader[],
+    callerOf: (c: Context) => Promise<Caller>,
+): Promise<Response> => {
+    const id = c.req.param('id') ?? '';
+    const meta = await readMeta(id);
+    if (meta === null || meta.state !== 'kept') throw notFound();
+    if (!meta.public) {
+        const caller = await callerOf(c);
+        let seen = false;
+        for (const reader of readers) if (!seen) seen = await shows(reader, caller, id);
+        if (!seen) throw accessDenied('files');
+    }
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+        bytes = await Deno.readFile(`${fileRoot()}/${meta.path}`);
+    } catch (error) {
+        // A forgotten person's file: the bytes are gone, the record of them goes too.
+        if (error instanceof Deno.errors.NotFound) {
+            await removeFile(metaPath(id));
+            throw notFound();
+        }
+        throw error;
+    }
+    return new Response(bytes, {
+        headers: {
+            'Content-Type': meta.type,
+            'Content-Length': String(bytes.byteLength),
+            'Cache-Control': meta.public ? 'public, max-age=300' : 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+        },
+    });
+};

@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { NimbusEventSourcingDbAdapter } from '../src/adapter/nimbus/nimbusAdapter.ts';
 import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapter.ts';
+import { opsWithMigrate } from '../src/adapter/nimbus/storeEmitter.ts';
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { loadWiring } from '../src/model/wiring.ts';
@@ -1244,10 +1245,10 @@ Deno.test('compose runs an api and a worker from one image; the worker is health
             assertStringIncludes(compose, 'APP_ROLE: worker');
             assertStringIncludes(compose, 'test: ["CMD", "ops", "status", "--alive"]');
             assertEquals(compose.match(/restart: unless-stopped/g)?.length, 4);
-            // Two builds of one Dockerfile are two images; the roles must share one tag.
+            // Two builds of one Dockerfile are two images; the roles must share one tag. PostgreSQL adds migrate.
             assertEquals(
                 compose.match(/^ {4}image: \$\{COMPOSE_PROJECT_NAME:-[a-z-]+\}-app$/gm)?.length,
-                2,
+                files === pg ? 3 : 2,
                 'api and worker name one image',
             );
             assertStringIncludes(files.get('Dockerfile')!, '/usr/local/bin/ops');
@@ -1265,9 +1266,11 @@ Deno.test('compose runs an api and a worker from one image; the worker is health
 
 Deno.test('both stores share every runtime module but the event store itself', async () => {
     const { esdb, pg } = await appFiles('library');
-    for (const path of [...esdb.keys()].filter((p) => p.startsWith('src/shared/') || p === 'src/ops.ts')) {
+    for (const path of [...esdb.keys()].filter((p) => p.startsWith('src/shared/'))) {
         assertEquals(pg.get(path), esdb.get(path), path);
     }
+    // The one difference of ops: PostgreSQL migrates its schema as the owner role (R15-35).
+    assertEquals(pg.get('src/ops.ts'), opsWithMigrate(esdb.get('src/ops.ts')!));
     for (const path of ['src/main.ts', 'src/wiring.ts', 'src/process/engine.ts', 'src/readiness.ts']) {
         assertEquals(pg.get(path), esdb.get(path), path);
     }

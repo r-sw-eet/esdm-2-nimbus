@@ -45,6 +45,22 @@ export const PROCESS_SCOPE: Scope = (name) => name === 'state' || name === 'even
 
 const within = (scope: Scope, names: Record<string, string>): Scope => (name) => names[name] ?? scope(name);
 
+/** R15-13: `caller` is the caller of the command beside the fields of the state. */
+export const CALLER_GUARD_SCOPE: Scope = within(GUARD_SCOPE, { caller: 'caller' });
+
+/** 0004 section 4: an access rule reads `caller`, `data` and `state`; a create has no state yet, so it is null. */
+export const accessScope = (create: boolean): Scope => {
+    const roots: Record<string, string> = { caller: 'caller', data: 'command.data', state: create ? 'null' : 'state' };
+    return (name) => Object.hasOwn(roots, name) ? roots[name] : undefined;
+};
+
+/** Whether an expression names `caller`: then its site needs the caller in scope. */
+export const readsCaller = (node: FeelNode | null): boolean =>
+    node !== null && (node.t === 'id' && node.name === 'caller' ||
+        Object.values(node).some((part) =>
+            [part].flat().some((n) => n !== null && typeof n === 'object' && 't' in n && readsCaller(n as FeelNode))
+        ));
+
 /** Compiles a FEEL expression to a TypeScript expression over the names of `scope`. */
 const NULL_FREE = ['string', 'boolean', 'integer', 'number', 'array', 'object'];
 

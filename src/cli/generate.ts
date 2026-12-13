@@ -3,6 +3,7 @@ import { GeneratedProject } from '../adapter/adapter.ts';
 import { AdapterRegistry } from '../adapter/registry.ts';
 import { EsdmLinter, LintResult } from '../lint/esdmLinter.ts';
 import { readConfig } from './config.ts';
+import { loadAuth } from '../model/auth.ts';
 import { gateFindings } from '../model/gates.ts';
 import { loadWiring } from '../model/wiring.ts';
 import { loadDirectory } from '../model/documentLoader.ts';
@@ -15,7 +16,7 @@ import type { Findings, Model } from '../model/types.ts';
  */
 export const runGenerate = async (args: string[]): Promise<number> => {
     const flags = parseArgs(args, {
-        string: ['target', 'model', 'out', 'wiring'],
+        string: ['target', 'model', 'out', 'wiring', 'auth'],
         boolean: ['skip-lint', 'strict'],
         alias: { t: 'target', m: 'model', o: 'out', w: 'wiring' },
     });
@@ -54,6 +55,8 @@ export const runGenerate = async (args: string[]): Promise<number> => {
     try {
         model = createModel(await loadDirectory(modelDir), options);
         model.wiring = await loadWiring(modelDir, wiringFlag == null ? null : resolve(appDir, String(wiringFlag)));
+        const authFlag = flags.auth ?? config['auth'];
+        model.auth = await loadAuth(modelDir, authFlag == null ? null : resolve(appDir, String(authFlag)));
     } catch (e) {
         report({ errors: [`core: ${(e as Error).message}`], warnings: [] }, strict);
         error('The model cannot be read - aborting before generation.');

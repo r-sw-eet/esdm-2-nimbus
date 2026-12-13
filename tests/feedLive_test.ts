@@ -164,7 +164,7 @@ const slow = async () => {
     for (let i = 0; i < 6; i++) {
         await other.begin(async (tx) => {
             const item = { preconditions: [], events: [{ aggregate: 'row', aggregateId: 'slow', type: 'test.row.a', source: 'https://it', correlationId: 'c', causationId: null, payload: {} }] };
-            await tx\`SELECT eventstore_append_batch_v1(\${other.json([item])}::jsonb, 4711::bigint)\`;
+            await tx\`SELECT eventstore_append_batch_v2(\${other.json([item])}::jsonb, 4711::bigint)\`;
             if (i === 1) { await wait(1000); held++; }
         });
     }
@@ -272,7 +272,7 @@ const { connect } = await import('./src/eventstore/store.ts');
 connect();
 const { read } = await import('./src/eventstore/db.ts');
 await ensure();
-const add = (n) => admin\`SELECT eventstore_append_batch_v1(\${admin.json([{ preconditions: [], events: [{ aggregate: 'row', aggregateId: String(n), type: 'test.row.a', source: 'https://it', correlationId: 'c', causationId: null, payload: {} }] }])}::jsonb, 4711::bigint)\`;
+const add = (n) => admin\`SELECT eventstore_append_batch_v2(\${admin.json([{ preconditions: [], events: [{ aggregate: 'row', aggregateId: String(n), type: 'test.row.a', source: 'https://it', correlationId: 'c', causationId: null, payload: {} }] }])}::jsonb, 4711::bigint)\`;
 for (const n of [1, 2, 3]) await add(n);
 recordPauses();
 const handled = [];

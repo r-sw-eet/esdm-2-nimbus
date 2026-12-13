@@ -1,0 +1,6 @@
+target: nimbus-eventsourcingdb
+model: model
+out: generated
+options:
+  appName: v04-flags
+  flags: url

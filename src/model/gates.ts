@@ -1,4 +1,9 @@
+import { accessFindings } from '../lint/accessRules.ts';
+import { dataClassFindings } from '../lint/dataClassRules.ts';
+import { fieldTypeFindings } from '../lint/fieldTypeRules.ts';
+import { flagFindings } from '../lint/flagRules.ts';
 import { stateMachineFindings } from '../lint/stateMachineRules.ts';
+import { uploadFindings } from '../lint/uploadRules.ts';
 import { allowanceFindings } from './allowances.ts';
 import { aggregateInvariants, eventFindings, guardFindings } from './aggregateRules.ts';
 import { boundCommandErrors, planBoundary } from './boundaryPlan.ts';
@@ -45,6 +50,12 @@ export const gateFindings = (model: Model): Findings => {
             }),
         ]),
         planWiring(model),
+        // R15-54: the lints of 0003, 0004 with 0011, 0012, 0017 and the 0002 flags.
+        dataClassFindings(model),
+        accessFindings(model),
+        uploadFindings(model),
+        fieldTypeFindings(model),
+        flagFindings(model),
     ];
 
     return {

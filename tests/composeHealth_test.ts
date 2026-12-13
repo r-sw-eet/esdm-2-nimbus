@@ -8,6 +8,8 @@ import { createModel } from '../src/model/modelFactory.ts';
 type Service = {
     image?: string;
     build?: unknown;
+    restart?: string;
+    environment?: Record<string, string>;
     healthcheck?: { test?: string[] };
     depends_on?: string[] | Record<string, { condition?: string }>;
 };
@@ -30,7 +32,13 @@ for (const adapter of [new NimbusEventSourcingDbAdapter(), new NimbusPostgresAda
                 if (!service.build) continue;
                 const depends = service.depends_on;
                 assert(depends && !Array.isArray(depends), `${name}: depends_on carries no conditions`);
-                for (const store of stores) {
+                // A one-shot job (migrate) waits for the stores its environment reaches; a running role for all.
+                const urls = Object.values(service.environment ?? {}).join(' ');
+                const reached = service.restart === 'no'
+                    ? stores.filter((store) => new RegExp(`[/@]${store}:`).test(urls))
+                    : stores;
+                assert(reached.length > 0, `${name} reaches no store`);
+                for (const store of reached) {
                     assertEquals(depends[store]?.condition, 'service_healthy', `${name} does not wait for ${store}`);
                 }
             }

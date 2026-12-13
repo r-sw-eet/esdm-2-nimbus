@@ -1,11 +1,12 @@
 // M1 store on PostgreSQL: the only module that talks to the event store.
 
 import { Event, Exception } from '@nimbus-cqrs/core';
-import { metrics, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { context, metrics, propagation, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
 import {
     appends,
+    classifyPostgres,
     ensureEventStoreSchema,
     feeds,
     jsonb,
@@ -80,7 +81,9 @@ const causationOf = (event: Event): string | null => {
     return typeof causation === 'string' ? causation : null;
 };
 
-const appendRows = (events: Event[]) =>
+const callerOf = (event: Event): unknown => (event as { caller?: unknown }).caller ?? null;
+
+const appendRows = (events: Event[], trace: Trace = {}) =>
     events.map((event) => ({
         ...subjectToStream(event.subject),
         type: event.type,
@@ -88,11 +91,34 @@ const appendRows = (events: Event[]) =>
         correlationId: event.correlationid,
         causationId: causationOf(event),
         payload: event.data ?? null,
+        caller: callerOf(event),
+        traceparent: trace.traceparent ?? null,
+        tracestate: trace.tracestate ?? null,
     }));
+
+/** The trace context of a write, stored with its events and personal rows (0003 section 4). */
+export type Trace = { traceparent?: string; tracestate?: string };
+
+/** One personal value set of an event (`event` is its index in the write), on the chain of `subject` (0003). */
+export type PersonalRow = { event: number; subject: string; type: string; source: string; data: unknown };
+/** A secret as stored: the hash, or the encrypted value with its nonce (R15-34). */
+export type SealedSecret = { key: string; kind: 'hash' | 'encrypt'; value: string; nonce: string | null };
+/** A chain to delete, with the custom field index tables that hold its rows. */
+export type Erasure = { subject: string; tables: string[] };
+
+/** What one write stores beside its events, in the same transaction. */
+export type AppendExtra = {
+    personal?: PersonalRow[];
+    secrets?: SealedSecret[];
+    forget?: Erasure[];
+    erase?: Erasure[];
+    trace?: Trace;
+};
 
 interface QueuedAppend {
     readonly preconditions: Precondition[];
     readonly events: Event[];
+    readonly extra: AppendExtra;
     readonly resolve: () => void;
     readonly reject: (error: unknown) => void;
     /** When its caller stops waiting, the time in the queue included. */
@@ -113,7 +139,11 @@ const appendItem = (item: QueuedAppend) => ({
         position: p.position ?? null,
         ...streamOf(p.subject),
     })),
-    events: appendRows(item.events),
+    events: appendRows(item.events, item.extra.trace),
+    personal: (item.extra.personal ?? []).map((row) => ({ ...row, ...item.extra.trace })),
+    secrets: item.extra.secrets ?? [],
+    forget: item.extra.forget ?? [],
+    erase: item.extra.erase ?? [],
 });
 
 const refusalOf = (failure: { state: string; message: string; detail: string | null }): unknown => {
@@ -126,7 +156,7 @@ const appendBatch = async (batch: QueuedAppend[]): Promise<void> => {
         const [row] = await appends().call(
             (sql) =>
                 sql`
-            SELECT eventstore_append_batch_v1(
+            SELECT eventstore_append_batch_v2(
                 ${jsonb(sql, batch.map(appendItem))}::jsonb,
                 ${APPEND_LOCK}::bigint
             ) AS results
@@ -231,10 +261,10 @@ export const delegateAppends = (): void => {
 export const serveAppends = (worker: Worker): void => {
     worker.addEventListener('message', (event: MessageEvent) => {
         const request = event.data?.append as
-            | { id: number; preconditions: Precondition[]; events: Event[] }
+            | { id: number; preconditions: Precondition[]; events: Event[]; extra?: AppendExtra }
             | undefined;
         if (request === undefined) return;
-        writeEvents(request.events, request.preconditions).then(
+        writeEvents(request.events, request.preconditions, request.extra).then(
             () => worker.postMessage({ appended: { id: request.id } }),
             (error) => worker.postMessage({ appended: { id: request.id, ...failureOf(error) } }),
         );
@@ -244,13 +274,14 @@ export const serveAppends = (worker: Worker): void => {
 export const writeEvents = (
     events: Event[],
     preconditions: Precondition[] = [],
+    extra: AppendExtra = {},
 ): Promise<void> =>
     // One round trip that may carry other appends: lock, preconditions, inserts and notify run in the database.
     new Promise((resolve, reject) => {
         if (delegated) {
             const id = ++delegatedId;
             awaiting.set(id, { resolve, reject });
-            postToMain({ append: { id, preconditions, events } });
+            postToMain({ append: { id, preconditions, events, extra } });
             return;
         }
         const timer = setTimeout(() => {
@@ -261,6 +292,7 @@ export const writeEvents = (
         const item: QueuedAppend = {
             preconditions,
             events,
+            extra,
             until: performance.now() + WRITE_DEADLINE_MS,
             resolve: () => {
                 clearTimeout(timer);
@@ -323,8 +355,8 @@ const eventSize = meter.createHistogram('postgresql_event_size_bytes', {
 });
 const encoder = new TextEncoder();
 
-/** M1 append: the events in one write under the preconditions. */
-export const append = (events: Event[], preconditions: Precondition[] = []): Promise<void> =>
+/** M1 append: the events in one write under the preconditions, and what the write stores beside them (0003). */
+export const append = (events: Event[], preconditions: Precondition[] = [], extra: AppendExtra = {}): Promise<void> =>
     tracer.startActiveSpan(
         'postgresql.writeEvents',
         { kind: SpanKind.CLIENT, attributes: { 'db.system': 'postgresql', 'db.operation': 'writeEvents' } },
@@ -333,7 +365,13 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
             let status = 'success';
             try {
                 for (const event of events) eventSize.record(encoder.encode(JSON.stringify(event)).length);
-                await writeEvents(events, preconditions);
+                const carrier: Record<string, string> = {};
+                propagation.inject(context.active(), carrier);
+                const trace = {
+                    ...(carrier.traceparent ? { traceparent: carrier.traceparent } : {}),
+                    ...(carrier.tracestate ? { tracestate: carrier.tracestate } : {}),
+                };
+                await writeEvents(events, preconditions, { ...extra, trace });
             } catch (error) {
                 status = 'error';
                 const failure = error instanceof Error ? error : new Error(String(error));
@@ -350,6 +388,9 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
 
 /** The reaction whose command appended a stored event, null for a caller's own command. */
 export const causedBy = (event: StoreEvent): string | null => event.causationId;
+
+/** Who wrote a stored event (R15-12); null for an event of an older release. */
+export const calledBy = (event: StoreEvent): Record<string, unknown> | null => event.caller;
 
 /** One step of a feed: the stream is open, or the next position with its event (null: only the position moved). */
 export type FeedItem<E> =
@@ -552,29 +593,8 @@ export const probe = async (): Promise<void> => {
     await read((sql) => sql`SELECT 1 FROM eventstore LIMIT 1`);
 };
 
-// The driver's own codes: the connection was refused, lost or never made, or the name did not resolve.
-const DRIVER_TRANSIENT =
-    /^(CONNECTION_(CLOSED|ENDED|DESTROYED)|CONNECT_TIMEOUT|E(CONNREFUSED|CONNRESET|TIMEDOUT|PIPE|NOTFOUND|AI_AGAIN|HOSTUNREACH|NETUNREACH))$/;
-// Class 08 (connection) except a protocol violation, 57014 (the statement_timeout of the connection), 57P01 to 57P03 (going down or starting), 53300 (too
-// many connections), 40001 and 40P01 (a lost transaction), 55P03 (a lock not given within its timeout),
-// 25P03 (a transaction ended by the server for doing nothing), 53100 and 53200 (disk or memory full),
-// 25006 (a standby, or a server that takes no writes at the moment).
-const SQLSTATE_TRANSIENT = /^(08(?!P01)[0-9A-Z]{3}|57014|57P0[123]|53[123]00|40001|40P01|55P03|25P03|25006)$/;
-// Class 28 (credentials), a missing database or table, 42501 (a role without the rights the app needs).
-// 42P07 and 42710: the schema holds a table, index or object of the name the app's schema creates.
-const SQLSTATE_MISCONFIGURED = /^(28[0-9A-Z]{3}|3D000|42501|42703|42P01|42P07|42710)$/;
-const SQLSTATE = /^[0-9A-Z]{5}$/;
-
 /** M1 classify: transient, misconfigured, fatal, or null for an error not of the store. */
-export const classify = (error: unknown): 'transient' | 'misconfigured' | 'fatal' | null => {
-    if (error instanceof Misconfigured) return 'misconfigured';
-    if (error instanceof ReadTimeout) return 'transient';
-    const code = (error as { code?: unknown } | null)?.code;
-    if (typeof code !== 'string') return null;
-    if (DRIVER_TRANSIENT.test(code) || SQLSTATE_TRANSIENT.test(code)) return 'transient';
-    if (SQLSTATE_MISCONFIGURED.test(code)) return 'misconfigured';
-    return SQLSTATE.test(code) ? 'fatal' : null;
-};
+export const classify = classifyPostgres;
 
 export type DevEventRow = {
     readonly id: string;

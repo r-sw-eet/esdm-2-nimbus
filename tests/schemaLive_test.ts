@@ -50,8 +50,65 @@ return { beside, triggers, after: (await ops('verify')).answer };`,
     );
     assertEquals(got, {
         beside: { ...INTACT, checked: 3, unchecked: 0 },
-        triggers: ['eventstore_hash_chain_v1'],
+        triggers: ['eventstore_hash_chain_v2'],
         after: { ...INTACT, checked: 4, unchecked: 0 },
+    });
+});
+
+/** What a release of hash version 1 makes at its start (its trigger and append, without the preconditions it checks). */
+const VERSION_1_BOOT = `
+CREATE OR REPLACE FUNCTION eventstore_hash_chain_v1() RETURNS trigger AS $$
+BEGIN
+    SELECT hash INTO NEW.predecessor_hash FROM eventstore WHERE id < NEW.id ORDER BY id DESC LIMIT 1;
+    NEW.predecessor_hash := COALESCE(NEW.predecessor_hash, repeat('0', 64));
+    NEW.recorded_on := COALESCE(NEW.recorded_on, now());
+    NEW.hash_version := 1;
+    NEW.hash := encode(sha256(convert_to(jsonb_build_array(
+        NEW.predecessor_hash, NEW.id, '/' || NEW.aggregate || '/' || NEW.aggregate_id, NEW.event,
+        NEW.source, NEW.correlation_id, NEW.causation_id, NEW.payload,
+        to_char(NEW.recorded_on AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))::text, 'UTF8')), 'hex');
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+CREATE OR REPLACE TRIGGER eventstore_hash_chain_v1 BEFORE INSERT ON eventstore
+    FOR EACH ROW EXECUTE FUNCTION eventstore_hash_chain_v1();
+CREATE OR REPLACE FUNCTION eventstore_append_batch_v1(items JSONB, lock_key BIGINT) RETURNS JSONB AS $$
+DECLARE
+    e JSONB;
+BEGIN
+    PERFORM pg_advisory_xact_lock(lock_key);
+    FOR e IN SELECT x.value FROM jsonb_array_elements(items) i, jsonb_array_elements(i.value->'events') x LOOP
+        INSERT INTO eventstore (aggregate, aggregate_id, playhead, event, source, correlation_id, payload, causation_id)
+        VALUES (e->>'aggregate', e->>'aggregateId', (SELECT COALESCE(MAX(playhead), 0) + 1 FROM eventstore
+            WHERE aggregate = e->>'aggregate' AND aggregate_id = e->>'aggregateId'),
+            e->>'type', e->>'source', e->>'correlationId', e->'payload', e->>'causationId');
+    END LOOP;
+    RETURN '[null]'::jsonb;
+END $$ LANGUAGE plpgsql;`;
+
+// blueprint-test: R8-3.older-release-keeps-the-chain
+live('a release of hash version 1 beside this one keeps writing and the chain stays intact', POSTGRES, async (app) => {
+    const got = await app.ask(
+        `${SQL}
+await boot();
+await add(1);
+await admin.unsafe(input);
+const older = (n) => admin\`SELECT eventstore_append_batch_v1(\${admin.json([{ preconditions: [], events: [{ aggregate: 'loan', aggregateId: 'older' + n, type: 'library.loan.hold-placed', source: 'https://it', correlationId: 'c', causationId: null, payload: {} }] }])}::jsonb, 4711::bigint)\`;
+await older(1);
+await add(2);
+const beside = (await ops('verify')).answer;
+await boot();
+const triggers = (await admin\`SELECT tgname FROM pg_trigger WHERE tgrelid = 'eventstore'::regclass AND NOT tgisinternal\`).map((r) => r.tgname);
+await older(2);
+await add(3);
+const versions = (await admin\`SELECT hash_version FROM eventstore ORDER BY id\`).map((r) => r.hash_version);
+return { beside, triggers, versions, after: (await ops('verify')).answer };`,
+        VERSION_1_BOOT,
+    );
+    assertEquals(got, {
+        beside: { ...INTACT, checked: 3, unchecked: 0 },
+        triggers: ['eventstore_hash_chain_v2'],
+        versions: [2, 2, 2, 2, 2],
+        after: { ...INTACT, checked: 5, unchecked: 0 },
     });
 });
 
@@ -134,7 +191,7 @@ live('an index conflict is found before anything is changed', POSTGRES, async (a
     const got = await app.ask(`${SQL}
 await boot();
 await add(1);
-await admin.unsafe(\`ALTER TABLE eventstore DROP COLUMN hash_version; DROP TRIGGER eventstore_hash_chain_v1 ON eventstore;
+await admin.unsafe(\`ALTER TABLE eventstore DROP COLUMN hash_version; DROP TRIGGER eventstore_hash_chain_v2 ON eventstore;
     DROP INDEX eventstore_payload; CREATE TABLE other (payload jsonb); CREATE INDEX eventstore_payload ON other USING gin (payload jsonb_path_ops)\`);
 const shape = async () => JSON.stringify(await admin\`SELECT attname FROM pg_attribute WHERE attrelid = 'eventstore'::regclass AND attnum > 0 AND NOT attisdropped
     UNION ALL SELECT tgname FROM pg_trigger WHERE tgrelid = 'eventstore'::regclass AND NOT tgisinternal\`);

@@ -320,8 +320,14 @@ const causationOf = (event: Event): string | null => {
     return typeof causation === 'string' ? causation : null;
 };
 
-/** M1 append: the events in one write under the preconditions; the reaction that caused them is stored with them. */
-export const append = (events: Event[], preconditions: Precondition[] = []): Promise<void> =>
+/** Beside the events of a write: the outbox row it was taken from (0003 section 6), so a relay finds it again. */
+export type AppendExtra = { outbox?: string };
+
+/**
+ * M1 append: the events in one write under the preconditions; the reaction that caused them, the caller (R15-12) and
+ * the outbox row are stored with them.
+ */
+export const append = (events: Event[], preconditions: Precondition[] = [], extra: AppendExtra = {}): Promise<void> =>
     tracer.startActiveSpan(
         'eventsourcingdb.writeEvents',
         { kind: SpanKind.CLIENT, attributes: { 'db.system': 'eventsourcingdb', 'db.operation': 'writeEvents' } },
@@ -334,6 +340,7 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
                 const candidates = events.map((event) => {
                     eventSize.record(encoder.encode(JSON.stringify(event)).length);
                     const causation = causationOf(event);
+                    const caller = (event as { caller?: unknown }).caller;
                     return {
                         source: event.source,
                         subject: event.subject,
@@ -341,9 +348,11 @@ export const append = (events: Event[], preconditions: Precondition[] = []): Pro
                         data: {
                             payload: event.data,
                             nimbusMeta: {
-                                correlationid: event.correlationid,
+                                ...(event.correlationid == null ? {} : { correlationid: event.correlationid }),
                                 ...(event.dataschema ? { dataschema: event.dataschema } : {}),
                                 ...(causation === null ? {} : { causationid: causation }),
+                                ...(caller == null ? {} : { caller }),
+                                ...(extra.outbox === undefined ? {} : { outbox: extra.outbox }),
                             },
                         },
                         ...(carrier.traceparent ? { traceparent: carrier.traceparent } : {}),
@@ -519,11 +528,24 @@ export const causedBy = (event: StoreEvent): string | null => {
     return typeof causation === 'string' ? causation : null;
 };
 
+/** Who wrote a stored event (R15-12); null for an event of an older release or another writer. */
+export const calledBy = (event: StoreEvent): Record<string, unknown> | null => {
+    const caller = nimbusData(event.data)?.nimbusMeta.caller;
+    return caller !== null && typeof caller === 'object' ? caller as Record<string, unknown> : null;
+};
+
+/** The outbox row a stored event was written from (0003 section 6), null for one written without. */
+export const outboxOf = (event: StoreEvent): string | null => {
+    const outbox = nimbusData(event.data)?.nimbusMeta.outbox;
+    return typeof outbox === 'string' ? outbox : null;
+};
+
 /** A stored event as a Nimbus event; data written by another writer is taken as the payload itself. */
 export const storeEventToNimbusEvent = <TEvent extends Event>(event: StoreEvent): TEvent => {
     const wrapped = nimbusData(event.data);
     const dataschema = wrapped?.nimbusMeta.dataschema;
-    return createEvent({
+    const caller = calledBy(event);
+    const created = createEvent({
         id: event.id,
         time: new Date(event.time).toISOString(),
         source: event.source,
@@ -535,4 +557,5 @@ export const storeEventToNimbusEvent = <TEvent extends Event>(event: StoreEvent)
         data: wrapped === null ? event.data : wrapped.payload,
         ...(typeof dataschema === 'string' ? { dataschema } : {}),
     } as CreateEventInput<TEvent>);
+    return caller === null ? created : { ...created, caller };
 };

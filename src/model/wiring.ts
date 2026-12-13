@@ -54,6 +54,8 @@ export interface RoutePlan {
     aggregate: Aggregate;
     status: number;
     idempotent: boolean;
+    /** 0004 section 9: the system actor the route calls its command as; null without one. */
+    actor: string | null;
 }
 
 export interface HandlerPlan {
@@ -131,7 +133,7 @@ const KEYS = {
     retry: ['times', 'backoff'],
     response: ['log'],
     inbound: ['system', 'description', 'routes'],
-    route: ['description', 'capability', 'path', 'token', 'payload', 'command', 'answer'],
+    route: ['description', 'capability', 'path', 'token', 'payload', 'command', 'answer', 'actor'],
     token: ['kind', 'env', 'header'],
     command: ['boundedContext', 'aggregate', 'dynamicConsistencyBoundary', 'name'],
     answer: ['status', 'idempotent'],
@@ -419,6 +421,7 @@ class Wirer {
             aggregate: found.aggregate,
             status: Number(status),
             idempotent: idempotent === true,
+            actor: route['actor'] == null ? null : String(route['actor']),
         };
     }
 

@@ -8,9 +8,9 @@ const isMapping = (value: unknown): value is Config =>
 
 /** Every key the family knows, with the keys below it; an option of another generator is not unknown. */
 const KNOWN: Record<string, string[]> = {
-    '': ['target', 'model', 'out', 'wiring', 'lint', 'options'],
+    '': ['target', 'model', 'out', 'wiring', 'auth', 'lint', 'options'],
     'lint': ['strict'],
-    'options': ['appName', 'source', 'namespace', 'basePackage', 'rules', 'reactions'],
+    'options': ['appName', 'source', 'namespace', 'basePackage', 'rules', 'reactions', 'flags'],
     'options.rules': ['lang'],
 };
 

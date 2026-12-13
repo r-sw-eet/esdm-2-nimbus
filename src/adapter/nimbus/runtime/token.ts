@@ -1,0 +1,448 @@
+// The token check of 0004 and 0011: `auth.yaml` read at boot, keys from a fixed key, an OIDC issuer or the app's own
+// signing key, JWT verification with WebCrypto, and the claim mapping into a caller.
+
+import { parse as parseYaml } from '@std/yaml';
+import { Misconfigured } from './errors.ts';
+
+export const CLOCK_SKEW_S = 60;
+export const KEYS_CACHE_MS = 3_600_000;
+export const KEYS_REFRESH_MIN_MS = 30_000;
+/** Where the app reads its token config; `AUTH_FILE` moves it. */
+export const AUTH_FILE_DEFAULT = 'auth.yaml';
+
+export type Alg = 'EdDSA' | 'ES256' | 'RS256' | 'HS256';
+export const ACCEPTED_ALGS: readonly Alg[] = ['EdDSA', 'ES256', 'RS256'];
+
+export interface AuthSettings {
+    mode: 'key' | 'issuer' | 'issue';
+    key: string | null;
+    issuer: string | null;
+    issue: { privateKey: string; accessMinutes: number; refreshDays: number } | null;
+    audience: string;
+    claims: { subject: string; tenant: string; actors: string };
+}
+
+type Rec = Record<string, unknown>;
+const rec = (v: unknown): Rec => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Rec : {});
+const MODES = ['key', 'issuer', 'issue'] as const;
+const DEFAULT_CLAIMS = { subject: 'sub', tenant: 'tenant', actors: 'roles' };
+
+/** `${NAME}` read from the environment; a literal stays. An unset or empty variable cannot be loaded (R15-5). */
+const resolve = (value: unknown, what: string, env: (name: string) => string | undefined): string => {
+    const text = String(value ?? '');
+    const match = /^\$\{([A-Z][A-Z0-9_]*)\}$/.exec(text);
+    if (match === null) return text;
+    const found = env(match[1]);
+    if (found === undefined || found.trim() === '') {
+        throw new Misconfigured(`${what}: the variable ${match[1]} is not set`);
+    }
+    return found;
+};
+
+/** The settings of an `auth.yaml` text; anything that breaks 0004 E5 or 0011 E1 throws Misconfigured (exit 78). */
+export const readAuthSettings = (
+    text: string,
+    env: (name: string) => string | undefined = (name) => Deno.env.get(name),
+): AuthSettings => {
+    let raw: Rec;
+    try {
+        raw = rec(parseYaml(text));
+    } catch (error) {
+        throw new Misconfigured(`auth.yaml is no YAML: ${(error as Error).message}`);
+    }
+    const auth = rec(raw['auth']);
+    const modes = MODES.filter((m) => auth[m] != null);
+    if (modes.length !== 1) {
+        throw new Misconfigured(
+            `auth.yaml holds ${modes.length === 0 ? 'none' : modes.join(' and ')} of key, issuer, issue; one`,
+        );
+    }
+    if (typeof auth['audience'] !== 'string' || auth['audience'].trim() === '') {
+        throw new Misconfigured('auth.yaml has no audience');
+    }
+    const claims = { ...DEFAULT_CLAIMS };
+    for (const [name, value] of Object.entries(rec(auth['claims']))) {
+        const path = String(value ?? '');
+        if (!(name in claims) || path.split('.').some((s) => s.trim() === '') || path.split('.')[0] === 'act') {
+            throw new Misconfigured(`auth.yaml: the claim ${name} "${path}" cannot be read`);
+        }
+        claims[name as keyof typeof claims] = path;
+    }
+    const mode = modes[0];
+    const audience = resolve(auth['audience'], 'audience', env);
+    if (mode === 'issuer') {
+        const issuer = resolve(auth['issuer'], 'issuer', env).replace(/\/+$/, '');
+        let https = false;
+        try {
+            https = new URL(issuer).protocol === 'https:' || Deno.env.get('AUTH_ISSUER_INSECURE') === 'true';
+        } catch { /* not a URL */ }
+        if (!https) throw new Misconfigured(`the issuer "${issuer}" is not an absolute HTTPS URL`);
+        return { mode, key: null, issuer, issue: null, audience, claims };
+    }
+    if (mode === 'issue') {
+        const issue = rec(auth['issue']);
+        const whole = (k: string, fallback: number) => {
+            const v = issue[k] ?? fallback;
+            if (!Number.isInteger(v) || Number(v) <= 0) {
+                throw new Misconfigured(`issue.${k} is not a whole number above 0`);
+            }
+            return Number(v);
+        };
+        return {
+            mode,
+            key: null,
+            issuer: null,
+            issue: {
+                privateKey: resolve(issue['privateKey'], 'issue.privateKey', env),
+                accessMinutes: whole('accessMinutes', 15),
+                refreshDays: whole('refreshDays', 30),
+            },
+            audience,
+            claims,
+        };
+    }
+    return { mode, key: resolve(auth['key'], 'key', env), issuer: null, issue: null, audience, claims };
+};
+
+// ---- keys -------------------------------------------------------------
+
+export interface VerifyKey {
+    kid: string | null;
+    alg: Alg;
+    key: CryptoKey;
+}
+
+const PARAMS: Record<
+    Exclude<Alg, 'HS256'>,
+    {
+        import: AlgorithmIdentifier | EcKeyImportParams | RsaHashedImportParams;
+        verify: AlgorithmIdentifier | EcdsaParams;
+    }
+> = {
+    EdDSA: { import: { name: 'Ed25519' }, verify: { name: 'Ed25519' } },
+    ES256: { import: { name: 'ECDSA', namedCurve: 'P-256' }, verify: { name: 'ECDSA', hash: 'SHA-256' } },
+    RS256: { import: { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, verify: { name: 'RSASSA-PKCS1-v1_5' } },
+};
+
+const pemBody = (pem: string, label: string): Uint8Array<ArrayBuffer> | null => {
+    const match = new RegExp(`-----BEGIN ${label}-----([\\s\\S]+?)-----END ${label}-----`).exec(pem);
+    return match === null ? null : fromBase64(match[1].replace(/\s+/g, ''));
+};
+
+const fromBase64 = (text: string): Uint8Array<ArrayBuffer> => {
+    const bin = atob(text);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+};
+
+export const base64url = (bytes: Uint8Array): string => {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+export const fromBase64url = (text: string): Uint8Array<ArrayBuffer> => {
+    if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('not base64url');
+    return fromBase64(text.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - text.length % 4) % 4));
+};
+
+/** A key of a JWK set, or null for a key type no accepted algorithm uses. */
+export const importJwk = async (jwk: Rec): Promise<VerifyKey | null> => {
+    const alg: Alg | null = jwk['kty'] === 'OKP' && jwk['crv'] === 'Ed25519'
+        ? 'EdDSA'
+        : jwk['kty'] === 'EC' && jwk['crv'] === 'P-256'
+        ? 'ES256'
+        : jwk['kty'] === 'RSA'
+        ? 'RS256'
+        : null;
+    if (alg === null || (jwk['use'] !== undefined && jwk['use'] !== 'sig')) return null;
+    const { d: _d, p: _p, q: _q, dp: _dp, dq: _dq, qi: _qi, key_ops: _ops, alg: _alg, ...publicPart } = jwk;
+    try {
+        const key = await crypto.subtle.importKey('jwk', publicPart as JsonWebKey, PARAMS[alg].import, false, [
+            'verify',
+        ]);
+        return { kid: typeof jwk['kid'] === 'string' ? jwk['kid'] : null, alg, key };
+    } catch {
+        return null;
+    }
+};
+
+/** The fixed `key` of `auth.yaml`: a PEM public key, one JWK, or else a shared secret for HS256 (R15-6). */
+export const importFixedKey = async (text: string): Promise<VerifyKey> => {
+    const spki = pemBody(text, 'PUBLIC KEY');
+    if (spki !== null) {
+        for (const alg of ['EdDSA', 'ES256', 'RS256'] as const) {
+            try {
+                const key = await crypto.subtle.importKey('spki', spki, PARAMS[alg].import, false, ['verify']);
+                return { kid: null, alg, key };
+            } catch { /* another key type */ }
+        }
+        throw new Misconfigured('the key is a public key of no accepted type (Ed25519, P-256, RSA)');
+    }
+    if (text.trim().startsWith('{')) {
+        let jwk: Rec;
+        try {
+            jwk = rec(JSON.parse(text));
+        } catch {
+            throw new Misconfigured('the key is no JSON Web Key');
+        }
+        const key = await importJwk(jwk);
+        if (key === null) throw new Misconfigured('the key is a JSON Web Key of no accepted type');
+        return { ...key, kid: null };
+    }
+    const secret = new TextEncoder().encode(text);
+    // RFC 7518 3.2: a key at least as long as the hash.
+    if (secret.length < 32) throw new Misconfigured('the shared secret has fewer than 32 bytes');
+    const key = await crypto.subtle.importKey('raw', secret, { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+    return { kid: null, alg: 'HS256', key };
+};
+
+/** The app's own signing key (own sign-in): an Ed25519 private key in PKCS #8 PEM. */
+export interface SigningKey {
+    kid: string;
+    privateKey: CryptoKey;
+    publicJwk: Rec;
+    verify: VerifyKey;
+}
+
+export const importSigningKey = async (pem: string): Promise<SigningKey> => {
+    const der = pemBody(pem, 'PRIVATE KEY');
+    if (der === null) throw new Misconfigured('issue.privateKey is no PKCS #8 PEM private key');
+    let privateKey: CryptoKey;
+    try {
+        privateKey = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, true, ['sign']);
+    } catch {
+        throw new Misconfigured('issue.privateKey is no Ed25519 private key');
+    }
+    const jwk = await crypto.subtle.exportKey('jwk', privateKey);
+    // RFC 7638 thumbprint: the members in lexical order.
+    const thumb = new Uint8Array(
+        await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(JSON.stringify({ crv: 'Ed25519', kty: 'OKP', x: jwk.x })),
+        ),
+    );
+    const kid = base64url(thumb);
+    const publicJwk = { kty: 'OKP', crv: 'Ed25519', x: jwk.x, kid, alg: 'EdDSA', use: 'sig' };
+    const verify = await importJwk(publicJwk);
+    privateKey = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, false, ['sign']);
+    return { kid, privateKey, publicJwk, verify: verify! };
+};
+
+// ---- JWT --------------------------------------------------------------
+
+/** Why a token failed; the reason goes to the log, never to the caller (R15-3). */
+export class TokenError extends Error {
+    constructor(readonly reason: string, readonly kid: string | null = null) {
+        super(reason);
+        this.name = 'TokenError';
+    }
+}
+
+export interface Decoded {
+    header: Rec;
+    payload: Rec;
+    signingInput: Uint8Array<ArrayBuffer>;
+    signature: Uint8Array<ArrayBuffer>;
+}
+
+export const decodeJwt = (token: string): Decoded => {
+    const parts = token.split('.');
+    if (parts.length !== 3) throw new TokenError('not a signed JWT (three parts)');
+    const json = (part: string, what: string): Rec => {
+        try {
+            const value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(fromBase64url(part)));
+            if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+            return value as Rec;
+        } catch {
+            throw new TokenError(`the ${what} is no JSON object`);
+        }
+    };
+    const header = json(parts[0], 'header');
+    const payload = json(parts[1], 'payload');
+    let signature: Uint8Array<ArrayBuffer>;
+    try {
+        signature = fromBase64url(parts[2]);
+    } catch {
+        throw new TokenError('the signature is no base64url', typeof header['kid'] === 'string' ? header['kid'] : null);
+    }
+    return { header, payload, signingInput: new TextEncoder().encode(`${parts[0]}.${parts[1]}`), signature };
+};
+
+export interface VerifyOptions {
+    audience: string;
+    /** The `iss` a token must carry; null without an issuer. */
+    issuer: string | null;
+    /** HS256 only with a fixed shared secret (R15-6). */
+    allowHmac: boolean;
+    nowS?: number;
+}
+
+/** The verified claims, or a TokenError. `keys` answers the candidates for a `kid` (null when the token has none). */
+export const verifyJwt = async (
+    token: string,
+    keys: (kid: string | null) => Promise<VerifyKey[]>,
+    options: VerifyOptions,
+): Promise<Rec> => {
+    const { header, payload, signingInput, signature } = decodeJwt(token);
+    const kid = typeof header['kid'] === 'string' ? header['kid'] : null;
+    const alg = header['alg'];
+    if (alg === 'HS256' ? !options.allowHmac : !(ACCEPTED_ALGS as readonly unknown[]).includes(alg)) {
+        throw new TokenError(`the algorithm ${JSON.stringify(alg)} is not accepted`, kid);
+    }
+    if (header['crit'] !== undefined) throw new TokenError('the header has crit', kid);
+    const candidates = (await keys(kid)).filter((k) => k.alg === alg);
+    if (candidates.length === 0) throw new TokenError(`no key of type ${alg} for kid ${kid}`, kid);
+    let valid = false;
+    for (const candidate of candidates) {
+        const params = candidate.alg === 'HS256' ? { name: 'HMAC' } : PARAMS[candidate.alg].verify;
+        if (await crypto.subtle.verify(params, candidate.key, signature, signingInput)) {
+            valid = true;
+            break;
+        }
+    }
+    if (!valid) throw new TokenError('the signature does not verify', kid);
+    const now = options.nowS ?? Math.floor(Date.now() / 1000);
+    const exp = payload['exp'];
+    if (typeof exp !== 'number') throw new TokenError('the token has no exp', kid);
+    if (now > exp + CLOCK_SKEW_S) throw new TokenError('the token expired', kid);
+    const nbf = payload['nbf'];
+    if (nbf !== undefined && (typeof nbf !== 'number' || now < nbf - CLOCK_SKEW_S)) {
+        throw new TokenError('the token is not valid yet', kid);
+    }
+    if (options.issuer !== null && payload['iss'] !== options.issuer) throw new TokenError('the issuer differs', kid);
+    const aud = payload['aud'];
+    if (!(aud === options.audience || Array.isArray(aud) && aud.includes(options.audience))) {
+        throw new TokenError('the audience differs', kid);
+    }
+    return payload;
+};
+
+/** A signed EdDSA token of the app's own key. */
+export const signJwt = async (payload: Rec, key: SigningKey): Promise<string> => {
+    const enc = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
+    const input = `${enc({ alg: 'EdDSA', typ: 'JWT', kid: key.kid })}.${enc(payload)}`;
+    const signature = await crypto.subtle.sign({ name: 'Ed25519' }, key.privateKey, new TextEncoder().encode(input));
+    return `${input}.${base64url(new Uint8Array(signature))}`;
+};
+
+// ---- claims -----------------------------------------------------------
+
+/** A claim by its dotted path (`realm_access.roles`). */
+export const claimAt = (payload: Rec, path: string): unknown =>
+    path.split('.').reduce<unknown>(
+        (at, key) => (at !== null && typeof at === 'object' ? (at as Rec)[key] : undefined),
+        payload,
+    );
+
+/** R15-8: the subject, the tenant and the actors a token names; roles that name no actor of the domain are dropped. */
+export const mapClaims = (
+    payload: Rec,
+    claims: AuthSettings['claims'],
+    knownActors: readonly string[],
+): { subject: string | null; tenant: string | null; actors: string[] } => {
+    const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : null);
+    const roles = claimAt(payload, claims.actors);
+    const list = typeof roles === 'string'
+        ? roles.split(/[\s,]+/).filter((r) => r !== '')
+        : Array.isArray(roles) && roles.every((r) => typeof r === 'string')
+        ? roles as string[]
+        : [];
+    return {
+        subject: text(claimAt(payload, claims.subject)),
+        tenant: text(claimAt(payload, claims.tenant)),
+        actors: [...new Set(list.filter((r) => knownActors.includes(r)))],
+    };
+};
+
+// ---- the key source of the running app ---------------------------------
+
+/** Where the keys of a token come from: fixed, an issuer that rotates them, or the app's own. */
+export class KeySource {
+    private keys: VerifyKey[] = [];
+    private loaded = false;
+    private expiresAt = 0;
+    private lastRefresh = 0;
+    private refreshing: Promise<void> | null = null;
+    /** A refresh failed while running; the old keys stay (R15-10). */
+    degraded = false;
+    signing: SigningKey | null = null;
+
+    constructor(readonly settings: AuthSettings, private readonly fetcher: typeof fetch = fetch) {}
+
+    /** Key and own sign-in load at once; an issuer loads in {@linkcode loadIssuer}. */
+    async loadFixed(): Promise<void> {
+        if (this.settings.mode === 'key') this.keys = [await importFixedKey(this.settings.key!)];
+        if (this.settings.mode === 'issue') {
+            this.signing = await importSigningKey(this.settings.issue!.privateKey);
+            this.keys = [this.signing.verify];
+        }
+        if (this.settings.mode !== 'issuer') this.loaded = true;
+    }
+
+    /** Whether the first key set is there (R15-11). */
+    get ready(): boolean {
+        return this.loaded;
+    }
+
+    /** Discovery and key set (0011 section 2); throws on any failure. */
+    async loadIssuer(): Promise<void> {
+        const issuer = this.settings.issuer!;
+        const discovery = await this.fetcher(`${issuer}/.well-known/openid-configuration`);
+        if (!discovery.ok) throw new Error(`the discovery document answered ${discovery.status}`);
+        const doc = rec(await discovery.json());
+        if (String(doc['issuer'] ?? '').replace(/\/+$/, '') !== issuer) {
+            throw new Error(`the discovery document names the issuer ${JSON.stringify(doc['issuer'])}`);
+        }
+        const uri = doc['jwks_uri'];
+        if (typeof uri !== 'string') throw new Error('the discovery document has no jwks_uri');
+        const answer = await this.fetcher(uri);
+        if (!answer.ok) throw new Error(`the key set answered ${answer.status}`);
+        const maxAge = /max-age=(\d+)/.exec(answer.headers.get('cache-control') ?? '');
+        const set = rec(await answer.json());
+        const keys = (await Promise.all((Array.isArray(set['keys']) ? set['keys'] : []).map((k) => importJwk(rec(k)))))
+            .filter((k): k is VerifyKey => k !== null);
+        if (keys.length === 0) throw new Error('the key set holds no key of an accepted type');
+        this.keys = keys;
+        this.lastRefresh = Date.now();
+        this.expiresAt = this.lastRefresh + (maxAge === null ? KEYS_CACHE_MS : Number(maxAge[1]) * 1000);
+        this.loaded = true;
+        this.degraded = false;
+    }
+
+    private refresh(): Promise<void> {
+        this.refreshing ??= this.loadIssuer().catch((error) => {
+            this.lastRefresh = Date.now();
+            // An issuer that is away is asked again after the shortest pause, not on every request.
+            this.expiresAt = this.lastRefresh + KEYS_REFRESH_MIN_MS;
+            this.degraded = true;
+            console.warn(`auth: the key set refresh failed, the old keys stay: ${(error as Error).message}`);
+        }).finally(() => {
+            this.refreshing = null;
+        });
+        return this.refreshing;
+    }
+
+    /** The keys for a `kid`; an unknown one refreshes the set at most once per KEYS_REFRESH_MIN_MS. */
+    async keysFor(kid: string | null): Promise<VerifyKey[]> {
+        if (this.settings.mode !== 'issuer') return this.keys;
+        if (Date.now() >= this.expiresAt) await this.refresh();
+        const known = () => this.keys.filter((k) => kid === null ? this.keys.length === 1 : k.kid === kid);
+        if (known().length === 0 && Date.now() - this.lastRefresh >= KEYS_REFRESH_MIN_MS) await this.refresh();
+        return known();
+    }
+
+    /** The health line of 0011 section 4. */
+    get health(): 'key' | 'issuer' | 'issue' | 'degraded' | 'starting' {
+        return !this.loaded ? 'starting' : this.degraded ? 'degraded' : this.settings.mode;
+    }
+
+    verify(token: string): Promise<Rec> {
+        return verifyJwt(token, (kid) => this.keysFor(kid), {
+            audience: this.settings.audience,
+            issuer: this.settings.issuer,
+            allowHmac: this.settings.mode === 'key' && this.keys[0]?.alg === 'HS256',
+        });
+    }
+}

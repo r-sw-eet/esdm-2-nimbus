@@ -366,15 +366,15 @@ Deno.test('an append without a boundary guard is one statement that may carry ot
     const store = (await pgFiles()).get('src/eventstore/store.ts')!;
     const batch = store.slice(store.indexOf('const appendBatch = '), store.indexOf('const flushQueue = '));
     assertEquals(batch.match(/\bsql`/g)?.length, 1);
-    assertStringIncludes(batch, 'SELECT eventstore_append_batch_v1(');
+    assertStringIncludes(batch, 'SELECT eventstore_append_batch_v2(');
     assertEquals(batch.includes('begin('), false);
 
     const db = (await pgFiles()).get('src/eventstore/db.ts')!;
-    const fn = db.slice(db.indexOf("name: 'eventstore_append_v1'"));
+    const fn = db.slice(db.indexOf("name: 'eventstore_append_v2'"));
     const lock = fn.indexOf('pg_advisory_xact_lock(lock_key)');
     assert(lock > 0 && lock < fn.indexOf('INSERT INTO eventstore'), 'the lock is taken before an id is drawn');
     assert(fn.indexOf('INSERT INTO eventstore') < fn.indexOf("pg_notify('eventstore'"));
-    const grouped = db.slice(db.indexOf("name: 'eventstore_append_batch_v1'"));
+    const grouped = db.slice(db.indexOf("name: 'eventstore_append_batch_v2'"));
     assert(grouped.indexOf('pg_advisory_xact_lock(lock_key)') < grouped.indexOf('EXCEPTION WHEN OTHERS'));
 });
 

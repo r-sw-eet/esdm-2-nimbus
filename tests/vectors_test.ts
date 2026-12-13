@@ -805,7 +805,8 @@ return answers;`;
 });
 
 // blueprint-test: V.hash-chain
-Deno.test('V.hash-chain: the trigger of the store hashes the chain', async () => {
+Deno.test('V.hash-chain: the store verifies the chain of formula version 1 that the vector holds', async () => {
+    // Since 0.4 the trigger writes formula version 2 (R15-36); rows of version 1 keep verifying with its formula.
     const suite = load('hash-chain');
     const body = `import { connect, prepare } from './src/eventstore/store.ts';
 import postgres from 'postgres';
@@ -814,25 +815,39 @@ const getSql = () => own;
 import { subjectToStream } from './src/eventstore/events.ts';
 connect();
 await prepare();
-const answers = [];
+await getSql().unsafe('ALTER TABLE eventstore DISABLE TRIGGER USER');
 for (const i of input) {
     const { aggregate, aggregateId } = subjectToStream(i.subject);
-    const [row] = await getSql()\`INSERT INTO eventstore
-        (id, aggregate, aggregate_id, playhead, event, source, correlation_id, causation_id, payload, recorded_on)
+    await getSql()\`INSERT INTO eventstore
+        (id, aggregate, aggregate_id, playhead, event, source, correlation_id, causation_id, payload, recorded_on,
+            predecessor_hash, hash, hash_version)
         OVERRIDING SYSTEM VALUE
         VALUES (\${i.id}, \${aggregate}, \${aggregateId}, \${i.id}, \${i.type}, \${i.source}, \${i.correlation}, \${i.causation},
-            \${getSql().json(i.data)}, \${i.time}::text::timestamptz)
-        RETURNING predecessor_hash, hash\`;
-    answers.push({ value: { predecessorHash: row.predecessor_hash, hash: row.hash } });
+            \${getSql().json(i.data)}, \${i.time}::text::timestamptz, \${i.expect.predecessorHash}, \${i.expect.hash}, 1)\`;
 }
-return answers;`;
-    const env = { POSTGRES_URL: await freshDatabase() };
+await getSql().unsafe('ALTER TABLE eventstore ENABLE TRIGGER USER');
+return [];`;
     const files = await familyApp('library', 'nimbus-postgres');
-    await checkAll(suite, await askApp(files, body, inputs(suite), env));
-    assertEquals(await ops(files, ['verify'], env), {
-        code: 0,
-        answer: { intact: true, brokenAt: null, checked: 12, unchecked: 0 },
-    });
+    const verified = async (cases: Case[]) => {
+        const env = { POSTGRES_URL: await freshDatabase() };
+        await askApp(files, body, cases.map((c) => ({ ...c.input, expect: c.expect.value })), env);
+        return await ops(files, ['verify'], env);
+    };
+    const { code, answer } = await verified(suite.cases);
+    const broken = suite.cases.find((c) => String(c.input.id) === answer.brokenAt);
+    report(
+        suite.suite,
+        broken === undefined ? [] : [`hash-chain/${broken.id}: the formula of version 1 gives another hash`],
+        suite.cases.length,
+    );
+    assertEquals({ code, answer }, { code: 0, answer: { intact: true, brokenAt: null, checked: 12, unchecked: 0 } });
+    // The check is no formality: one hash of the vector changed is found at its event.
+    const [first, ...rest] = suite.cases;
+    const changed = {
+        ...first,
+        expect: { value: { ...first.expect.value, hash: 'f' + first.expect.value.hash.slice(1) } },
+    };
+    assertEquals((await verified([changed, ...rest])).answer.brokenAt, String(first.input.id));
 });
 
 // ---- process managers ---------------------------------------------------------------------------------------

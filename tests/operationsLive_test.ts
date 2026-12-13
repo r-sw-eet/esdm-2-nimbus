@@ -345,6 +345,11 @@ for (const target of BOTH) {
         const dir = await writeFiles(await familyApp('library', target));
         const name = target === 'nimbus-esdb' ? 'ESDB_API_TOKEN' : 'POSTGRES_PASSWORD';
         const secret = crypto.randomUUID() + crypto.randomUUID();
+        // On PostgreSQL the owner role of the schema has a secret of its own (R15-35).
+        const secrets: Record<string, string> = target === 'nimbus-esdb'
+            ? { [name]: secret }
+            : { [name]: secret, POSTGRES_OWNER_PASSWORD: crypto.randomUUID() + crypto.randomUUID() };
+        const migrate = target === 'nimbus-esdb' ? {} : { migrate: [] };
         const project = `${Deno.env.get('ESDM_IT_PREFIX') ?? 'esdm-nimbus-it'}-${crypto.randomUUID().slice(0, 8)}`;
         const compose = (...args: string[]) => ['compose', '-p', project, ...args];
         const deployed = (...args: string[]) => compose('-f', 'compose.yaml', ...args);
@@ -363,7 +368,7 @@ for (const target of BOTH) {
                 { [name]: '' },
             );
             assert(empty.code !== 0, 'it started with an empty secret');
-            const given = await docker(dir, deployed('up', '-d', '--wait', 'eventstore'), { [name]: secret });
+            const given = await docker(dir, deployed('up', '-d', '--wait', 'eventstore'), secrets);
             assertEquals(given.code, 0, given.text);
 
             const ports = (services: Json) =>
@@ -372,13 +377,14 @@ for (const target of BOTH) {
                         [service, { ports }],
                     ) => [service, (ports ?? []).map((p: Json) => `${p.host_ip ?? '*'}:${p.target}`)]),
                 );
-            const production = await config(deployed(), { [name]: secret });
-            assertEquals(ports(production), { eventstore: [], readstore: [], api: ['*:3100'], worker: [] });
+            const production = await config(deployed(), secrets);
+            assertEquals(ports(production), { eventstore: [], readstore: [], ...migrate, api: ['*:3100'], worker: [] });
             const local = await config(compose());
             const store = target === 'nimbus-esdb' ? '127.0.0.1:3000' : '127.0.0.1:5432';
             assertEquals(ports(local), {
                 eventstore: [store],
                 readstore: ['127.0.0.1:27017'],
+                ...migrate,
                 api: ['127.0.0.1:3100'],
                 worker: [],
             });
@@ -389,7 +395,7 @@ for (const target of BOTH) {
                 }
             }
         } finally {
-            await docker(dir, deployed('down', '-v', '--remove-orphans'), { [name]: secret });
+            await docker(dir, deployed('down', '-v', '--remove-orphans'), secrets);
             await Deno.remove(dir, { recursive: true });
         }
     });

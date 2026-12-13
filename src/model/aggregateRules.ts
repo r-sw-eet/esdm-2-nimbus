@@ -1,9 +1,14 @@
 import { type FeelScope, mismatch, readFeel, readsClock, schemaType, scopeOf } from '../feel/feel.ts';
+import { CALLER, knowsCallers } from './callers.ts';
 import { type CompiledRule, compiledRules, feelCode } from './rules.ts';
 import type { Aggregate, Field, Findings } from './types.ts';
 
-/** What a guard and an invariant of an aggregate can name: its state, and the state of its machine as `status`. */
+/**
+ * What a guard and an invariant of an aggregate can name: its state, the state of its machine as `status`, and
+ * `caller` in an app that knows callers (R15-13).
+ */
 export const stateScope = (aggregate: Aggregate): FeelScope => ({
+    ...(knowsCallers(aggregate.owner) ? { caller: CALLER } : {}),
     ...scopeOf(aggregate.state),
     ...(aggregate.stateMachine === null
         ? {}

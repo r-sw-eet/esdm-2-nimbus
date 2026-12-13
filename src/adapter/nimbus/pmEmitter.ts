@@ -1,23 +1,83 @@
 import type { FeelNode } from '../../feel/parser.ts';
 import type { EmitValue, PmPlan } from '../../model/pmPlan.ts';
-import type { Command } from '../../model/types.ts';
+import { type FeelType, scopeOf } from '../../feel/feel.ts';
+import type { Command, Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
 import { compileFeel, compilePredicate, FEEL_PATH, feelImport, mappedField, PROCESS_SCOPE } from './feelTs.ts';
 import { relImport } from './queryEmitter.ts';
 import { q } from './quote.ts';
+import { flagsImport, flagsLiteral, whenPredicate, WRITE_PATH } from './systemEmitter.ts';
 
 /** Emission of process managers (proposal 0006) for the Nimbus targets. */
 
 export const PM_CORE_PATH = 'src/process/core.ts';
 export const PM_ENGINE_PATH = 'src/process/engine.ts';
-// The core sits in src/process/ of the app, the reaction module it imports in src/shared/.
-export const pmCoreSource = (): string =>
-    Deno.readTextFileSync(new URL('./runtime/processManager.ts', import.meta.url))
-        .replace("from './reaction.ts'", "from '../shared/reaction.ts'")
-        .replace("from './values.ts'", "from '../shared/values.ts'");
+/** One exact edit of a runtime file; an edit that no longer fits fails the generator, never the app. */
+const patched = (text: string, from: string, to: string): string => {
+    if (text.split(from).length !== 2) throw new Error(`the process engine has not exactly one "${from}"`);
+    return text.replace(from, to);
+};
 
-/** The store-neutral engine (1001 M11), copied verbatim. */
-export const pmEngine = (): string => Deno.readTextFileSync(new URL('./runtime/processEngine.ts', import.meta.url));
+/** A model where some process manager has a 0002 flags `when`; only then the core and engine learn of it. */
+export const pmWhens = (model: Model): boolean => model.processManagers.some((pm) => (pm.when ?? '') !== '');
+
+const CORE_WHEN: [string, string][] = [
+    [
+        '    readonly reactions: Reaction[];\n};',
+        '    readonly reactions: Reaction[];\n' +
+        '    /** 0002 flags `when`: false skips the reaction to the event; the engine waits for the flags first. */\n' +
+        '    readonly when?: { readonly holds: (state: Rec, trigger: string) => boolean; readonly ready: () => Promise<void> };\n};',
+    ],
+    [
+        '        if (reaction.condition !== null && reaction.condition(state, event) !== true) {',
+        '        const skipped = def.when !== undefined && !def.when.holds(state, trigger);\n' +
+        '        if (skipped || reaction.condition !== null && reaction.condition(state, event) !== true) {',
+    ],
+];
+
+const ENGINE_WHEN: [string, string][] = [
+    [
+        '            doc = await load(def, instance);\n',
+        '            await def.when?.ready();\n            doc = await load(def, instance);\n',
+    ],
+    [
+        '            step = onTimer(def, current, name, timer.armingId);\n',
+        '            await def.when?.ready();\n            step = onTimer(def, current, name, timer.armingId);\n',
+    ],
+];
+
+// The core sits in src/process/ of the app, the reaction module it imports in src/shared/.
+export const pmCoreSource = (whens = false): string =>
+    (whens ? CORE_WHEN : []).reduce(
+        (text, [from, to]) => patched(text, from, to),
+        Deno.readTextFileSync(new URL('./runtime/processManager.ts', import.meta.url))
+            .replace("from './reaction.ts'", "from '../shared/reaction.ts'")
+            .replace("from './values.ts'", "from '../shared/values.ts'"),
+    );
+
+/**
+ * The store-neutral engine (1001 M11), copied verbatim. In an app that knows callers (0004) the commands of a step
+ * carry the process manager's name and the caller of their trigger (R15-9).
+ */
+export const pmEngine = (callers = false, whens = false): string => {
+    const engine = (whens ? ENGINE_WHEN : []).reduce(
+        (text, [from, to]) => patched(text, from, to),
+        Deno.readTextFileSync(new URL('./runtime/processEngine.ts', import.meta.url)),
+    );
+    if (!callers) return engine;
+    return [
+        [
+            "import { OTHER_STORE } from '../shared/errors.ts';",
+            "import { called, carried } from '../shared/access.ts';\nimport { OTHER_STORE } from '../shared/errors.ts';",
+        ],
+        ['step = onEvent(def, doc, event);', 'step = called(onEvent(def, doc, event), def.name, event);'],
+        [
+            'step = onTimer(def, current, name, timer.armingId);',
+            'step = called(onTimer(def, current, name, timer.armingId), def.name, null);',
+        ],
+        ['            data: outgoing.data,\n', '            data: outgoing.data,\n            ...carried(outgoing),\n'],
+    ].reduce((text, [from, to]) => patched(text, from, to), engine);
+};
 
 const value = (node: FeelNode): string => compileFeel(node, PROCESS_SCOPE);
 const predicate = (node: FeelNode): string => compilePredicate(node, PROCESS_SCOPE);
@@ -35,8 +95,32 @@ const emitValue = (command: Command, v: EmitValue): string =>
         ? payload(command, v.fields)
         : `(${predicate(v.condition)} ? ${emitValue(command, v.then)} : ${emitValue(command, v.else)})`;
 
+/** 0002 flags: the `when` of the process manager over `flags` and its `state`, or none. */
+export type PmWhen = { model: Model; when: string; state: FeelType } | null;
+
+/** The gate the definition of a process manager of the model needs; the adapter passes it to `pmDefinition`. */
+export const pmWhen = (model: Model, name: string): PmWhen => {
+    const pm = model.processManagers.find((p) => p.name === name);
+    return pm === undefined || pm.when === null || pm.when === ''
+        ? null
+        : { model, when: pm.when, state: { is: 'object', of: scopeOf(pm.state) } };
+};
+
+const whenLines = (plan: PmPlan, gate: PmWhen): string[] => {
+    if (gate === null) return [];
+    const holds = whenPredicate(gate.model, gate.when, { state: { type: gate.state, ts: 'state' } });
+    return [
+        '    when: {',
+        `        holds: (${/\bstate\b/.test(holds) ? 'state' : '_state'}, trigger) => gateNow(${
+            q(plan.name)
+        }, trigger, FLAGS, (flags) => ${holds}),`,
+        '        ready: () => flagsRead(FLAGS),',
+        '    },',
+    ];
+};
+
 /** The definition module of one process manager: its rules compiled, nothing else. */
-export const pmDefinition = (plan: PmPlan, file: string): string => {
+export const pmDefinition = (plan: PmPlan, file: string, gate: PmWhen = null): string => {
     const imports = new Map<string, string[]>();
     const reactions = plan.reactions.map((r) => {
         const emits = r.emits.map((e) => {
@@ -78,6 +162,12 @@ export const pmDefinition = (plan: PmPlan, file: string): string => {
     const lines = [
         "import { Definition } from './core.ts';",
         ...[...imports].map(([path, names]) => `import { ${names.join(', ')} } from '${path}';`),
+        ...(gate === null ? [] : [
+            flagsImport(file),
+            `import { flagsRead, gateNow } from '${relImport(file, WRITE_PATH)}';`,
+            '',
+            `const FLAGS = ${flagsLiteral};`,
+        ]),
         '',
         `export const ${camel(plan.name)}ProcessManager: Definition = {`,
         `    name: ${q(plan.name)},`,
@@ -91,6 +181,7 @@ export const pmDefinition = (plan: PmPlan, file: string): string => {
         '    reactions: [',
         ...reactions,
         '    ],',
+        ...whenLines(plan, gate),
         '};',
     ];
 

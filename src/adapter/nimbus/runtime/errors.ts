@@ -124,3 +124,62 @@ export const toHttp = (error: unknown): { status: number; body: Record<string, u
                 details: { errorCode: 'INTERNAL_SERVER_ERROR' },
             },
         };
+
+// 0.4 refusals (0004, 0012, 0017, flags); every lane builds on these, so they live in one place.
+const refusal = (name: string, status: number, message: string, details: Record<string, unknown>): Exception =>
+    new Exception(name, message, details, status);
+
+export const tokenMissing = (): Exception =>
+    refusal('UNAUTHORIZED', 401, 'This door needs a token', { errorCode: 'TOKEN_MISSING' });
+export const tokenInvalid = (): Exception =>
+    refusal('UNAUTHORIZED', 401, 'The token is not valid', { errorCode: 'TOKEN_INVALID' });
+export const actingSessionClosed = (): Exception =>
+    refusal('UNAUTHORIZED', 401, 'The acting session is closed', { errorCode: 'ACTING_SESSION_CLOSED' });
+export const signInFailed = (): Exception =>
+    refusal('UNAUTHORIZED', 401, 'The name or the password is wrong', { errorCode: 'SIGN_IN_FAILED' });
+export const forbidden = (door: string, actors: string[]): Exception =>
+    refusal('FORBIDDEN', 403, `${door} is not open to this caller`, { errorCode: 'FORBIDDEN', door, actors });
+export const accessDenied = (door: string): Exception =>
+    refusal('FORBIDDEN', 403, `The access rule of ${door} does not hold`, { errorCode: 'ACCESS_DENIED', door });
+export const actingAsRefused = (door: string): Exception =>
+    refusal('FORBIDDEN', 403, `${door} refuses an acting token`, { errorCode: 'ACTING_AS_REFUSED', door });
+export const notConfirmed = (door: string): Exception =>
+    refusal('FORBIDDEN', 403, `${door} needs a confirmed account`, { errorCode: 'NOT_CONFIRMED', door });
+export const roleAboveGrantor = (doors: string[]): Exception =>
+    refusal('FORBIDDEN', 403, 'The role opens doors its grantor may not open', {
+        errorCode: 'ROLE_ABOVE_GRANTOR',
+        doors,
+    });
+export const invalidParameter = (query: string, parameter: string): Exception =>
+    new InvalidInputException(`${query} has no parameter ${parameter}`, {
+        errorCode: 'INVALID_PARAMETER',
+        query,
+        parameter,
+    });
+export const nameTaken = (name: string): Exception =>
+    conflict(`The name ${name} is taken`, { errorCode: 'NAME_TAKEN' });
+export const limitReached = (limit: number): Exception =>
+    conflict(`At most ${limit} are allowed`, { errorCode: 'LIMIT_REACHED', limit });
+export const typeInUse = (type: string): Exception =>
+    conflict(`The type ${type} is still in use`, { errorCode: 'TYPE_IN_USE', type });
+export const fileTooLarge = (field: string, limit: number): Exception =>
+    refusal('BODY_TOO_LARGE', 413, `The file in ${field} has more than ${limit} bytes`, {
+        errorCode: 'FILE_TOO_LARGE',
+        field,
+        limit,
+    });
+export const fileKind = (field: string, found: string): Exception =>
+    refusal('UNSUPPORTED_MEDIA_TYPE', 415, `The file in ${field} is of the wrong kind`, {
+        errorCode: 'FILE_KIND',
+        field,
+        found,
+    });
+export const tooManyAttempts = (retryAfterSeconds: number): Exception =>
+    refusal('TOO_MANY_REQUESTS', 429, 'Too many failed attempts', {
+        errorCode: 'TOO_MANY_ATTEMPTS',
+        retryAfter: retryAfterSeconds,
+    });
+export const flagOff = (door: string, needs: string): Exception =>
+    refusal('NOT_IMPLEMENTED', 501, `${door} is switched off`, { errorCode: 'FLAG_OFF', door, needs });
+export const roleNotApplied = (): Exception =>
+    refusal('SERVICE_UNAVAILABLE', 503, 'The role change is not applied yet', { errorCode: 'STORE_UNAVAILABLE' });

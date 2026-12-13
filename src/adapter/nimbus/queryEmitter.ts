@@ -1,7 +1,9 @@
+import { type FeelNode, readFeel } from '../../feel/feel.ts';
+import { CALLER, objectOf } from '../../lint/accessRules.ts';
 import type { ConstraintPlan, Operand, QueryPlan, SearchPlan, Selector } from '../../model/queryPlan.ts';
 import type { Query, ReadModel } from '../../model/types.ts';
 import { camel, snake, studly } from '../../support/str.ts';
-import { FEEL_OPERATORS, FEEL_PATH, feelImport } from './feelTs.ts';
+import { compileFeel, FEEL_OPERATORS, FEEL_PATH, feelImport, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
 
 // Emission of 0008 (query parameters) and 0009 (search index): the query handler, the
@@ -109,6 +111,122 @@ export const searchConfigLiteral = (s: SearchPlan): string =>
         4,
     );
 
+// ---- row rules (0004 section 5) ------------------------------------------------------------------
+
+export const ROW_RULES_PATH = 'src/shared/rowRules.ts';
+
+/** The helpers of ROW_RULES_PATH a compiled row rule may call. */
+export const ROW_HELPERS = ['rowAmong', 'rowCompare', 'rowHolds', 'rowKnown', 'rowsWhen'];
+export const PERSONAL_PATH = 'src/shared/personal.ts';
+export const CUSTOM_FIELDS_PATH = 'src/shared/customFields.ts';
+export const SELECT_ORDER_PATH = 'src/shared/selectOrder.ts';
+
+const CALLER_SCOPE: Scope = (name) => name === 'caller' ? 'caller' : undefined;
+const FLIPPED: Record<string, string> = { '=': '=', '!=': '!=', '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
+
+const rowField = (node: FeelNode): string | null =>
+    node.t === 'path' && node.target.t === 'id' && node.target.name === 'row' ? node.property : null;
+
+const reads = (node: FeelNode, root: string): boolean =>
+    (node.t === 'id' && node.name === root) ||
+    Object.values(node).some((part) =>
+        [part].flat().some((n) => n !== null && typeof n === 'object' && 't' in n && reads(n as FeelNode, root))
+    );
+const readsRow = (node: FeelNode): boolean => reads(node, 'row');
+
+/** The store filter of a part of a row rule: the rows where it is `truth`, as a TypeScript expression over `caller`. */
+const rowFilter = (node: FeelNode, truth: boolean, rule: string): string => {
+    const joined = node.t === 'and' || node.t === 'or' || node.t === 'not';
+    if ((joined && readsRow(node)) || !reads(node, 'caller')) {
+        return partFilter(node, truth, rule);
+    }
+    // Fail closed: a part over the caller lets no row through for an anonymous caller, negated or not.
+    return `rowKnown(caller, ${partFilter(node, truth, rule)})`;
+};
+
+const partFilter = (node: FeelNode, truth: boolean, rule: string): string => {
+    const value = (n: FeelNode) => compileFeel(n, CALLER_SCOPE);
+    if (!readsRow(node)) return `rowsWhen(${value(node)}, ${truth})`;
+    const refuse = () => new Error(`row rule "${rule}": this part cannot run as a store filter`);
+    switch (node.t) {
+        case 'and':
+        case 'or':
+            return `{ ${(node.t === 'and') === truth ? '$and' : '$or'}: [${rowFilter(node.l, truth, rule)}, ${
+                rowFilter(node.r, truth, rule)
+            }] }`;
+        case 'not':
+            return rowFilter(node.e, !truth, rule);
+        case 'bin': {
+            if (FLIPPED[node.op] === undefined) throw refuse();
+            const [left, right] = [rowField(node.l), rowField(node.r)];
+            if (left !== null && !readsRow(node.r)) {
+                return `rowCompare(${q(camel(left))}, ${q(node.op)}, ${value(node.r)}, ${truth})`;
+            }
+            if (right !== null && !readsRow(node.l)) {
+                return `rowCompare(${q(camel(right))}, ${q(FLIPPED[node.op])}, ${value(node.l)}, ${truth})`;
+            }
+            throw refuse();
+        }
+        case 'in': {
+            const field = rowField(node.e);
+            if (field !== null && !node.list.some(readsRow)) {
+                return `rowAmong(${q(camel(field))}, [${node.list.map(value).join(', ')}], ${truth})`;
+            }
+            const held = node.list.length === 1 ? rowField(node.list[0]) : null;
+            if (held !== null && !readsRow(node.e)) return `rowHolds(${q(camel(held))}, ${value(node.e)}, ${truth})`;
+            throw refuse();
+        }
+        case 'call': {
+            if (node.fn !== 'list contains' || node.args.length !== 2) throw refuse();
+            const [list, item] = [rowField(node.args[0]), rowField(node.args[1])];
+            if (list !== null && !readsRow(node.args[1])) {
+                return `rowHolds(${q(camel(list))}, ${value(node.args[1])}, ${truth})`;
+            }
+            if (item !== null && !readsRow(node.args[0])) {
+                return `rowAmong(${q(camel(item))}, [${value(node.args[0])}], ${truth})`;
+            }
+            throw refuse();
+        }
+        default:
+            throw refuse();
+    }
+};
+
+/** R15-15: a row rule as one store filter over `caller`; a rule the store cannot run is refused here, never dropped. */
+export const rowRuleExpression = (rule: string, readModel: ReadModel): string => {
+    const { node, errors } = readFeel(rule, { row: objectOf(readModel.columns), caller: CALLER }, 'predicate');
+    if (node === null || errors.length > 0) throw new Error(`row rule "${rule}": ${errors.join('; ')}`);
+    return rowFilter(node, true, rule);
+};
+
+/** What 0.4 adds to a query module; a query without any of it is emitted as before. */
+export interface ReadExtras {
+    /** The compiled row rule over `caller`, or null. */
+    rows: string | null;
+    /** Personal columns with the column naming their data subject, and the custom fields column. */
+    personal: { columns: [string, string][]; customFields: string | null } | null;
+    /** The custom field index of the read model and the record document its fields extend. */
+    custom: { table: string; record: string } | null;
+    /** Select columns (camel case) a sort names, with their option values in order (R15-44). */
+    selects: Record<string, string[]>;
+}
+
+export const hasExtras = (extras: ReadExtras | undefined): extras is ReadExtras =>
+    extras !== undefined &&
+    (extras.rows !== null || extras.personal !== null || extras.custom !== null ||
+        Object.keys(extras.selects).length > 0);
+
+/** Sort keys (fields in camel case) with each select field ordered by its stored option places (R15-44). */
+export const orderedKeys = <K extends { field: string; desc: boolean; kind: string }>(
+    keys: K[],
+    selects: Record<string, string[]>,
+): K[] =>
+    keys.map((k) =>
+        selects[k.field] === undefined
+            ? k
+            : { ...k, field: (k.desc ? '_rankDown_' : '_rankUp_') + k.field, kind: 'number' }
+    );
+
 export interface QueryEmitContext {
     query: Query;
     readModel: ReadModel;
@@ -116,7 +234,46 @@ export interface QueryEmitContext {
     queryType: string;
     file: string;
     collectionFile: string;
+    extras?: ReadExtras;
 }
+
+/** The imports of the 0.4 parts of a query module, each only where the module uses it. */
+const extraImports = (
+    file: string,
+    rows: string | null,
+    personal: boolean,
+    custom: boolean,
+    search: boolean,
+    filtered: boolean,
+): string[] => {
+    const named = (names: string[], path: string): string[] =>
+        names.length === 0 ? [] : [
+            'import { ' +
+            names.sort((a, b) => a.replace('type ', '').localeCompare(b.replace('type ', ''))).join(', ') +
+            " } from '" + relImport(file, path) + "';",
+        ];
+    const ruleNames = ['type RowCaller'];
+    if (rows !== null) {
+        ruleNames.push('NO_ROWS');
+        if (filtered) ruleNames.push('rowConstraint');
+        for (const helper of ROW_HELPERS) {
+            if (rows.includes(helper + '(')) ruleNames.push(helper);
+        }
+    }
+    const customNames = custom
+        ? [
+            'customRequest',
+            'type CustomRequest',
+            'type CustomSpec',
+            ...(search ? ['customSearch', 'customSearchNeeded'] : ['customSortedPage']),
+        ]
+        : [];
+    return [
+        ...named(customNames, CUSTOM_FIELDS_PATH),
+        ...named(personal ? ['joinPersonal', 'type PersonalSpec'] : [], PERSONAL_PATH),
+        ...named(ruleNames, ROW_RULES_PATH),
+    ];
+};
 
 /** The query module of a 0008/0009 query: parameter parsing, the store read, the answer envelope. */
 export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
@@ -128,6 +285,16 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     const key = camel(plan.key);
     const search = plan.search !== null && plan.list;
     const runtime = relImport(ctx.file, RUNTIME_PATH);
+
+    const extras = hasExtras(ctx.extras) ? ctx.extras : null;
+    const rows = extras?.rows ?? null;
+    const personal = extras?.personal ?? null;
+    // Custom field parameters belong to lists; a one-row answer only joins the values.
+    const custom = plan.list ? extras?.custom ?? null : null;
+    const joined = (items: string) => personal === null ? items : 'await joinPersonal(' + items + ', PERSONAL)';
+    // The constraints of one request: the model's, the row rule's and the custom fields'.
+    const own = rows !== null || custom !== null;
+    const constraintsOf = own ? 'constraints' : 'CONSTRAINTS';
 
     // A key lookup filters on its key alone; only a search ranks over its own columns.
     const filtered = search || plan.keyLookup === null;
@@ -157,7 +324,8 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         'import {',
         ...imports.map((i) => '    ' + i + ','),
         "} from '" + runtime + "';",
-        ...feelImport(constraints.join('\n'), relImport(ctx.file, FEEL_PATH)),
+        ...(extras === null ? [] : extraImports(ctx.file, rows, personal !== null, custom !== null, search, filtered)),
+        ...feelImport(constraints.join('\n') + (rows ?? ''), relImport(ctx.file, FEEL_PATH)),
         '',
         'export const ' + queryConst + ' = ' + q(ctx.queryType) + ';',
         '',
@@ -175,9 +343,31 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         '',
         ...(filtered ? [...constraints, ''] : []),
     ];
+    if (rows !== null) {
+        lines.push(
+            '/** The row rule (0004 section 5): only the rows the caller may see, whatever the request says. */',
+        );
+        lines.push('const ROWS = (caller: RowCaller): Record<string, unknown> => (' + rows + ');');
+        lines.push('');
+    }
+    if (personal !== null) {
+        lines.push('/** The columns joined from the chains of `personal_events` at read time (R15-32). */');
+        lines.push(
+            'const PERSONAL: PersonalSpec = ' +
+                JSON.stringify({ columns: personal.columns, customFields: personal.customFields, key }) + ';',
+        );
+        lines.push('');
+    }
+    if (custom !== null) {
+        lines.push('const CUSTOM: CustomSpec = ' + JSON.stringify({ ...custom, key }) + ';');
+        lines.push('');
+    }
     if (plan.list) {
         const sorts = Object.fromEntries(
-            plan.sorts.map((s) => [s.value, s.keys.map((k) => ({ ...k, field: camel(k.field) }))]),
+            plan.sorts.map((s) => [
+                s.value,
+                orderedKeys(s.keys.map((k) => ({ ...k, field: camel(k.field) })), extras?.selects ?? {}),
+            ]),
         );
         lines.push('const SORTS: Record<string, SortKey[]> = ' + JSON.stringify(sorts, null, 4) + ';');
         lines.push('');
@@ -206,13 +396,30 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     lines.push('const invalid = (error: unknown) =>');
     lines.push('    error instanceof QueryRefusal ? new InvalidInputException(error.message, error.details) : error;');
     lines.push('');
-    lines.push('export const ' + fn + 'QueryHandler = async (query: ' + queryClass + 'Query) => {');
+    // The caller a door put on the message, as `callerOf` reads it; a message without one sees no rows.
+    const callerParam = extras === null
+        ? ''
+        : ', caller: RowCaller | null = (query as { caller?: RowCaller | null }).caller ?? null';
+    lines.push('export const ' + fn + 'QueryHandler = async (query: ' + queryClass + 'Query' + callerParam + ') => {');
     lines.push('    let p: Params;');
+    if (custom !== null) lines.push('    let custom: CustomRequest;');
     lines.push('    try {');
-    lines.push('        p = parseParams(QUERY, PARAMS, query.data.params);');
+    if (custom !== null) {
+        lines.push('        custom = await customRequest(QUERY, CUSTOM, query.data.params, caller?.tenant ?? null);');
+        lines.push('        p = parseParams(QUERY, PARAMS, custom.rest);');
+    } else {
+        lines.push('        p = parseParams(QUERY, PARAMS, query.data.params);');
+    }
     lines.push('    } catch (error) {');
     lines.push('        throw invalid(error);');
     lines.push('    }');
+    if (rows !== null) lines.push('    const rows = caller === null ? NO_ROWS : ROWS(caller);');
+    if (own && filtered) {
+        const parts = ['...CONSTRAINTS'];
+        if (rows !== null) parts.push('rowConstraint(rows)');
+        if (custom !== null) parts.push('...custom.constraints');
+        lines.push('    const constraints: Constraint[] = [' + parts.join(', ') + '];');
+    }
     lines.push("    const env = getEnv({ variables: ['MONGO_DB'] });");
     lines.push('    const collection = await getMongoConnectionManager().getCollection(');
     lines.push('        env.MONGO_DB,');
@@ -220,9 +427,10 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     lines.push('    );');
     if (plan.keyLookup !== null) {
         const param = camel(plan.keyLookup);
-        lines.push('    const filter = p.' + param + ' === undefined ? {} : { ' + key + ': p.' + param + ' };');
+        const byKey = 'p.' + param + ' === undefined ? {} : { ' + key + ': p.' + param + ' }';
+        lines.push('    const filter = ' + (rows === null ? byKey : '{ $and: [' + byKey + ', rows] }') + ';');
     } else if (!search) {
-        lines.push('    const filter = mongoFilter(CONSTRAINTS, p);');
+        lines.push('    const filter = mongoFilter(' + constraintsOf + ', p);');
     }
     if (!plan.list) {
         // The row and the count of every match from one read: an ambiguous key shows as a total above 1.
@@ -230,31 +438,48 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
             '    const { items, total } = await pageOf(collection, filter, [[' + q(key) + ', 1]], 1, 0, COLUMNS);',
         );
         lines.push('');
-        lines.push('    return { items: items.map(toRow), total };');
+        lines.push('    return { items: ' + joined('items.map(toRow)') + ', total };');
     } else if (!search) {
         lines.push('    const page = Number(p.page);');
         lines.push('    const size = Number(p.pageSize);');
+        if (custom !== null) {
+            lines.push('    if (custom.sort !== null) {');
+            lines.push(
+                '        const sorted = await customSortedPage(collection, filter, CUSTOM, custom.sort, page, size, COLUMNS);',
+            );
+            lines.push('        return { items: ' + joined('sorted.items.map(toRow)') + ', total: sorted.total };');
+            lines.push('    }');
+        }
         lines.push("    const order = mongoSort(SORTS[String(p.sort ?? '')] ?? [], " + q(key) + ');');
         lines.push(
             '    const { items, total } = await pageOf(collection, filter, order, size, (page - 1) * size, COLUMNS);',
         );
         lines.push('');
-        lines.push('    return { items: items.map(toRow), total };');
+        lines.push('    return { items: ' + joined('items.map(toRow)') + ', total };');
     } else {
         lines.push('    try {');
         lines.push("        const sortKeys = SORTS[String(p.sort ?? '')] ?? [];");
-        lines.push('        const answer = await runSearch(');
-        lines.push('            collection,');
-        lines.push('            SEARCH,');
-        lines.push('            QUERY,');
-        lines.push('            p,');
-        lines.push('            CONSTRAINTS,');
-        lines.push('            sortKeys,');
-        lines.push('            ' + q(key) + ',');
-        lines.push('            await ' + camel(readModel.name) + 'Vocabulary(),');
-        lines.push('        );');
+        const indent = custom !== null ? '            ' : '        ';
+        if (custom !== null) {
+            lines.push('        const answer = customSearchNeeded(custom, p)');
+            lines.push(
+                '            ? await customSearch(collection, SEARCH, QUERY, p, constraints, sortKeys, CUSTOM, custom)',
+            );
+            lines.push('            : await runSearch(');
+        } else {
+            lines.push('        const answer = await runSearch(');
+        }
+        lines.push(indent + '    collection,');
+        lines.push(indent + '    SEARCH,');
+        lines.push(indent + '    QUERY,');
+        lines.push(indent + '    p,');
+        lines.push(indent + '    ' + constraintsOf + ',');
+        lines.push(indent + '    sortKeys,');
+        lines.push(indent + '    ' + q(key) + ',');
+        lines.push(indent + '    await ' + camel(readModel.name) + 'Vocabulary(),');
+        lines.push(indent + ');');
         lines.push('');
-        lines.push('        return { ...answer, items: answer.items.map(toRow) };');
+        lines.push('        return { ...answer, items: ' + joined('answer.items.map(toRow)') + ' };');
         lines.push('    } catch (error) {');
         lines.push('        throw invalid(error);');
         lines.push('    }');
@@ -268,9 +493,14 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
 const DERIVED_VERSION = 1;
 
 /** Names everything the stored sort copies and words depend on; weights, synonyms and facets apply at query time. */
-export const derivedDefinition = (sortFields: string[], search: SearchPlan | null): string => {
+export const derivedDefinition = (
+    sortFields: string[],
+    search: SearchPlan | null,
+    selects: Record<string, string[]> = {},
+): string => {
     const parts = ['v' + DERIVED_VERSION];
     if (sortFields.length > 0) parts.push('sort ' + sortFields.map(camel).join(','));
+    for (const [field, options] of Object.entries(selects)) parts.push('rank ' + field + '=' + options.join('|'));
     if (search !== null) {
         parts.push('words ' + search.fields.map((field) => field.name).join(','));
         if (search.second) parts.push('second');
@@ -287,8 +517,10 @@ export const hiddenModule = (
     search: SearchPlan | null,
     file: string,
     collectionFile: string,
+    selects: Record<string, string[]> = {},
 ): string[] => {
     const collConst = snake(readModel.name).toUpperCase() + '_COLLECTION';
+    const ranked = Object.keys(selects).length > 0;
     const imports = search !== null
         ? [
             'type Doc',
@@ -308,18 +540,21 @@ export const hiddenModule = (
         "import { type DerivedMarks, type UpgradeRows, upgradeRows } from '" + relImport(file, 'src/shared/rows.ts') +
         "';",
         "import { DERIVED_FIELDS } from '" + relImport(file, 'src/names.ts') + "';",
+        ...(ranked ? ["import { selectRanks } from '" + relImport(file, SELECT_ORDER_PATH) + "';"] : []),
         'import { ' + collConst + " } from '" + relImport(file, collectionFile) + "';",
         '',
         'const SORT_FIELDS: string[] = ' + JSON.stringify(sortFields.map(camel)) + ';',
+        ...(ranked ? ['const SELECTS: Record<string, string[]> = ' + JSON.stringify(selects) + ';'] : []),
     ];
     if (search !== null) {
         lines.push('const SEARCH: SearchConfig = ' + searchConfigLiteral(search) + ';');
     }
     lines.push('');
     lines.push('/** The fields a query sorts or searches by, computed from a row before it is written. */');
+    const reindexed = 'reindex(doc, SORT_FIELDS, ' + (search !== null ? 'SEARCH' : 'null') + ')';
     lines.push(
-        'export const ' + camel(readModel.name) + 'HiddenOf = (doc: Doc): Doc => reindex(doc, SORT_FIELDS, ' +
-            (search !== null ? 'SEARCH' : 'null') + ');',
+        'export const ' + camel(readModel.name) + 'HiddenOf = (doc: Doc): Doc => ' +
+            (ranked ? '({ ...' + reindexed + ', ...selectRanks(doc, SELECTS) })' : reindexed) + ';',
     );
     lines.push('');
     const type = studly(readModel.name);

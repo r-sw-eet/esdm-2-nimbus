@@ -1,6 +1,9 @@
 import { hasFeelPrefix, withoutFeelPrefix } from '../feel/feel.ts';
 import type { RawDocument } from './documentLoader.ts';
+import { FIELD_TYPES_API, FIELD_TYPES_KIND, parseFieldTypes, resolveFieldType } from './fieldTypes.ts';
+import { ANNOTATION, flag, names, UPLOAD_STORES, type UploadStore } from './marks.ts';
 import {
+    Actor,
     Admit,
     Aggregate,
     Boundary,
@@ -9,6 +12,7 @@ import {
     Command,
     CommandRef,
     Consult,
+    type Door,
     Event,
     EventExample,
     EventHandler,
@@ -31,6 +35,7 @@ import {
     Scenario,
     Schema,
     SideEffect,
+    type SignInRegister,
     State,
     StateMachine,
     Transition,
@@ -58,6 +63,7 @@ const COMPILED = [
     'process-manager',
     'external-system',
     'event-handler',
+    FIELD_TYPES_KIND,
 ];
 
 /** Rules that no generator compiles (0002), by kind. */
@@ -70,6 +76,8 @@ const NOT_COMPILED: Record<string, string[]> = {
 };
 
 const NAMESPACE = 'esdm-extensions.io/';
+/** The kinds a flag gate `when` may sit on (0002 flags §3, §4). */
+const GATED = ['command', 'query', 'policy', 'event-handler', 'process-manager'];
 /** Where an annotation of the namespace is read; an empty list is every kind. A misplaced mapping is an error of 0005. */
 const ANNOTATIONS: Record<string, string[]> = {
     'lang': [],
@@ -89,6 +97,21 @@ const ANNOTATIONS: Record<string, string[]> = {
             'search-prefixes',
         ].map((name) => [name, ['read-model']]),
     ),
+    // 0004; acting-as and role-admins on the domain name actors, acting-as on a door says refuse.
+    'actors': ['command', 'query'],
+    'access': ['command'],
+    'rows': ['query'],
+    'acting-as': ['domain', 'command', 'query'],
+    'role-admins': ['domain'],
+    'grantable': ['command', 'query'],
+    'needs-confirmed': ['command', 'query'],
+    'sign-in': ['command'],
+    'sign-in-actors': ['command'],
+    // 0003, 0012; the lint of 0012 E2 and of the flags E4 name a misplaced one.
+    'forget': ['command'],
+    'upload-store': [],
+    'flags': ['domain'],
+    'when': [],
 };
 
 const MACHINE_KEYS = {
@@ -115,6 +138,8 @@ const MACHINE_KEYS = {
 export interface ModelOptions {
     rules?: unknown;
     reactions?: unknown;
+    /** 0002 flags: `env` (default) or `url`. */
+    flags?: unknown;
 }
 
 /**
@@ -167,6 +192,15 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                 findings.warnings.push(`0002 W3: ${at}: the annotation "${name}" means nothing here`);
             }
         }
+        const store = annotation(document, ANNOTATION.uploadStore);
+        if (store !== null && kind !== 'command' && kind !== 'domain') {
+            findings.errors.push(`0012-E2: ${at}: upload-store sits on a document that is no command and no domain`);
+        } else if (store !== null && !(UPLOAD_STORES as string[]).includes(store)) {
+            findings.errors.push(`0012-E2: ${at}: upload-store "${store}" is none of ${UPLOAD_STORES.join(', ')}`);
+        }
+        if (annotation(document, ANNOTATION.when) !== null && !GATED.includes(kind)) {
+            findings.errors.push(`0002-flags-E4: ${at}: when gates a door or a reaction, and a ${kind} is neither`);
+        }
         if (!COMPILED.includes(kind)) {
             if (String(document['apiVersion'] ?? '').includes('/state-machine/')) {
                 findings.errors.push(`0001 E10: ${at}: the kind is not state-machine`);
@@ -188,6 +222,13 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
     }
 
     const domainName = singleDomainName(byKind.get('domain') ?? []);
+    const domainDocument = (byKind.get('domain') ?? [])[0] ?? {};
+    const domainStore = annotation(domainDocument, ANNOTATION.uploadStore);
+    const uploadStore = (UPLOAD_STORES as (string | null)[]).includes(domainStore) ? domainStore as UploadStore : null;
+    const flagSource = options.flags ?? 'env';
+    if (flagSource !== 'env' && flagSource !== 'url') {
+        findings.errors.push(`core: options.flags: "${flagSource}" is not env or url`);
+    }
 
     const contexts = new Map<string, BoundedContext>();
     for (const document of byKind.get('bounded-context') ?? []) {
@@ -385,6 +426,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                     `so it names no ${aggregate.name}`,
             );
         }
+        const data = Schema.fromRaw(record(document['data']));
         const namesake = [...aggregateIndex.values()].some((a) =>
             a.boundedContext === aggregate.boundedContext && a.commands.some((c) => c.name === document['name'])
         );
@@ -399,11 +441,16 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                 domainName,
                 aggregate.boundedContext,
                 aggregate.name,
-                Schema.fromRaw(record(document['data'])),
+                data,
                 publishes,
                 lifecycle,
                 aggregate.free ? String(record(document['scope'])['dynamicConsistencyBoundary']) : null,
                 (annotation(document, ALLOWED_ANNOTATION)?.split(',') ?? []).map((name) => name.trim()),
+                annotations(document),
+                doorOf(document),
+                signInOf(document, data),
+                flag(annotation(document, ANNOTATION.forget)) === true,
+                storeOf(document, data, uploadStore),
             ),
         );
     }
@@ -463,6 +510,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                 annotations(document),
                 rules(document, 'constraints'),
                 record(document['result']),
+                doorOf(document),
             ),
         );
     }
@@ -515,6 +563,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
             list(d['emits']).map(commandRef),
             typeof mappings[name] === 'string' ? mappings[name] : annotation(d, MAPPING_ANNOTATION) ?? '',
             rules(d, 'constraints'),
+            annotation(d, ANNOTATION.when),
         );
     });
     const features = byKind.get('feature') ?? [];
@@ -610,6 +659,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                         list(r['emits']).map(commandRef),
                     );
                 }),
+                annotation(document, ANNOTATION.when),
             );
         }),
         (byKind.get('external-system') ?? []).map((d) =>
@@ -634,10 +684,37 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                     );
                 }),
                 rules(d, 'constraints'),
+                annotation(d, ANNOTATION.when),
             )
         ),
     );
     model.findings = findings;
+    model.annotations = annotations(domainDocument);
+    model.actors = (byKind.get('actor') ?? []).map((d) =>
+        new Actor(String(d['name'] ?? ''), String(record(d['scope'])['boundedContext'] ?? ''), String(d['type'] ?? ''))
+    );
+    model.access = {
+        roleAdmins: names(annotation(domainDocument, ANNOTATION.roleAdmins)),
+        actingAs: names(annotation(domainDocument, ANNOTATION.actingAs)),
+    };
+    model.flags = {
+        names: names(annotation(domainDocument, ANNOTATION.flags)),
+        source: flagSource === 'url' ? 'url' : 'env',
+    };
+    model.uploadStore = uploadStore;
+    for (const document of byKind.get(FIELD_TYPES_KIND) ?? []) {
+        if (document['apiVersion'] !== FIELD_TYPES_API) {
+            findings.errors.push(`0017-E7: field-types: the apiVersion is not "${FIELD_TYPES_API}"`);
+        }
+        if (document['domain'] !== domainName) {
+            findings.errors.push(`0017-E7: field-types: the domain "${document['domain']}" is not "${domainName}"`);
+        }
+        for (const [name, type] of parseFieldTypes(document)) {
+            if (model.fieldTypes.has(name)) findings.errors.push(`0017-E7: field-types: "${name}" is defined twice`);
+            model.fieldTypes.set(name, type);
+        }
+    }
+    resolveFieldTypes(model);
 
     return model;
 };
@@ -825,3 +902,53 @@ const record = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : value == null ? [] : [value]);
+
+/** The 0004 and 0002-flags marks of a command or query document. */
+const doorOf = (document: RawDocument): Door => {
+    const actors = annotation(document, ANNOTATION.actors);
+    return {
+        actors: actors === null ? null : names(actors),
+        access: annotation(document, ANNOTATION.access),
+        rows: annotation(document, ANNOTATION.rows),
+        refusesActingAs: annotation(document, ANNOTATION.actingAs) === 'refuse',
+        grantable: flag(annotation(document, ANNOTATION.grantable)) !== false,
+        needsConfirmed: flag(annotation(document, ANNOTATION.needsConfirmed)) === true,
+        when: annotation(document, ANNOTATION.when),
+    };
+};
+
+/** The register command of own sign-in (0004 section 10), or null. */
+const signInOf = (document: RawDocument, data: Schema): SignInRegister | null => {
+    if (annotation(document, ANNOTATION.signIn) !== 'register') return null;
+    const marked = (mark: string) => data.fields.find((f) => f.signIn === mark)?.name ?? null;
+
+    return {
+        actors: names(annotation(document, ANNOTATION.signInActors)),
+        name: marked('name'),
+        password: marked('password'),
+        tenant: marked('tenant'),
+        actorsField: marked('actors'),
+    };
+};
+
+/** The command's own store, else the domain's; `local` for a command with files and no store (0012 §1). */
+const storeOf = (document: RawDocument, data: Schema, domain: UploadStore | null): UploadStore | null => {
+    const own = annotation(document, ANNOTATION.uploadStore);
+    if ((UPLOAD_STORES as (string | null)[]).includes(own)) return own as UploadStore;
+    return domain ?? (data.fields.some((f) => f.upload !== null) ? 'local' : null);
+};
+
+/** Sets `fieldType` on every typed property of state, commands, events and read models, nested ones too. */
+const resolveFieldTypes = (model: Model): void => {
+    const visit = (field: Field): void => {
+        field.fieldType = resolveFieldType(field.schema, model.fieldTypes);
+        field.nested.forEach(visit);
+        if (field.element !== null) visit(field.element);
+    };
+    for (const aggregate of model.aggregates()) {
+        aggregate.state.fields.forEach(visit);
+        aggregate.commands.forEach((c) => c.data.fields.forEach(visit));
+        aggregate.events.forEach((e) => e.data.fields.forEach(visit));
+    }
+    for (const context of model.boundedContexts) context.readModels.forEach((r) => r.columns.fields.forEach(visit));
+};

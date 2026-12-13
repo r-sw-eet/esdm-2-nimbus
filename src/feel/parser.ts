@@ -42,7 +42,7 @@ const range = (value: FeelNode, low: FeelNode, high: FeelNode): FeelNode => ({
  * discriminated-union AST. Precedence: or < and < comparison < primary.
  *
  * Supported: comparisons (= != < <= > >=), and/or/not(...), membership
- * (x in [a, b]), parentheses, string/number/boolean literals, identifiers
+ * (x in [a, b], x in <list expression>), parentheses, string/number/boolean literals, identifiers
  * (field references) and the niladic functions today()/now().
  */
 export const parseFeel = (source: string): FeelNode => {
@@ -261,8 +261,19 @@ class Parser {
         return args;
     }
 
-    /** `x in [a, b]` stays a membership test; `x in [1..10]` desugars to a range. */
+    /**
+     * `x in [a, b]` stays a membership test; `x in [1..10]` desugars to a range; `x in <list expression>` desugars
+     * to `list contains(<list expression>, x)`, so no compiler needs to know it.
+     */
     private parseMembership(left: FeelNode): FeelNode {
+        if (!this.at('[')) {
+            const list = this.parsePostfix();
+            // A literal is never a list: `a in 1` stays the syntax error it was before.
+            if (['num', 'str', 'bool', 'null', 'neg'].includes(list.t)) {
+                throw new FeelError('Expected a list after "in", got a literal');
+            }
+            return { t: 'call', fn: 'list contains', args: [list, left] };
+        }
         this.eat('[');
         if (this.at(']')) {
             this.eat(']');

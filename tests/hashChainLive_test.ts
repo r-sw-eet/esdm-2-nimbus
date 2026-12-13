@@ -11,14 +11,14 @@ const own = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_
 const getSql = () => own;
 await boot();
 const sql = getSql();
-for (let n = 1; n <= 8; n++) await append('library.loan.hold-placed', '/loan/l' + n, { id: 'l' + n, heldFor: 'r' + n }, { causationid: 'cause-' + n });
+for (let n = 1; n <= 8; n++) await append('library.loan.hold-placed', '/loan/l' + n, { id: 'l' + n, heldFor: 'r' + n }, { causationid: 'cause-' + n, caller: { subject: 'u' + n, tenant: 't' } });
 await sql.unsafe('CREATE TABLE kept AS SELECT * FROM eventstore');
 const fresh = () => sql.unsafe(\`
     ALTER TABLE eventstore DISABLE TRIGGER USER;
     DELETE FROM eventstore;
-    INSERT INTO eventstore (id, aggregate, aggregate_id, playhead, event, source, correlation_id, payload, recorded_on, predecessor_hash, hash, causation_id, hash_version)
+    INSERT INTO eventstore (id, aggregate, aggregate_id, playhead, event, source, correlation_id, payload, recorded_on, predecessor_hash, hash, causation_id, hash_version, specversion, datacontenttype, traceparent, tracestate, caller)
         OVERRIDING SYSTEM VALUE
-        SELECT id, aggregate, aggregate_id, playhead, event, source, correlation_id, payload, recorded_on, predecessor_hash, hash, causation_id, hash_version FROM kept;
+        SELECT id, aggregate, aggregate_id, playhead, event, source, correlation_id, payload, recorded_on, predecessor_hash, hash, causation_id, hash_version, specversion, datacontenttype, traceparent, tracestate, caller FROM kept;
     ALTER TABLE eventstore ENABLE TRIGGER USER;\`);
 const verified = async (...statements) => {
     await fresh();
@@ -33,7 +33,7 @@ live('an untouched store verifies', POSTGRES, async (app) => {
     const got = await app.ask(`${EIGHT}
 const full = await verified();
 const rows = await sql.unsafe('SELECT predecessor_hash, hash, hash_version FROM eventstore ORDER BY id');
-const linked = rows.every((r, i) => r.predecessor_hash === (i === 0 ? '0'.repeat(64) : rows[i - 1].hash) && /^[0-9a-f]{64}$/.test(r.hash) && r.hash_version === 1);
+const linked = rows.every((r, i) => r.predecessor_hash === (i === 0 ? '0'.repeat(64) : rows[i - 1].hash) && /^esdb:hash:v2:[0-9a-f]{64}$/.test(r.hash) && r.hash_version === 2);
 await sql.unsafe('DELETE FROM eventstore');
 const { code, answer } = await ops('verify');
 return { full, linked, none: [code, answer] };`);
@@ -44,12 +44,21 @@ return { full, linked, none: [code, answer] };`);
     });
 });
 
+// The fields that formula version 2 covers (0003 section 4); correlation, causation and caller sit in its data.
 const CHANGES = [
     "aggregate_id = 'other'",
     "event = 'library.loan.loan-opened'",
     "source = 'https://other'",
     'correlation_id = NULL',
+    "correlation_id = 'other'",
     'causation_id = NULL',
+    "causation_id = 'other'",
+    'caller = NULL',
+    `caller = '{"subject": "other", "tenant": "t"}'`,
+    "specversion = '1.1'",
+    "datacontenttype = 'text/plain'",
+    "traceparent = '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01'",
+    "tracestate = 'k=v'",
     `payload = '{"id": "l4", "heldFor": "other"}'`,
     "recorded_on = recorded_on + interval '1 microsecond'",
     "hash = repeat('a', 64)",
@@ -93,7 +102,7 @@ live('a reset version names its row', POSTGRES, async (app) => {
     const got = await app.ask(`${EIGHT}
 return [
     await verified('UPDATE eventstore SET hash_version = NULL WHERE id = 4'),
-    await verified('UPDATE eventstore SET hash_version = 2 WHERE id = 4'),
+    await verified('UPDATE eventstore SET hash_version = 1 WHERE id = 4'),
 ];`);
     assertEquals(got, Array(2).fill([1, { intact: false, brokenAt: '4', checked: 8, unchecked: 0 }]));
 });
@@ -193,8 +202,10 @@ connect();
 const sql = getSql();
 await sql.unsafe(input);
 const old = () => sql.unsafe('SELECT to_jsonb(e) AS row FROM eventstore e WHERE id <= 3 ORDER BY id').then((all) => all.map(({ row }) => {
-    const { hash_version, causation_id, hash, predecessor_hash, ...rest } = row;
-    return { hash_version: hash_version ?? null, hash: hash ?? null, predecessor_hash: predecessor_hash ?? null, causation_id: causation_id ?? null, ...rest };
+    const { hash_version, causation_id, hash, predecessor_hash, specversion, datacontenttype, traceparent, tracestate, caller, ...rest } = row;
+    return { hash_version: hash_version ?? null, hash: hash ?? null, predecessor_hash: predecessor_hash ?? null, causation_id: causation_id ?? null,
+        specversion: specversion ?? null, datacontenttype: datacontenttype ?? null, traceparent: traceparent ?? null, tracestate: tracestate ?? null,
+        caller: caller ?? null, ...rest };
 }));
 const before = JSON.stringify(await old());
 await boot();
@@ -209,7 +220,7 @@ return { code, answer, same: JSON.stringify(await old()) === before, versions: r
             code: 0,
             answer: { intact: true, brokenAt: null, checked: 2, unchecked: 3 },
             same: true,
-            versions: [null, null, null, 1, 1],
+            versions: [null, null, null, 2, 2],
             third: hashed ? 'eccbc87e4b5ce2fe28308fd9f2a7baf3' : null,
             link: hashed ? 'eccbc87e4b5ce2fe28308fd9f2a7baf3' : '0'.repeat(64),
         });

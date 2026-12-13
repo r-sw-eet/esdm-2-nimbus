@@ -5,6 +5,25 @@
  * touch raw YAML.
  */
 
+import type { NamedFieldType, ResolvedFieldType } from './fieldTypes.ts';
+import {
+    customFieldsOf,
+    type CustomFieldsSpec,
+    DATA_CLASSES,
+    type DataClass,
+    markOf,
+    propertyAnnotations,
+    SECRET_KINDS,
+    type SecretKind,
+    SIGN_IN_MARKS,
+    type SignInMark,
+    uploadOf,
+    type UploadSpec,
+    type UploadStore,
+} from './marks.ts';
+
+export type { CustomFieldsSpec, DataClass, SecretKind, SignInMark, UploadSpec, UploadStore };
+
 /**
  * Aggregate-lifecycle role of a command/event. ESDM is descriptive and does not
  * encode this, so it is derived from a `esdm-extensions.io/lifecycle` annotation,
@@ -101,8 +120,11 @@ export class Field {
         readonly schema: Record<string, unknown> = {},
     ) {}
 
+    /** The 0017 type after R15-56, set by the model factory; null without `x-field-type` or for an unknown one. */
+    fieldType: ResolvedFieldType | null = null;
+
     withIdentity(isIdentity: boolean): Field {
-        return new Field(
+        const copy = new Field(
             this.name,
             this.jsonType,
             this.required,
@@ -113,6 +135,51 @@ export class Field {
             this.element,
             this.schema,
         );
+        copy.fieldType = this.fieldType;
+        return copy;
+    }
+
+    /** 0003 `x-data-class`; null when unmarked or not one of the three (the lint names it). */
+    get dataClass(): DataClass | null {
+        const mark = markOf(this.schema, 'x-data-class');
+        return (DATA_CLASSES as (string | null)[]).includes(mark) ? mark as DataClass : null;
+    }
+
+    /** 0003 `x-secret` of a secret field. */
+    get secretKind(): SecretKind | null {
+        const mark = markOf(this.schema, 'x-secret');
+        return (SECRET_KINDS as (string | null)[]).includes(mark) ? mark as SecretKind : null;
+    }
+
+    /** 0003 `x-data-subject`: the field holding the id of the person a personal value belongs to. */
+    get dataSubject(): string | null {
+        return markOf(this.schema, 'x-data-subject');
+    }
+
+    /** 0004 section 10 `x-sign-in`. */
+    get signIn(): SignInMark | null {
+        const mark = markOf(this.schema, 'x-sign-in');
+        return (SIGN_IN_MARKS as (string | null)[]).includes(mark) ? mark as SignInMark : null;
+    }
+
+    /** 0003 section 8 `x-custom-fields`. */
+    get customFields(): CustomFieldsSpec | null {
+        return customFieldsOf(this.schema);
+    }
+
+    /** 0012 upload, or a 0017 `file` / `image` field; only a command field turns into a file part. */
+    get upload(): UploadSpec | null {
+        return uploadOf(this.schema);
+    }
+
+    /** The raw `x-field-type`, a type of 0017 section 1 or a named type. */
+    get fieldTypeName(): string | null {
+        return markOf(this.schema, 'x-field-type');
+    }
+
+    /** The annotations under the property's own `metadata.annotations` (0012). */
+    get annotations(): Record<string, string> {
+        return propertyAnnotations(this.schema);
     }
 
     /** The field reached by `a.b`, or null when this field has no such property. */
@@ -169,6 +236,45 @@ export class Event {
     ) {}
 }
 
+/** Who may pass a command or query, and when it is switched on (0004 sections 1 to 7, 0002 flags). */
+export interface Door {
+    /** Actor names of `esdm-extensions.io/actors`; null without the annotation: public by intent (0004 W1). */
+    actors: string[] | null;
+    /** 0004 section 4: one FEEL predicate over `caller`, `data`, `state`. Commands only. */
+    access: string | null;
+    /** 0004 section 5: one FEEL predicate over `row`, `caller`. Queries only. */
+    rows: string | null;
+    /** `acting-as: refuse` (0004 section 7). */
+    refusesActingAs: boolean;
+    /** `grantable: false` keeps the door out of every custom role (0004 section 6). Default true. */
+    grantable: boolean;
+    /** `needs-confirmed: true` refuses an unconfirmed account (0004 section 10). */
+    needsConfirmed: boolean;
+    /** 0002 flags `when`: one FEEL predicate over `flags` and, on a command, `data`. */
+    when: string | null;
+}
+
+export const PUBLIC_DOOR: Door = {
+    actors: null,
+    access: null,
+    rows: null,
+    refusesActingAs: false,
+    grantable: true,
+    needsConfirmed: false,
+    when: null,
+};
+
+/** The register command of own sign-in (0004 section 10). */
+export interface SignInRegister {
+    /** `sign-in-actors`: the actors a new account gets when the command sets none. */
+    actors: string[];
+    /** The command fields by their `x-sign-in` mark; tenant and actors are optional. */
+    name: string | null;
+    password: string | null;
+    tenant: string | null;
+    actorsField: string | null;
+}
+
 export class Command {
     constructor(
         readonly name: string,
@@ -182,7 +288,21 @@ export class Command {
         readonly boundary: string | null = null,
         /** The invariants that do not stop the command while they are broken already (0002). */
         readonly allowedWhileBroken: string[] = [],
+        readonly annotations: Record<string, string> = {},
+        /** 0004 actors, access rule, acting-as mode; the 0002 flag gate. */
+        readonly door: Door = PUBLIC_DOOR,
+        /** 0004 section 10: set on the one register command of own sign-in. */
+        readonly signIn: SignInRegister | null = null,
+        /** 0003 section 7 `forget: "true"`: the generator writes the body. */
+        readonly forget: boolean = false,
+        /** 0012: the store of the command's files, from the command or else the domain; null without one. */
+        readonly uploadStore: UploadStore | null = null,
     ) {}
+
+    /** The fields that take a file part (0012, 0017 file and image). */
+    uploadFields(): Field[] {
+        return this.data.fields.filter((f) => f.upload !== null);
+    }
 
     primaryEvent(): string | null {
         return this.publishes[0] ?? null;
@@ -253,6 +373,8 @@ export class StateMachine {
 
 export class Aggregate {
     stateMachine: StateMachine | null = null;
+    /** The model the aggregate belongs to; set by the model, so a rule of the aggregate knows its callers (R15-13). */
+    owner: Model | null = null;
 
     constructor(
         readonly name: string,
@@ -322,6 +444,8 @@ export class Query {
         readonly annotations: Record<string, string> = {},
         readonly constraints: NamedRule[] = [],
         readonly result: Record<string, unknown> = {},
+        /** 0004 actors and row rule, the 0002 flag gate. */
+        readonly door: Door = PUBLIC_DOOR,
     ) {}
 
     /** A list query (0008 §1): `result.type: array`; anything else answers one row. */
@@ -364,6 +488,8 @@ export class Policy {
         /** Raw mapping (0005), from the config or the annotation; empty = the default convention. */
         readonly mapping: string = '',
         readonly constraints: NamedRule[] = [],
+        /** 0002 flags `when` over `flags` and `event`. */
+        readonly when: string | null = null,
     ) {}
 }
 
@@ -495,6 +621,8 @@ export class ProcessManager {
         readonly endsWhen: NamedRule[],
         readonly timers: PmTimer[],
         readonly reactions: PmReaction[],
+        /** 0002 flags `when` over `flags` and `state`; it and every reaction's own condition must hold. */
+        readonly when: string | null = null,
     ) {}
 }
 
@@ -524,6 +652,8 @@ export class EventHandler {
         readonly handles: EventRef[],
         readonly sideEffects: SideEffect[],
         readonly constraints: NamedRule[] = [],
+        /** 0002 flags `when` over `flags` and `event`. */
+        readonly when: string | null = null,
     ) {}
 }
 
@@ -541,6 +671,46 @@ export interface Findings {
     warnings: string[];
 }
 
+/** A core `actor` (0004 section 1); names are unique in a domain (0004 E4). */
+export class Actor {
+    constructor(
+        readonly name: string,
+        readonly boundedContext: string,
+        /** `human`, `system` or what else the model says. */
+        readonly type: string,
+    ) {}
+}
+
+/** The domain's 0004 annotations. Empty lists: no custom roles, no acting as. */
+export interface DomainAccess {
+    roleAdmins: string[];
+    actingAs: string[];
+}
+
+/** 0002 flags: the declared names and where the values come from (`options.flags`). */
+export interface FlagConfig {
+    names: string[];
+    source: 'env' | 'url';
+}
+
+/** The token config of `auth.yaml` (0004 section 2, 0011, 0004 section 10). Values may be `${ENV}` references. */
+export interface AuthConfig {
+    mode: 'key' | 'issuer' | 'issue';
+    key: string | null;
+    issuer: string | null;
+    issue: { privateKey: string; accessMinutes: number; refreshDays: number } | null;
+    audience: string;
+    /** Claim names, dotted paths allowed; defaults `sub`, `tenant`, `roles`. */
+    claims: { subject: string; tenant: string; actors: string };
+}
+
+/** The `auth.yaml` the CLI found: its path, its raw content, and the config when it is valid. */
+export interface AuthFile {
+    path: string | null;
+    raw: Record<string, unknown> | null;
+    config: AuthConfig | null;
+}
+
 export class Model {
     constructor(
         readonly domain: string,
@@ -551,13 +721,41 @@ export class Model {
         readonly processManagers: ProcessManager[] = [],
         readonly externalSystems: ExternalSystem[] = [],
         readonly eventHandlers: EventHandler[] = [],
-    ) {}
+    ) {
+        for (const context of boundedContexts) context.aggregates.forEach((aggregate) => aggregate.owner = this);
+    }
 
     /** Set by the CLI from the wiring directory; empty means no wiring files (0010). */
     wiring: Wiring = { outbound: new Map(), inbound: new Map(), errors: [], warnings: [] };
 
     /** What the factory could not resolve or does not compile, so no document is dropped without a word. */
     findings: Findings = { errors: [], warnings: [] };
+
+    /** The annotations of the domain document. */
+    annotations: Record<string, string> = {};
+    actors: Actor[] = [];
+    access: DomainAccess = { roleAdmins: [], actingAs: [] };
+    flags: FlagConfig = { names: [], source: 'env' };
+    /** 0012 `upload-store` of the domain document. */
+    uploadStore: UploadStore | null = null;
+    /** 0017 named types of `<domain>.fieldtypes.yaml`. */
+    fieldTypes: Map<string, NamedFieldType> = new Map();
+    /** Set by the CLI from `auth.yaml` beside the model (0004, 0011). */
+    auth: AuthFile = { path: null, raw: null, config: null };
+
+    actor(name: string): Actor | null {
+        return this.actors.find((a) => a.name === name) ?? null;
+    }
+
+    /** Every command and query with its door, in model order. */
+    doors(): ({ kind: 'command'; command: Command; aggregate: Aggregate } | { kind: 'query'; query: Query })[] {
+        return [
+            ...this.aggregates().flatMap((aggregate) =>
+                aggregate.commands.map((command) => ({ kind: 'command' as const, command, aggregate }))
+            ),
+            ...this.boundedContexts.flatMap((c) => c.queries.map((query) => ({ kind: 'query' as const, query }))),
+        ];
+    }
 
     aggregate(boundedContext: string, name: string): Aggregate | null {
         for (const context of this.boundedContexts) {
