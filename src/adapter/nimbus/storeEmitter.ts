@@ -1,7 +1,8 @@
 // The store side of 0003 data classes: which events carry personal, secret or custom field values, and what that
 // changes in the emitted store (a PostgreSQL beside EventSourcingDB, the split before the append).
 
-import type { Model } from '../../model/types.ts';
+import { planBoundary } from '../../model/boundaryPlan.ts';
+import type { Field, Model } from '../../model/types.ts';
 import { snake } from '../../support/str.ts';
 import { hasUploads } from './doorEmitter.ts';
 import { q } from './quote.ts';
@@ -13,11 +14,35 @@ export interface EventMarks {
     secrets: Record<string, 'hash' | 'encrypt'>;
     custom: string | null;
     forget: boolean;
+    /** Personal fields a boundary compares, each with how its value is compared (R15-59). */
+    lookup: Record<string, LookupKind>;
 }
+
+export type LookupKind = 'email' | 'text';
+
+/** An e-mail field ignores case in a lookup; every other value is compared as it is, after NFC. */
+export const lookupKind = (field: Field): LookupKind =>
+    field.fieldType?.base === 'email' || field.schema.format === 'email' ? 'email' : 'text';
+
+/** Per event type the personal fields a 0007 boundary compares: their values get a keyed hash (R15-59). */
+export const lookupFields = (model: Model): Map<string, Record<string, LookupKind>> => {
+    const out = new Map<string, Record<string, LookupKind>>();
+    for (const boundary of model.boundaries) {
+        for (const consult of planBoundary(boundary, model).plan?.consults ?? []) {
+            for (const comparison of consult.conjuncts.flat()) {
+                const field = consult.event.data.field(comparison.field);
+                if (field?.dataClass !== 'personal') continue;
+                out.set(consult.event.type, { ...out.get(consult.event.type), [field.name]: lookupKind(field) });
+            }
+        }
+    }
+    return out;
+};
 
 /** Every event type with a personal, secret or custom field, or published by a `forget` command. */
 export const eventMarks = (model: Model): Map<string, EventMarks> => {
     const marks = new Map<string, EventMarks>();
+    const lookups = lookupFields(model);
     for (const aggregate of model.aggregates()) {
         const forgetting = new Set(aggregate.commands.filter((c) => c.forget).flatMap((c) => c.publishes));
         for (const event of aggregate.events) {
@@ -32,6 +57,7 @@ export const eventMarks = (model: Model): Map<string, EventMarks> => {
                 ),
                 custom: fields.find((f) => f.customFields !== null)?.name ?? null,
                 forget: forgetting.has(event.name),
+                lookup: lookups.get(event.type) ?? {},
             };
             const used = Object.keys(mark.personal).length + Object.keys(mark.secrets).length > 0 ||
                 mark.custom !== null || mark.forget;
@@ -62,9 +88,26 @@ const signsIn = (model: Model): boolean => model.aggregates().some((a) => a.comm
 /** Section D: the app needs PostgreSQL beside EventSourcingDB, and the store splits before it appends. */
 export const needsPersonalStore = (model: Model): boolean => eventMarks(model).size > 0 || signsIn(model);
 
-/** An `encrypt` secret needs SECRETS_KEY (R15-34). */
+/** An `encrypt` secret needs SECRETS_KEY (R15-34), and so does the keyed hash of a looked-up value (R15-59). */
 export const needsSecretsKey = (model: Model): boolean =>
-    [...eventMarks(model).values()].some((m) => Object.values(m.secrets).includes('encrypt'));
+    [...eventMarks(model).values()].some((m) =>
+        Object.values(m.secrets).includes('encrypt') || Object.keys(m.lookup).length > 0
+    );
+
+/** The secret that holds the sign-in password (R15-62): the register command's aggregate and event field. */
+export const passwordSecret = (model: Model): { aggregate: string; field: string } | null => {
+    for (const aggregate of model.aggregates()) {
+        for (const command of aggregate.commands) {
+            if (command.signIn?.password == null) continue;
+            for (const event of aggregate.events.filter((e) => command.publishes.includes(e.name))) {
+                const field = event.data.fields.find((f) => f.signIn === 'password') ??
+                    event.data.field(command.signIn.password);
+                if (field?.dataClass === 'secret') return { aggregate: aggregate.name, field: field.name };
+            }
+        }
+    }
+    return null;
+};
 
 /** The emitted `src/eventstore/classes.ts`. */
 export const classesTs = (model: Model): string => {
@@ -75,13 +118,14 @@ export const classesTs = (model: Model): string => {
         personal: ${json(m.personal)},
         secrets: ${json(m.secrets)},
         custom: ${m.custom === null ? 'null' : q(m.custom)},
-        forget: ${m.forget},
+        forget: ${m.forget},${Object.keys(m.lookup).length === 0 ? '' : `\n        lookup: ${json(m.lookup)},`}
     },`
     );
     const tables = [...customTables(model)].sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([aggregate, list]) => `    ${q(aggregate)}: ${json(list)},`);
     const signIn = signsIn(model);
     const files = hasUploads(model);
+    const password = passwordSecret(model);
     const forget = [
         ...(signIn ? ['    await prepareSignInStore();', '    await forgetAccount(subject);'] : []),
         ...(files ? ['    await forgetFiles(subject);'] : []),
@@ -103,8 +147,13 @@ export const CUSTOM_TABLES: Record<string, string[]> = {
 ${tables.join('\n')}
 };
 
-/** Whether a secret is kept with \`x-secret: encrypt\`: the app then does not start without SECRETS_KEY. */
+/** Whether SECRETS_KEY is needed: a secret kept with \`x-secret: encrypt\`, or a boundary over a personal field. */
 export const NEEDS_SECRETS_KEY = ${needsSecretsKey(model)};
+
+/** The secret that owns the sign-in password hash: \`<aggregate>/<account>/<field>\` in \`secrets\`. */
+export const SIGN_IN_PASSWORD: { aggregate: string; field: string } | null = ${
+        password === null ? 'null' : `{ aggregate: ${q(password.aggregate)}, field: ${q(password.field)} }`
+    };
 
 /** Outside the event store a forgotten id loses its sign-in account, sessions and tokens, and its files (0012). */
 export const FORGET_SUBJECT: ((subject: string) => Promise<void>) | null = ${

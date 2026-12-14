@@ -37,8 +37,10 @@ export * from './raw.ts';
 export {
     chainOf,
     eraseCustomField,
+    passwordHash,
     secret,
     setCustomFieldHooks,
+    setPassword,
     sweepRetention,
     verifySecret,
 } from './personalStore.ts';
@@ -47,6 +49,7 @@ export {
 export const OUTBOX_GRACE_MS = 5_000;
 const RELAY_EVERY_MS = 1_000;
 const BUSY = 'ES423';
+const CONFLICT = 'ES409';
 
 const pgUrl = (): string => {
     const url = process.env.PG_URL;
@@ -88,10 +91,13 @@ type Outbox = {
 /** Step 1: the personal rows and the outbox row in one transaction; an open row of the same subject goes first. */
 const openOutbox = async (id: string, write: Write, preconditions: Precondition[]): Promise<void> => {
     const trace = traced();
+    const checks = preconditions.flatMap((p) => p.type === 'isLookupUnchanged' ? p.payload.checks : []);
     const item = {
         id,
         subjects: write.subjects,
         personal: write.personal.map((row) => ({ ...row, ...trace })),
+        lookups: write.lookups,
+        checks,
         event: {
             write: { events: write.events, preconditions },
             secrets: write.secrets,
@@ -105,6 +111,9 @@ const openOutbox = async (id: string, write: Write, preconditions: Precondition[
             await pg((sql) => sql`SELECT outbox_open_v1(${jsonb(sql, item)}::jsonb)::text`);
             return;
         } catch (error) {
+            if ((error as { code?: unknown }).code === CONFLICT) {
+                throw new StoreFailure('conflict', 'a consistency boundary over a personal value moved on');
+            }
             if ((error as { code?: unknown }).code !== BUSY) throw error;
             if (performance.now() + wait > until) {
                 throw new StoreFailure('unreachable', 'an earlier write of the same data subject is still open');

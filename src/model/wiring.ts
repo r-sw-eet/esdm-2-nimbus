@@ -1,5 +1,6 @@
 import { commonScope, FeelError, type FeelNode, type FeelScope, readFeel, scopeOf } from '../feel/feel.ts';
 import { parseMapping } from './documentLoader.ts';
+import { wiringFindings } from './nameGate.ts';
 import { parseContext } from './pmPlan.ts';
 import { compiledRules } from './rules.ts';
 import { type Aggregate, type Command, CommandRef, type Findings, type Model, type Wiring } from './types.ts';
@@ -89,6 +90,7 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
     }
     if (dir === null && explicit !== null) throw new Error(`the wiring folder "${explicit}" does not exist`);
     if (dir === null) return wiring;
+    const refused: string[] = [];
     const walk = async (path: string, rel: string): Promise<void> => {
         // Listing order is the file system's; the plan must not depend on it.
         const entries: Deno.DirEntry[] = [];
@@ -111,8 +113,14 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
                 wiring.warnings.push(`0010 W6: wiring ${relPath}: not named <system>.yaml, the file is not read`);
                 continue;
             }
-            const doc = parseMapping(await Deno.readTextFile(full), `external-systems/${relPath}`);
+            const file = `external-systems/${relPath}`;
+            const doc = parseMapping(await Deno.readTextFile(full), file);
             const system = String(doc['system'] ?? entry.name.replace(/\.ya?ml$/, ''));
+            // R15-68: these names and texts become code, keys and paths; this runs with or without the lint.
+            for (const finding of wiringFindings({ ...doc, system }, file, parts[0] as 'outbound' | 'inbound')) {
+                // A coded finding stops generate through the 0010 lint, which also runs with --skip-lint.
+                (/^0010 E\d+: /.test(finding) ? wiring.errors : refused).push(finding);
+            }
             const side = parts[0] === 'outbound' ? wiring.outbound : wiring.inbound;
             if (side.has(system)) {
                 wiring.errors.push(`0010 E5: a second ${parts[0]} file for ${system}`);
@@ -122,6 +130,7 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
         }
     };
     await walk(dir, '');
+    if (refused.length > 0) throw new Error(refused.join('\n'));
     return wiring;
 };
 

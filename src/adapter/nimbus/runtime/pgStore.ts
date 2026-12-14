@@ -30,9 +30,12 @@ export type Precondition = {
     type: 'isSubjectPristine' | 'isSubjectPopulated' | 'isSubjectOnPlayhead' | 'isInstanceUnchangedSince';
     subject: string;
     playhead?: number;
-    clauses?: { type: string; data: Record<string, unknown> }[];
+    clauses?: Clause[];
     position?: number;
 };
+
+/** The events of one type whose payload holds `data`; `personal` names, per field, the hash in `personal_lookup`. */
+export type Clause = { type: string; data: Record<string, unknown>; personal?: Record<string, string> };
 
 export const isSubjectPristine = (subject: string): Precondition => {
     return { type: 'isSubjectPristine', subject };
@@ -49,7 +52,7 @@ export const isSubjectOnPlayhead = (subject: string, playhead: number): Precondi
 
 /** No event of a 0007 boundary instance was appended after `position`, the head its check read. */
 export const isInstanceUnchangedSince = (
-    clauses: { type: string; data: Record<string, unknown> }[],
+    clauses: Clause[],
     position: number,
 ): Precondition => {
     return { type: 'isInstanceUnchangedSince', subject: '', clauses, position };
@@ -101,6 +104,8 @@ export type Trace = { traceparent?: string; tracestate?: string };
 
 /** One personal value set of an event (`event` is its index in the write), on the chain of `subject` (0003). */
 export type PersonalRow = { event: number; subject: string; type: string; source: string; data: unknown };
+/** The keyed hash of a personal value a boundary compares (R15-59), erased with the chain of `subject`. */
+export type LookupRow = { event: number; scope: string; hash: string; subject: string };
 /** A secret as stored: the hash, or the encrypted value with its nonce (R15-34). */
 export type SealedSecret = { key: string; kind: 'hash' | 'encrypt'; value: string; nonce: string | null };
 /** A chain to delete, with the custom field index tables that hold its rows. */
@@ -109,6 +114,7 @@ export type Erasure = { subject: string; tables: string[] };
 /** What one write stores beside its events, in the same transaction. */
 export type AppendExtra = {
     personal?: PersonalRow[];
+    lookups?: LookupRow[];
     secrets?: SealedSecret[];
     forget?: Erasure[];
     erase?: Erasure[];
@@ -141,6 +147,7 @@ const appendItem = (item: QueuedAppend) => ({
     })),
     events: appendRows(item.events, item.extra.trace),
     personal: (item.extra.personal ?? []).map((row) => ({ ...row, ...item.extra.trace })),
+    lookups: item.extra.lookups ?? [],
     secrets: item.extra.secrets ?? [],
     forget: item.extra.forget ?? [],
     erase: item.extra.erase ?? [],
@@ -525,16 +532,28 @@ export async function* observe(
 
 /** M1 query (0007): the events of the given types whose payload holds the given fields, oldest first. */
 export const query = async (
-    clauses: readonly { type: string; data: Record<string, unknown> }[],
-): Promise<{ type: string; data: Record<string, unknown> }[]> => {
+    clauses: readonly Clause[],
+): Promise<{ id: string; type: string; data: Record<string, unknown> }[]> => {
     if (clauses.length === 0) return [];
     const rows = await read((sql) => {
         const where = clauses
-            .map((clause) => sql`(event = ${clause.type} AND payload @> ${jsonb(sql, clause.data)})`)
+            .map((clause) => {
+                const looked = Object.entries(clause.personal ?? {}).map(([field, hash]) =>
+                    sql` AND EXISTS (SELECT 1 FROM personal_lookup l WHERE l.event_id = eventstore.id::text
+                        AND l.scope = ${clause.type + '/' + field} AND l.hash = ${hash})`
+                );
+                return sql`(event = ${clause.type} AND payload @> ${jsonb(sql, clause.data)}${
+                    looked.reduce((a, b) => sql`${a}${b}`, sql``)
+                })`;
+            })
             .reduce((a, b) => sql`${a} OR ${b}`);
-        return sql`SELECT event, payload FROM eventstore WHERE ${where} ORDER BY id`;
+        return sql`SELECT id, event, payload FROM eventstore WHERE ${where} ORDER BY id`;
     });
-    return rows.map((row) => ({ type: String(row.event), data: row.payload as Record<string, unknown> }));
+    return rows.map((row) => ({
+        id: String(row.id),
+        type: String(row.event),
+        data: row.payload as Record<string, unknown>,
+    }));
 };
 
 /** M1 head: the position of the newest event, null for an empty store. */

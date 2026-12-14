@@ -56,7 +56,9 @@ schema:
   type: object
   properties:
     id: { type: string }
-    logo: { type: string }
+    logo:
+      type: string
+      metadata: { annotations: { esdm-extensions.io/file: "true" } }
   required: [id, logo]
 projections:
   - boundedContext: listing

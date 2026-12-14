@@ -146,7 +146,7 @@ schema:
     tags: { type: array }
     partner: { type: string }
     owner: { type: string }
-    logo: { type: string }
+    logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
     where: { type: object }
     customFields: { type: object, x-custom-fields: { endEvents: [] } }
   required: [id]

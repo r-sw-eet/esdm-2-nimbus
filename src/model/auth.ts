@@ -1,4 +1,5 @@
 import { parseMapping } from './documentLoader.ts';
+import { authFindings } from './nameGate.ts';
 import type { AuthConfig, AuthFile, Findings } from './types.ts';
 
 // `auth.yaml` (0004 section 2, 0011, 0004 section 10): where it is found, what it holds, and the lint of
@@ -42,6 +43,9 @@ export const loadAuth = async (modelDir: string, explicit: string | null): Promi
         path = found[0];
     }
     const raw = parseMapping(await Deno.readTextFile(path), AUTH_FILE);
+    // R15-68: env names and claim paths reach the app's config and keys; this runs with or without the lint.
+    const refused = authFindings(raw, AUTH_FILE);
+    if (refused.length > 0) throw new Error(refused.join('\n'));
 
     return { path, raw, config: readAuth(raw).config };
 };

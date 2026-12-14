@@ -1,4 +1,5 @@
 import { parse } from '@std/yaml';
+import { nameFindings } from './nameGate.ts';
 
 export type RawDocument = Record<string, unknown>;
 
@@ -40,12 +41,18 @@ export const loadDirectory = async (directory: string): Promise<RawDocument[]> =
     files.sort();
 
     const documents: RawDocument[] = [];
+    const refused: string[] = [];
     for (const file of files) {
         for (const raw of splitDocuments(await Deno.readTextFile(file))) {
-            const document = parseMapping(raw, file.slice(directory.length + 1));
-            if (Object.keys(document).length > 0) documents.push(document);
+            const relative = file.slice(directory.length + 1);
+            const document = parseMapping(raw, relative);
+            if (Object.keys(document).length === 0) continue;
+            // R15-68: names become code, keys and paths; this runs with or without the external lint.
+            refused.push(...nameFindings(document, relative));
+            documents.push(document);
         }
     }
+    if (refused.length > 0) throw new Error(refused.join('\n'));
 
     return documents;
 };

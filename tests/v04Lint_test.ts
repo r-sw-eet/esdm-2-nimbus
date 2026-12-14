@@ -442,6 +442,7 @@ const CASES: {
         ]],
     },
     { code: '0004-W2', edits: [['    esdm-extensions.io/rows: row.id = caller.tenant\n', '']] },
+    { code: '0004-W3', edits: [['    esdm-extensions.io/sign-in: register\n', '']] },
     // 0011
     {
         code: '0011-E1',
@@ -471,6 +472,35 @@ const CASES: {
     { code: '0012-E5', edits: [['esdm-extensions.io/upload-max: 2MB', 'esdm-extensions.io/upload-max: 2GB']] },
     { code: '0012-E6', what: 'minio', edits: [['upload-store: local', 'upload-store: minio']] },
     { code: '0012-E6', what: 's3', edits: [['upload-store: local', 'upload-store: s3']] },
+    {
+        code: '0012-E7',
+        edits: [[
+            '    status: { type: string }\n  required: [id, status]\nprojections:\n',
+            '    status: { type: string }\n    logo: { type: string }\n  required: [id, status]\nprojections:\n' +
+            '  - { boundedContext: sales, aggregate: account, event: profile-changed, rule: Set the logo. }\n',
+        ]],
+    },
+    {
+        code: '0012-E8',
+        edits: [[
+            '    status: { type: string }\n  required: [id, status]',
+            '    status: { type: string }\n    logo: { type: integer, metadata: { annotations: { esdm-extensions.io/file: "true" } } }\n  required: [id, status]',
+        ]],
+    },
+    {
+        code: '0012-E9',
+        edits: [
+            [
+                '    esdm-extensions.io/lifecycle: mutate\n    esdm-extensions.io/actors: admin, agent',
+                '    esdm-extensions.io/lifecycle: create\n    esdm-extensions.io/actors: admin, agent',
+            ],
+            ['    id: { type: string }\n    stars: { type: integer }\n', '    stars: { type: integer }\n'],
+            [
+                '          esdm-extensions.io/upload-max: 2MB\n  required: [id]',
+                '          esdm-extensions.io/upload-max: 2MB\n      x-data-class: personal\n  required: []',
+            ],
+        ],
+    },
     { code: '0012-W1', edits: [['          esdm-extensions.io/upload-max: 2MB\n', '']] },
     { code: '0012-W2', edits: [['esdm-extensions.io/upload: image', 'esdm-extensions.io/upload: any']] },
     // 0017

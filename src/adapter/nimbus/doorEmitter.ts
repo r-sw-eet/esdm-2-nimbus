@@ -1,6 +1,7 @@
 import { parseFeel } from '../../feel/feel.ts';
 import type { Aggregate, BoundedContext, Command, Door, Field, Model, Query, ReadModel } from '../../model/types.ts';
 import { valueRules } from '../../model/valueRules.ts';
+import { holdsFile } from '../../model/marks.ts';
 import { camel, snake, studly } from '../../support/str.ts';
 import { GeneratedProject } from '../adapter.ts';
 import { relImport, ROW_HELPERS, rowRuleExpression } from './queryEmitter.ts';
@@ -152,6 +153,7 @@ const uploadsConst = (aggregate: Aggregate, command: Command): string[] => {
     uploadStoreOf(command);
     const personal = command.uploadFields().find((f) => f.dataClass === 'personal') ?? null;
     const subject = personal === null ? null : personal.dataSubject ?? aggregate.identityField;
+    const mint = personal !== null && personal.dataSubject === null && command.lifecycle === 'create';
     return [
         'const ' + snake(command.name).toUpperCase() + '_UPLOADS: UploadSpec = {',
         '    fields: {',
@@ -162,6 +164,7 @@ const uploadsConst = (aggregate: Aggregate, command: Command): string[] => {
         ),
         '    },',
         '    subject: ' + (subject === null ? 'null' : q(camel(subject))) + ',',
+        ...(mint ? ['    mint: true,'] : []),
         '};',
         '',
     ];
@@ -294,7 +297,7 @@ export function emitCommandHttp(
                     ', data, sniffedFiles);',
             );
         }
-        if (isRegister) lines.push('    const reservation = await reserveName(REGISTER, data);');
+        if (isRegister) lines.push('    const reservation = await reserveName(REGISTER, data, c);');
         lines.push('    const correlationId = getCorrelationId(c);');
         lines.push('');
         lines.push('    const command = createCommand<' + cmdClass + 'Command>({');
@@ -418,20 +421,16 @@ export function emitQueryHttp(
 
 export const FILE_ROUTES_PATH = 'src/files.ts';
 
-/** The columns of a read model that may hold a file id: those named like an upload field of the model. */
-const fileColumns = (model: Model, readModel: ReadModel): string[] => {
-    const uploads = new Set(
-        model.aggregates().flatMap((a) => a.commands.flatMap((c) => c.uploadFields())).map((f) => f.name),
-    );
-    return readModel.columns.fields.filter((column) => uploads.has(column.name)).map((column) => camel(column.name));
-};
+/** The columns of a read model marked as holding a file id (R15-65). */
+const fileColumns = (readModel: ReadModel): string[] =>
+    readModel.columns.fields.filter((column) => holdsFile(column.schema)).map((column) => camel(column.name));
 
 /** The emitted `src/files.ts`: GET /files/<id> with the queries that may show a file (R15-50). */
 export function filesTs(adapter: NimbusEventSourcingDbAdapter, model: Model): string {
     const readers: string[] = [];
     for (const context of model.boundedContexts) {
         for (const [query, readModel] of adapter.resolvableQueries(context)) {
-            const fields = fileColumns(model, readModel);
+            const fields = fileColumns(readModel);
             if (fields.length === 0) continue;
             const rows = query.door.rows === null ? null : rowRuleExpression(query.door.rows, readModel);
             readers.push(

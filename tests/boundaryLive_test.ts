@@ -34,10 +34,10 @@ let id = 0;
 const guarded = async (email, before) => {
     const event = { source: 'https://it', subject: '/user/g' + ++id, type: 'accounts.user.registered', correlationid: 'c', data: { id: 'g' + id, email, name: 'G', status: 'active' } };
     const at = await head();
-    const precondition = await guard(plan([event]), () => {});
+    const preconditions = await guard(plan([event]), () => {});
     await before();
     try {
-        await append(event.type, event.subject, event.data, {}, [precondition]);
+        await append(event.type, event.subject, event.data, {}, preconditions);
         return [at, 'stored'];
     } catch (error) {
         return [at, lostRace(error) ? 'lost race' : String(error)];

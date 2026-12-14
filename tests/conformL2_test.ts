@@ -406,7 +406,7 @@ Deno.test('nimbus-postgres: a 0007 boundary write checks outside the append lock
     const store = files.get('src/write/boundaryStore.ts')!;
     assertEquals(store.includes('async (tx)'), false, 'no guard callback inside the append transaction');
     assertEquals(store.includes('pg_advisory'), false);
-    assertStringIncludes(store, 'return isInstanceUnchangedSince(clauses, position);');
+    assertStringIncludes(store, 'return [isInstanceUnchangedSince(clauses, position)];');
     assertStringIncludes(store, 'await writeEvents(events, [...preconditions, ...checks]);');
     const db = files.get('src/eventstore/db.ts')!;
     assertStringIncludes(db, "IF p->>'type' = 'isInstanceUnchangedSince' THEN");

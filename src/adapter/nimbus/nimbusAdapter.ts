@@ -17,7 +17,13 @@ import { FEEL_PATH } from './feelTs.ts';
 import { modulesJson } from './modulesJson.ts';
 import { derivedDefinition, RUNTIME_PATH, runtimeSource } from './queryEmitter.ts';
 import { type BoundaryPlan, planBoundary } from '../../model/boundaryPlan.ts';
-import { BOUNDARIES_PATH, boundariesModule, BOUNDARY_STORE_PATH, esdbBoundaryStore } from './boundaryEmitter.ts';
+import {
+    BOUNDARIES_PATH,
+    boundariesModule,
+    BOUNDARY_STORE_PATH,
+    comparesPersonal,
+    esdbBoundaryStore,
+} from './boundaryEmitter.ts';
 import { planProcessManager, type PmPlan } from '../../model/pmPlan.ts';
 import { PM_CORE_PATH, PM_ENGINE_PATH, pmCoreSource, pmDefinition, pmEngine, pmWhen, pmWhens } from './pmEmitter.ts';
 import { emitSystem } from './systemEmitter.ts';
@@ -56,7 +62,7 @@ import {
 } from './storeEmitter.ts';
 import { defaultLiteral } from './types.ts';
 import { COMPOSE_HEALTH_CADENCE, emitBootstrap, emitDev, emitRouters, ESDB_LOCAL_TOKEN } from './appEmitter.ts';
-import { emitCommandHttp, emitQueryHttp } from './doorEmitter.ts';
+import { emitCommandHttp, emitQueryHttp, hasSignIn } from './doorEmitter.ts';
 import { emitPolicy } from './policyEmitter.ts';
 import {
     collectionNameOf,
@@ -338,7 +344,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
 
     /** The store half of 0007: how a write reads a boundary instance and appends under its check. */
     protected boundaryStoreTs(): string {
-        return esdbBoundaryStore();
+        return esdbBoundaryStore(comparesPersonal(this.boundaries));
     }
 
     /** The store the emitted decide-then-append module targets. */
@@ -1073,8 +1079,14 @@ docker compose -f compose.yaml up -d --build
 \`\`\`
 
 - Without \`${name}\` compose refuses to start. The \`.env\` you copied from \`.env.example\` is for local work, do not deploy it.
-- Only the api has a port (8080). Put a proxy with TLS and a login in front of it: the app has neither.
-- MongoDB has no login. It can be reached from the containers of this compose network only, so put nothing else in there.
+- Only the api has a port, 8080 on 127.0.0.1. Put a proxy with TLS and a login in front of it: the app has neither. The
+  proxy also ends slow clients: the server ends a body read after \`BODY_READ_TIMEOUT_MS\` (60 s; \`BODY_IDLE_TIMEOUT_MS\`,
+  10 s, without a byte), but it has no timeout for the headers or an idle connection.
+- MongoDB takes the login \`app\` with \`MONGO_PASSWORD\`; set it beside \`${name}\`. The user is made when the volume
+  is new, so a volume of an older release without a login keeps none: make the user there with \`mongosh\`, or start empty.
+- The image is built from \`deno.lock\` with \`--frozen\`. Write it once with \`deno install --entrypoint src/main.ts
+  src/worker.ts src/ops.ts\` and keep it with the app; a package changes only when the lock does. The container runs as the
+  user \`deno\` and may reach the network, read the environment and \`/app\`, and write its files and heartbeat only.
 - An outbound call whose key is not set is not sent: its handler stops and names the variable (\`ops status\`).
 - On \`docker compose stop\` the api answers the requests it has before it ends, for up to 8 s, and the worker finishes the
   events it has and saves how far it is. The compose file gives them 15 s (\`stop_grace_period\`).
@@ -1123,10 +1135,15 @@ ${this.personalReadme()}`;
             ? "in the event store's database"
             : 'in the PostgreSQL service `personal` (`PG_URL`; the app does not start without it)';
         return `- Personal values, secrets and custom fields are kept ${where}, never in the event store. Back up \`personal_events\`
-  with a shorter retention; after a restore the app erases the forgotten ids again before it serves.
+  and \`personal_newest\` together, with a shorter retention; after a restore the app erases the forgotten ids again
+  before it serves. \`PERSONAL_WRITES_PER_MIN\` (default 300, 0 turns it off) limits the personal writes per data subject.
 ${this.personalPasswordReadme()}${this.roleReadme()}${
             this.model !== null && needsSecretsKey(this.model)
-                ? '- `SECRETS_KEY` (32 bytes, base64 or hex) encrypts the secrets kept with `x-secret: encrypt`; without it the app does not start.\n'
+                ? '- `SECRETS_KEY` (32 bytes, base64 or hex) encrypts the secrets kept with `x-secret: encrypt` and keys the hashes a boundary over a personal field looks up; without it the app does not start.\n'
+                : ''
+        }${
+            hasSignIn(this.model)
+                ? '- Own sign-in: `TRUSTED_PROXIES` (CIDR list) names the proxies whose `X-Forwarded-For` counts for the failure and mail limits; `AUTH_ISSUE_KEY_OLD` keeps the previous signing key valid for one access-token lifetime after a key change.\n'
                 : ''
         }`;
     }

@@ -241,7 +241,7 @@ live(
             try {
                 for (const table of ['sessions', 'sign_in_tokens', 'sign_in_failures', 'sign_in_accounts']) {
                     const rows = await sql.unsafe(`SELECT * FROM ${table}`);
-                    tables += JSON.stringify(table === 'sign_in_accounts' ? rows.map(({ hash: _h, ...r }) => r) : rows);
+                    tables += JSON.stringify(rows);
                 }
             } finally {
                 await sql.end();

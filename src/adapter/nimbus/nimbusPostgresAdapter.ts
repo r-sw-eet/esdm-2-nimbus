@@ -2,7 +2,8 @@ import type { Model } from '../../model/types.ts';
 import { snake } from '../../support/str.ts';
 import { GeneratedProject } from '../adapter.ts';
 import { NimbusEventSourcingDbAdapter, runtimeFile, type SubscriptionKind } from './nimbusAdapter.ts';
-import { postgresBoundaryStore } from './boundaryEmitter.ts';
+import { comparesPersonal, postgresBoundaryStore } from './boundaryEmitter.ts';
+import { denoRights } from './appEmitter.ts';
 import {
     APP_ROLE_PATH,
     APP_ROLE_VOLUME,
@@ -51,7 +52,7 @@ export class NimbusPostgresAdapter extends NimbusEventSourcingDbAdapter {
     }
 
     protected override boundaryStoreTs(): string {
-        return postgresBoundaryStore();
+        return postgresBoundaryStore(comparesPersonal(this.boundaries));
     }
 
     override otelFrameworks(): string {
@@ -163,7 +164,7 @@ export const legacyCursors: LegacyCursors = {
     build: .
     image: ${image}
     # R15-35: the owner of the schema brings it up to this release, then api and worker start as the role app
-    command: ["run", "-A", "src/ops.ts", "migrate"]
+    command: [${['run', ...denoRights(false), 'src/ops.ts', 'migrate'].map((arg) => JSON.stringify(arg)).join(', ')}]
     restart: "no"
     cpus: "2"
     mem_limit: 1g

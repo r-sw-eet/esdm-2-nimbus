@@ -27,28 +27,37 @@ const callFn = (plan: WiringPlan, system: string, capability: string): string =>
 
 const CASTS: Record<string, string> = { integer: 'asInt', number: 'asNumber', string: 'asString', boolean: 'asBool' };
 
+/** A text for a comment: one line, and it never ends the comment it sits in. */
+export const commentText = (text: string): string =>
+    [...text].map((char) => {
+        const code = char.charCodeAt(0);
+        return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029 ? ' ' : char;
+    }).join('').replace(/ {2,}/g, ' ').replaceAll('*/', '* /');
+
+/** A literal part of a template literal: no backslash, backtick or substitution of its own. */
+const templateText = (text: string): string => text.replace(/[\\`]|\$\{/g, (m) => '\\' + m);
+
 const CALL_ROOTS: Scope = (name) => name === 'event' || name === 'command' ? name : undefined;
 
 const bodyValue = (field: CallPlan['body'][number]): string => {
     const raw = field.from === null ? JSON.stringify(field.value) : compileFeel(field.from, CALL_ROOTS);
-    const cast = CASTS[field.type];
+    const cast = Object.hasOwn(CASTS, field.type) ? CASTS[field.type] : undefined;
     return field.from === null || cast === undefined ? raw : `${cast}(${raw})`;
 };
 
 const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
     const lines: string[] = [];
     for (const call of system.calls) {
-        const path = call.path.replace(
-            /\{([A-Za-z_][A-Za-z0-9_]*)\}/g,
-            (_hole, name: string) =>
-                '${segment(' + q(name) + ', ' + bodyValue(call.params.find((p) => p.name === name)!) + ')}',
-        );
+        const path = call.path.split(/(\{[A-Za-z_][A-Za-z0-9_]*\})/).map((part, i) =>
+            i % 2 === 0 ? templateText(part) : '${segment(' + q(part.slice(1, -1)) + ', ' +
+                bodyValue(call.params.find((p) => p.name === part.slice(1, -1))!) + ')}'
+        ).join('');
         const values = call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`);
         const reads = (root: string) =>
             [...values, path].some((v) => new RegExp(`\\b${root}\\b`).test(v.replace(/'[^']*'/g, '')));
         lines.push(
             '',
-            `/** ${system.name} ${call.capability}: ${call.method} ${call.path}. */`,
+            `/** ${commentText(`${system.name} ${call.capability}: ${call.method} ${call.path}`)}. */`,
             `export const ${
                 callFn(plan, system.name, call.capability)
             } = (input: { event?: Rec; command?: Rec; key?: string }) => {`,
@@ -189,7 +198,9 @@ const routeBlock = (route: RoutePlan, source: string): string[] => {
     );
     return [
         '',
-        `// ${route.system} ${route.capability}: one route, one command; the outside never writes an event.`,
+        `// ${
+            commentText(`${route.system} ${route.capability}`)
+        }: one route, one command; the outside never writes an event.`,
         `httpWebhookRouter.post(${q(route.path)}, async (c) => {`,
         '    const raw = await rawBody(c);',
         `    if (!(await signatureOk(${q(route.token.kind)}, ${q(route.token.env)}, c.req.header(${

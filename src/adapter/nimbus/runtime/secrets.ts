@@ -19,7 +19,9 @@ const NONCE_BYTES = 12;
 /** The 32 bytes of SECRETS_KEY, given as base64 or as hex; anything else is a configuration error (exit 78). */
 export const keyBytes = (text: string | undefined = process.env[SECRETS_KEY]): Uint8Array => {
     if (text === undefined || text.trim() === '') {
-        throw new Misconfigured(`${SECRETS_KEY} must be set: the model has a secret kept with x-secret: encrypt`);
+        throw new Misconfigured(
+            `${SECRETS_KEY} must be set: the model keeps a secret with x-secret: encrypt or a boundary over a personal field`,
+        );
     }
     const value = text.trim();
     const bytes = /^[0-9a-fA-F]{64}$/.test(value) ? Buffer.from(value, 'hex') : Buffer.from(value, 'base64');
@@ -34,9 +36,32 @@ let key: Promise<CryptoKey> | null = null;
 const cryptoKey = (): Promise<CryptoKey> =>
     key ??= crypto.subtle.importKey('raw', keyBytes() as BufferSource, 'AES-GCM', false, ['encrypt', 'decrypt']);
 
+let lookupKey: Promise<CryptoKey> | null = null;
+
+const hmacKey = (bytes: BufferSource): Promise<CryptoKey> =>
+    crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+
+// A key of its own, derived from SECRETS_KEY, so the AES key never signs.
+const lookupCryptoKey = (): Promise<CryptoKey> => {
+    if (lookupKey === null) {
+        const bytes = keyBytes();
+        lookupKey = hmacKey(bytes as BufferSource)
+            .then((root) => crypto.subtle.sign('HMAC', root, new TextEncoder().encode('personal-lookup')))
+            .then(hmacKey);
+    }
+    return lookupKey;
+};
+
+/** HMAC-SHA256 of a text under the lookup key, as hex: what `personal_lookup` keeps of a value. */
+export const keyedHash = async (text: string): Promise<string> => {
+    const mac = await crypto.subtle.sign('HMAC', await lookupCryptoKey(), new TextEncoder().encode(text));
+    return Buffer.from(mac).toString('hex');
+};
+
 /** Reads the key again, for a test that changes the environment. */
 export const forgetKey = (): void => {
     key = null;
+    lookupKey = null;
 };
 
 /** At boot: a model with an `encrypt` secret does not start without its key. */

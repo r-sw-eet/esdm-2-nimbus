@@ -169,6 +169,12 @@ export const accessFindings = (model: Model): Findings => {
             `${registers[0].name} is a register command, and auth.yaml does not issue the tokens (issue)`,
         );
     }
+    if (issues && registers.length === 0) {
+        warnings.push(
+            `0004-W3: domain "${model.domain}": auth.yaml issues the tokens (issue), and no command is marked ` +
+                'sign-in: register, so no account can be made',
+        );
+    }
     if ((gated || registers.length > 0) && model.auth.raw === null) {
         errors.push(`0004-E5: domain "${model.domain}": doors are gated and there is no auth.yaml beside the model`);
     }

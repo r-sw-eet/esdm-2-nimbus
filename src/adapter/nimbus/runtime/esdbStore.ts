@@ -28,7 +28,11 @@ export type Precondition =
     | { type: 'isSubjectPristine'; payload: { subject: string } }
     | { type: 'isSubjectPopulated'; payload: { subject: string } }
     | { type: 'isSubjectOnEventId'; payload: { subject: string; eventId: string } }
-    | { type: 'isEventQlQueryTrue'; payload: { query: string } };
+    | { type: 'isEventQlQueryTrue'; payload: { query: string } }
+    | { type: 'isLookupUnchanged'; payload: { checks: LookupCheck[] } };
+
+/** A keyed hash a boundary read in `personal_lookup` and the outbox ids it found for it (R15-59). */
+export type LookupCheck = { scope: string; hash: string; seen: string[] };
 
 export const isSubjectPristine = (subject: string): Precondition => ({
     type: 'isSubjectPristine',
@@ -46,6 +50,16 @@ export const isSubjectOnEventId = (subject: string, eventId: string): Preconditi
 });
 
 export const isEventQlQueryTrue = (query: string): Precondition => ({ type: 'isEventQlQueryTrue', payload: { query } });
+
+/** Checked in PostgreSQL when the outbox row is written: no other row holds one of the hashes; never sent here. */
+export const isLookupUnchanged = (checks: LookupCheck[]): Precondition => ({
+    type: 'isLookupUnchanged',
+    payload: { checks },
+});
+
+/** The preconditions EventSourcingDB checks itself. */
+export const storePreconditions = (preconditions: readonly Precondition[]): Precondition[] =>
+    preconditions.filter((p) => p.type !== 'isLookupUnchanged');
 
 /** One step of a feed: the stream is open, or the next position with its event (null: only the position moved). */
 export type FeedItem<E> =
@@ -347,9 +361,9 @@ export const append = (events: Event[], preconditions: Precondition[] = [], extr
                         type: event.type,
                         data: {
                             payload: event.data,
+                            // R15-64: the envelope of 0003 section 4 only; PostgreSQL keeps no dataschema either.
                             nimbusMeta: {
                                 ...(event.correlationid == null ? {} : { correlationid: event.correlationid }),
-                                ...(event.dataschema ? { dataschema: event.dataschema } : {}),
                                 ...(causation === null ? {} : { causationid: causation }),
                                 ...(caller == null ? {} : { caller }),
                                 ...(extra.outbox === undefined ? {} : { outbox: extra.outbox }),
@@ -359,7 +373,12 @@ export const append = (events: Event[], preconditions: Precondition[] = [], extr
                         ...(carrier.tracestate ? { tracestate: carrier.tracestate } : {}),
                     };
                 });
-                requireStored(await post('/api/v2/data/write-events', { events: candidates, preconditions }));
+                requireStored(
+                    await post('/api/v2/data/write-events', {
+                        events: candidates,
+                        preconditions: storePreconditions(preconditions),
+                    }),
+                );
             } catch (error) {
                 status = 'error';
                 span.setStatus({ code: SpanStatusCode.ERROR, message: describe(error) });

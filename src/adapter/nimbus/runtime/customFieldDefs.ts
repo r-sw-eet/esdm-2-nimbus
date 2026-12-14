@@ -459,12 +459,15 @@ export const readDefinitions = async (tenant: string | null, record: string): Pr
     });
 };
 
-/** The fields of a record whose definition lets them go with this event; across tenants, as the store passes none. */
-const endedBy = async (aggregate: string, eventType: string): Promise<string[]> => {
+/** The fields of a record whose definition in the record's own tenant lets them go with this event (R15-67). */
+const endedBy = async (aggregate: string, eventType: string, record: string): Promise<string[]> => {
     const event = eventType.split('.').at(-1) ?? '';
-    const rows = await findRows(FIELDS, {
+    const defining = await findRows(FIELDS, {
         'state.fields': { $elemMatch: { record: aggregate, 'retention.until': event } },
     });
+    if (defining.length === 0) return [];
+    const tenant = await tenantOfRecord(aggregate, record);
+    const rows = defining.filter((row) => row._id === tenant);
     return [
         ...new Set(
             rows.flatMap((row) =>
@@ -477,19 +480,16 @@ const endedBy = async (aggregate: string, eventType: string): Promise<string[]> 
     ];
 };
 
-/** Every `days` definition; the shortest wins when tenants define a field of the same name. */
-const retention = async (): Promise<{ aggregate: string; field: string; days: number }[]> => {
+/** Every `days` definition with its tenant: each tenant's records keep their own retention (R15-67). */
+const retention = async (): Promise<{ aggregate: string; field: string; days: number; tenant: string }[]> => {
     const rows = await findRows(FIELDS, { 'state.fields.retention.days': { $exists: true } });
-    const shortest = new Map<string, { aggregate: string; field: string; days: number }>();
-    for (const f of rows.flatMap((row) => row.state.fields)) {
-        if (typeof f.retention !== 'object' || !('days' in f.retention)) continue;
-        const key = `${f.record}/${f.name}`;
-        const known = shortest.get(key);
-        if (known === undefined || f.retention.days < known.days) {
-            shortest.set(key, { aggregate: f.record, field: f.name, days: f.retention.days });
-        }
-    }
-    return [...shortest.values()];
+    return rows.flatMap((row) =>
+        row.state.fields.flatMap((f) =>
+            typeof f.retention === 'object' && 'days' in f.retention
+                ? [{ aggregate: f.record, field: f.name, days: f.retention.days, tenant: row._id }]
+                : []
+        )
+    );
 };
 
 /** R15-43: each erasure appends `custom-field-erased` (record, field, reason), never the value. */
@@ -518,8 +518,9 @@ const erased = async (aggregate: string, record: string, field: string, reason: 
 export const useDefinitions = (): void => {
     useCustomFieldDefinitions(readDefinitions);
     setCustomFieldHooks({
-        endedBy: (aggregate, eventType) => endedBy(aggregate, eventType),
+        endedBy,
         retention,
+        tenantOf: tenantOfRecord,
         erased: (aggregate, record, field, reason) =>
             erased(aggregate, record, field, reason).catch((error) => {
                 getLogger().error({ category: 'CustomFields', message: 'an erasure is not recorded', error });

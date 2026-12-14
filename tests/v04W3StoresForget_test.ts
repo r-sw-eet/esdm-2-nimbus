@@ -53,7 +53,7 @@ await boot();
 await signIn.prepareSignInStore();
 const [ann, bob] = [unique('acc'), unique('acc')];
 const account = async (id) => {
-    await signIn.reserveAccount(id + '@example.test', { account: id, hash: 'h', tenant: null, actors: ['writer'] });
+    await signIn.reserveAccount(id + '@example.test', { account: id, tenant: null, actors: ['writer'] });
     await signIn.startSession('s-' + id, 'f-' + id, id, new Date(Date.now() + 60_000));
     await signIn.storeToken('t-' + id, id, 'confirm', new Date(Date.now() + 60_000));
 };

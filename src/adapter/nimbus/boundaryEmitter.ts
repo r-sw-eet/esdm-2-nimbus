@@ -2,6 +2,7 @@ import type { FeelNode } from '../../feel/parser.ts';
 import type { BoundaryPlan } from '../../model/boundaryPlan.ts';
 import { compilePredicate } from './feelTs.ts';
 import { q } from './quote.ts';
+import { lookupKind } from './storeEmitter.ts';
 
 /** Emission of dynamic consistency boundaries (proposal 0007) for the Nimbus targets. */
 
@@ -15,17 +16,30 @@ export const compileRule = (node: FeelNode, keys: string[]): string =>
         (name) => name === 'events' ? name : keys.includes(name) ? `keys[${q(name)}]` : undefined,
     );
 
+/** Whether a boundary compares a personal field: its values are then found by keyed hash (R15-59). */
+export const comparesPersonal = (plans: BoundaryPlan[]): boolean =>
+    plans.some((plan) =>
+        plan.consults.some((c) => c.conjuncts.flat().some((x) => c.event.data.field(x.field)?.dataClass === 'personal'))
+    );
+
 // An invariant that does not read the boundary keys names that parameter unused.
 const holds = (body: string): string => `(events, ${/\bkeys\b/.test(body) ? 'keys' : '_keys'}) => ${body}`;
 
 /** The store-neutral half: which instances a write touches and whether their invariants hold. */
 export const boundariesModule = (plans: BoundaryPlan[]): string => {
+    const personal = comparesPersonal(plans);
     const defs = plans.map((plan) => {
-        const consults = plan.consults.map((c) =>
-            `            { type: ${q(c.event.type)}, name: ${q(c.event.name)}, conjuncts: ${
-                JSON.stringify(c.conjuncts)
-            } },`
-        );
+        const consults = plan.consults.map((c) => {
+            const conjuncts = c.conjuncts.map((conjunct) =>
+                conjunct.map((x) => {
+                    const field = c.event.data.field(x.field);
+                    return field?.dataClass === 'personal' ? { ...x, personal: lookupKind(field) } : x;
+                })
+            );
+            return `            { type: ${q(c.event.type)}, name: ${q(c.event.name)}, conjuncts: ${
+                JSON.stringify(conjuncts)
+            } },`;
+        });
         const invariants = plan.invariants.map((i) =>
             `            { name: ${q(i.name)}, holds: ${holds(compileRule(i.node, plan.keys.map((k) => k.name)))} },`
         );
@@ -48,7 +62,8 @@ export const boundariesModule = (plans: BoundaryPlan[]): string => {
         ].join('\n');
     });
 
-    return `import { Event, Exception } from '@nimbus-cqrs/core';
+    const head = `import { Event, Exception } from '@nimbus-cqrs/core';
+${personal ? "import { type LookupKind, lookupValue } from '../eventstore/personalStore.ts';\n" : ''}\
 import { concurrentWrite, invariantViolation } from '../shared/errors.ts';
 import * as feel from '../shared/feel.ts';
 
@@ -56,9 +71,15 @@ import * as feel from '../shared/feel.ts';
 // write that appends an event the boundary consults.
 
 export type Item = { type: string; data: Record<string, unknown> };
-type Comparison = { field: string; key: string | null; literal: unknown };
+${
+        personal
+            ? `/** A personal field is compared by its normalised value, the one its keyed hash covers (R15-59). */
+type Comparison = { field: string; key: string | null; literal: unknown; personal?: LookupKind };`
+            : 'type Comparison = { field: string; key: string | null; literal: unknown };'
+    }
 type Keys = Record<string, unknown>;
-
+`;
+    return `${head}
 interface BoundaryDefinition {
     name: string;
     keys: string[];
@@ -68,8 +89,17 @@ interface BoundaryDefinition {
     invariants: { name: string; holds: (events: Item[], keys: Keys) => boolean }[];
 }
 
-/** One event type plus the data values an event of the instance carries. */
-export type Clause = { type: string; data: Record<string, unknown> };
+${
+        personal
+            ? `/** One event type plus the data values an event of the instance carries; a personal one with its kind. */
+export type Clause = {
+    type: string;
+    data: Record<string, unknown>;
+    personal?: Record<string, { value: unknown; kind: LookupKind }>;
+};`
+            : `/** One event type plus the data values an event of the instance carries. */
+export type Clause = { type: string; data: Record<string, unknown> };`
+    }
 
 export interface Instance {
     boundary: string;
@@ -81,22 +111,7 @@ const BOUNDARIES: BoundaryDefinition[] = [
 ${defs.join('\n')}
 ];
 
-const clausesOf = (boundary: BoundaryDefinition, keys: Keys): Clause[] =>
-    boundary.consults.flatMap((consult) =>
-        consult.conjuncts.map((conjunct) => ({
-            type: consult.type,
-            data: Object.fromEntries(
-                conjunct.map((c) => [c.field, c.key === null ? c.literal : keys[c.key]]),
-            ),
-        }))
-    );
-
-const belongs = (instance: Instance, { type, data }: Item): boolean =>
-    instance.clauses.some((clause) =>
-        clause.type === type &&
-        Object.entries(clause.data).every(([field, value]) => data[field] === value)
-    );
-
+${personal ? PERSONAL_CLAUSES.trimStart() : PLAIN_CLAUSES}
 /** The instance a command is bound to (0007 section 8), checked whatever its events are. */
 export type Bound = { boundary: string; keys: Keys };
 
@@ -116,7 +131,9 @@ export const plan = (events: Event[], bound?: Bound): Instance[] => {
             for (const consult of boundary.consults.filter((c) => c.type === event.type)) {
                 for (const conjunct of consult.conjuncts) {
                     const wanted = (c: Comparison) => c.key === null ? c.literal : boundary.fixed[c.key];
-                    if (conjunct.some((c) => wanted(c) !== undefined && data[c.field] !== wanted(c))) {
+                    if (conjunct.some((c) => wanted(c) !== undefined && ${
+        personal ? '!same(c, data[c.field], wanted(c))' : 'data[c.field] !== wanted(c)'
+    })) {
                         continue;
                     }
                     const keys: Keys = { ...boundary.fixed };
@@ -167,6 +184,59 @@ export const refuse = (command: string, boundary: string, invariant: string | nu
 `;
 };
 
+const PLAIN_CLAUSES = `const clausesOf = (boundary: BoundaryDefinition, keys: Keys): Clause[] =>
+    boundary.consults.flatMap((consult) =>
+        consult.conjuncts.map((conjunct) => ({
+            type: consult.type,
+            data: Object.fromEntries(
+                conjunct.map((c) => [c.field, c.key === null ? c.literal : keys[c.key]]),
+            ),
+        }))
+    );
+
+const belongs = (instance: Instance, { type, data }: Item): boolean =>
+    instance.clauses.some((clause) =>
+        clause.type === type &&
+        Object.entries(clause.data).every(([field, value]) => data[field] === value)
+    );
+`;
+
+const PERSONAL_CLAUSES = `
+const valueOf = (c: Comparison, keys: Keys): unknown => c.key === null ? c.literal : keys[c.key];
+
+const same = (c: { personal?: LookupKind }, a: unknown, b: unknown): boolean =>
+    c.personal === undefined
+        ? a === b
+        : a != null && b != null && lookupValue(a, c.personal) === lookupValue(b, c.personal);
+
+const clausesOf = (boundary: BoundaryDefinition, keys: Keys): Clause[] =>
+    boundary.consults.flatMap((consult) =>
+        consult.conjuncts.map((conjunct) => {
+            const personal = conjunct.filter((c) => c.personal !== undefined);
+            return {
+                type: consult.type,
+                data: Object.fromEntries(
+                    conjunct.filter((c) => c.personal === undefined).map((c) => [c.field, valueOf(c, keys)]),
+                ),
+                ...(personal.length === 0 ? {} : {
+                    personal: Object.fromEntries(
+                        personal.map((c) => [c.field, { value: valueOf(c, keys), kind: c.personal! }]),
+                    ),
+                }),
+            };
+        })
+    );
+
+const belongs = (instance: Instance, { type, data }: Item): boolean =>
+    instance.clauses.some((clause) =>
+        clause.type === type &&
+        Object.entries(clause.data).every(([field, value]) => data[field] === value) &&
+        Object.entries(clause.personal ?? {}).every(([field, { value, kind }]) =>
+            same({ personal: kind }, data[field], value)
+        )
+    );
+`;
+
 /** Both stores: one read and one precondition for every instance of a write, and how long a lost race is tried. */
 const CHECKED = `
 /** How often a write that lost a race on a boundary is decided; the losers of a busy one get their turn. */
@@ -199,15 +269,13 @@ export const mutateChecked = async <T>(
             return result;
         }
         const instances = plan(events, bound);
-        const checks = instances.length === 0 ? [] : [
-            await guard(instances, (stored) => {
+        try {
+            const checks = instances.length === 0 ? [] : await guard(instances, (stored) => {
                 for (const instance of instances) {
                     const broken = check(instance, stored, events, allowed[instance.boundary]);
                     if (broken !== null) throw refuse(command, instance.boundary, broken);
                 }
-            }),
-        ];
-        try {
+            });
             await writeEvents(events, [...preconditions, ...checks]);
 
             return result;
@@ -244,9 +312,22 @@ import {
 `;
 
 /** EventSourcingDB: read position, EventQL read, and one bounded precondition (0007 section 5). */
-export const esdbBoundaryStore = (): string =>
+export const esdbBoundaryStore = (personal = false): string =>
     `import { InvalidInputException } from '@nimbus-cqrs/core';
-import { head, isEventQlQueryTrue, query } from '../eventstore/store.ts';
+${
+        personal
+            ? `import { joinData, lookedUp, lookupHash, lookupScope, rowsOfEvents } from '../eventstore/personalStore.ts';
+import {
+    head,
+    isEventQlQueryTrue,
+    isLookupUnchanged,
+    type LookupCheck,
+    query,
+    StoreFailure,
+} from '../eventstore/store.ts';
+import type { Clause } from './boundaries.ts';`
+            : "import { head, isEventQlQueryTrue, query } from '../eventstore/store.ts';"
+    }
 ${CHECKED_IMPORTS}
 /** The time after which a lost race is not tried again; the PostgreSQL store has the same for its append. */
 export const WRITE_DEADLINE_MS = 20_000;
@@ -261,7 +342,9 @@ const literal = (value: unknown): string => {
     }
     throw new InvalidInputException('A boundary key is a text, a number or a boolean', { errorCode: 'UNSAFE_KEY' });
 };
+${personal ? ESDB_PERSONAL : ESDB_PLAIN}${CHECKED}`;
 
+const ESDB_PLAIN = `
 const selector = (instances: Instance[]): string =>
     [
         ...new Set(
@@ -291,29 +374,181 @@ const read = async (selected: string): Promise<Item[]> => {
 };
 
 /** M15 guard: judges the instances as of a read position; the append holds only if no event of them came after it. */
-export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition> => {
+export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition[]> => {
     const selected = selector(instances);
     const position = (await head()) ?? -1;
     judge(await read(selected));
 
-    return isEventQlQueryTrue(
-        \`FROM e IN events WHERE e.id AS INT > \${position} AND (\${selected}) PROJECT INTO COUNT() == 0\`,
-    );
+    return [
+        isEventQlQueryTrue(
+            \`FROM e IN events WHERE e.id AS INT > \${position} AND (\${selected}) PROJECT INTO COUNT() == 0\`,
+        ),
+    ];
 };
-${CHECKED}`;
+`;
+
+const ESDB_PERSONAL = `
+/** A clause with its personal values resolved to the outbox ids \`personal_lookup\` holds for their hashes (R15-59). */
+type Resolved = { type: string; data: Record<string, unknown>; outbox: string[] | null };
+type Read = Item & { outbox: string | null };
+
+const resolve = async (clauses: Clause[]): Promise<{ resolved: Resolved[]; checks: LookupCheck[] }> => {
+    const hashes = await Promise.all(clauses.map((clause) =>
+        Promise.all(
+            Object.entries(clause.personal ?? {}).map(async ([field, { value, kind }]) => ({
+                scope: lookupScope(clause.type, field),
+                hash: await lookupHash(value, kind),
+            })),
+        )
+    ));
+    const found = await lookedUp(hashes.flat());
+    const seen = (h: { scope: string; hash: string }) => found.get(h.scope + ' ' + h.hash) ?? [];
+    const checks = [...new Map(hashes.flat().map((h) => [h.scope + ' ' + h.hash, { ...h, seen: seen(h) }])).values()];
+    const resolved = clauses.map((clause, i) => ({
+        type: clause.type,
+        data: clause.data,
+        outbox: hashes[i].length === 0 ? null : hashes[i].map(seen).reduce((a, b) => a.filter((id) => b.includes(id))),
+    }));
+
+    // A personal clause no stored value matches selects nothing; the outbox check covers a value written later.
+    return { resolved: resolved.filter((r) => r.outbox === null || r.outbox.length > 0), checks };
+};
+
+const byOutbox = (id: string): string => 'e.data.nimbusMeta.outbox == ' + literal(id);
+
+const selector = (resolved: Resolved[]): string =>
+    [
+        ...new Set(
+            resolved.map((clause) =>
+                '(' + [
+                    'e.type == ' + literal(clause.type),
+                    ...Object.entries(clause.data).map(([field, value]) =>
+                        'e.data.payload.' + field + ' == ' + literal(value)
+                    ),
+                    ...(clause.outbox === null ? [] : ['(' + clause.outbox.map(byOutbox).join(' OR ') + ')']),
+                ].join(' AND ') + ')'
+            ),
+        ),
+    ].join(' OR ');
+
+const read = async (selected: string): Promise<Read[]> => {
+    const rows: { id: string; type: string; data: Record<string, unknown> }[] = [];
+    for await (const row of query(\`FROM e IN events WHERE \${selected} PROJECT INTO e\`)) {
+        rows.push(row as { id: string; type: string; data: Record<string, unknown> });
+    }
+    rows.sort((a, b) => Number(a.id) - Number(b.id));
+
+    // Nimbus stores the payload next to its metadata: data is { payload, nimbusMeta }.
+    return rows.map((row) => {
+        const outbox = (row.data?.nimbusMeta as { outbox?: unknown } | undefined)?.outbox;
+        return {
+            type: row.type,
+            data: (row.data?.payload ?? row.data) as Record<string, unknown>,
+            outbox: typeof outbox === 'string' ? outbox : null,
+        };
+    });
+};
+
+/** A looked-up value whose event EventSourcingDB does not hold yet is a write still open: decided again later. */
+const settled = async (resolved: Resolved[], items: Read[]): Promise<void> => {
+    const missing = [...new Set(resolved.flatMap((r) => r.outbox ?? []))]
+        .filter((id) => !items.some((item) => item.outbox === id));
+    if (missing.length === 0) return;
+    const present = await read(missing.map(byOutbox).join(' OR '));
+    if (missing.some((id) => !present.some((item) => item.outbox === id))) {
+        throw new StoreFailure('conflict', 'a write of the same personal value is still open');
+    }
+};
+
+/** The stored events with their personal values in place, so the clauses and invariants see the real values. */
+const joined = async (items: Read[]): Promise<Item[]> => {
+    const rows = await rowsOfEvents(items.flatMap((item) => item.outbox ?? []));
+    return items.map((item) => ({
+        type: item.type,
+        data: item.outbox === null
+            ? item.data
+            : joinData(item.data, rows.get(item.outbox) ?? []) as Record<string, unknown>,
+    }));
+};
+
+/** M15 guard: judges the instances as of a read position; the append holds only if no event of them came after it. */
+export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition[]> => {
+    const clauses = [
+        ...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values(),
+    ];
+    const { resolved, checks } = await resolve(clauses);
+    const selected = selector(resolved);
+    const position = (await head()) ?? -1;
+    const items = selected === '' ? [] : await read(selected);
+    await settled(resolved, items);
+    judge(await joined(items));
+
+    return [
+        ...(selected === '' ? [] : [
+            isEventQlQueryTrue(
+                \`FROM e IN events WHERE e.id AS INT > \${position} AND (\${selected}) PROJECT INTO COUNT() == 0\`,
+            ),
+        ]),
+        // Written with the outbox row under the lock of each hash: no other row may hold one meanwhile.
+        ...(checks.length === 0 ? [] : [isLookupUnchanged(checks)]),
+    ];
+};
+`;
 
 /** PostgreSQL: read without the append lock, then append in one statement on unchanged instances (0007 section 5). */
-export const postgresBoundaryStore = (): string =>
-    `import { head, isInstanceUnchangedSince, query, WRITE_DEADLINE_MS } from '../eventstore/store.ts';
+export const postgresBoundaryStore = (personal = false): string =>
+    personal
+        ? `import { joinData, lookupHash, rowsOfEvents } from '../eventstore/personalStore.ts';
+import {
+    type Clause as StoreClause,
+    head,
+    isInstanceUnchangedSince,
+    query,
+    WRITE_DEADLINE_MS,
+} from '../eventstore/store.ts';
+import type { Clause } from './boundaries.ts';
+${CHECKED_IMPORTS}
+/** A personal value goes to the store as its keyed hash in \`personal_lookup\` (R15-59). */
+const hashed = async (clause: Clause): Promise<StoreClause> => {
+    const personal = Object.entries(clause.personal ?? {});
+    if (personal.length === 0) return { type: clause.type, data: clause.data };
+    const hashes = await Promise.all(
+        personal.map(async ([field, { value, kind }]) => [field, await lookupHash(value, kind)] as const),
+    );
+    return { type: clause.type, data: clause.data, personal: Object.fromEntries(hashes) };
+};
+
+/** The stored events with their personal values in place, so the clauses and invariants see the real values. */
+const joined = async (items: { id: string; type: string; data: Record<string, unknown> }[]): Promise<Item[]> => {
+    const rows = await rowsOfEvents(items.map((item) => item.id));
+    return items.map((item) => ({
+        type: item.type,
+        data: joinData(item.data, rows.get(item.id) ?? []) as Record<string, unknown>,
+    }));
+};
+
+/** M15 guard: judges the instances as of a read position; the store checks under its append lock that nothing came after. */
+export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition[]> => {
+    const clauses = await Promise.all(
+        [...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values()]
+            .map(hashed),
+    );
+    const position = (await head()) ?? 0;
+    judge(await joined(await query(clauses)));
+
+    return [isInstanceUnchangedSince(clauses, position)];
+};
+${CHECKED}`
+        : `import { head, isInstanceUnchangedSince, query, WRITE_DEADLINE_MS } from '../eventstore/store.ts';
 ${CHECKED_IMPORTS}
 /** M15 guard: judges the instances as of a read position; the store checks under its append lock that nothing came after. */
-export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition> => {
+export const guard = async (instances: Instance[], judge: (stored: Item[]) => void): Promise<Precondition[]> => {
     const clauses = [
         ...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values(),
     ];
     const position = (await head()) ?? 0;
     judge(await query(clauses));
 
-    return isInstanceUnchangedSince(clauses, position);
+    return [isInstanceUnchangedSince(clauses, position)];
 };
 ${CHECKED}`;

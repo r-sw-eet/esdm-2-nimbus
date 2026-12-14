@@ -151,7 +151,7 @@ export const roleAboveGrantor = (doors: string[]): Exception =>
         doors,
     });
 export const invalidParameter = (query: string, parameter: string): Exception =>
-    new InvalidInputException(`${query} has no parameter ${parameter}`, {
+    new InvalidInputException(`${parameter} is not a custom field of ${query}`, {
         errorCode: 'INVALID_PARAMETER',
         query,
         parameter,

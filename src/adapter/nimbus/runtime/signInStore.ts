@@ -8,8 +8,16 @@ type Sql = ReturnType<typeof postgres>;
 
 export const SIGN_IN_WINDOW_MS = 900_000;
 export const SIGN_IN_MAX_FAILURES = 5;
-export const SIGN_IN_WAIT_MS = 60_000;
-export const SIGN_IN_MAX_WAIT_MS = 3_600_000;
+export const SIGN_IN_WAIT_MS = 1_000;
+/** The longest wait of a name: a stranger's failures never keep its person out for long. */
+export const SIGN_IN_MAX_WAIT_MS = 60_000;
+/** The longest wait of a client address. */
+export const SIGN_IN_ADDRESS_MAX_WAIT_MS = 3_600_000;
+export const MAIL_PER_NAME = 3;
+export const MAIL_PER_ADDRESS = 10;
+export const MAIL_WINDOW_MS = 3_600_000;
+/** A session family ends this long after its sign-in, however often it was refreshed. */
+export const SESSION_MAX_MS = 2_592_000_000;
 const STATEMENT_TIMEOUT_MS = 10_000;
 
 export const SIGN_IN_SCHEMA = [
@@ -36,15 +44,22 @@ export const SIGN_IN_SCHEMA = [
         window_start timestamptz NOT NULL,
         wait_until timestamptz
     )`,
-    // The sign-in name (folded) to its account; the name is personal data and leaves with the account.
+    // The sign-in name (folded) to its account; the password hash lives in `secrets` only (R15-62).
     `CREATE TABLE IF NOT EXISTS sign_in_accounts (
         name text PRIMARY KEY,
         account text NOT NULL UNIQUE,
-        hash text NOT NULL,
         tenant text,
         actors jsonb NOT NULL,
         confirmed_at timestamptz,
         created_at timestamptz NOT NULL
+    )`,
+    // A locked account signs in no more, and its live tokens end at their next request.
+    'ALTER TABLE sign_in_accounts ADD COLUMN IF NOT EXISTS locked_at timestamptz',
+    'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS family_started_at timestamptz',
+    `CREATE TABLE IF NOT EXISTS sign_in_mails (
+        key text PRIMARY KEY,
+        count integer NOT NULL,
+        window_start timestamptz NOT NULL
     )`,
 ];
 
@@ -75,9 +90,13 @@ const open = async (): Promise<void> => {
     sql = opened;
 };
 
-const db = (): Sql => {
-    if (sql === null) throw new Error('the sign-in store is not prepared');
-    return sql;
+/**
+ * The pool; an isolate that did not prepare it yet does so now, so no door depends on who prepared first (R15-69).
+ * Wrapped: a promise of the pool itself does not resolve to the pool.
+ */
+const db = async (): Promise<{ sql: Sql }> => {
+    if (sql === null) await prepareSignInStore();
+    return { sql: sql! };
 };
 
 export const closeSignInStore = async (): Promise<void> => {
@@ -98,63 +117,76 @@ export const foldName = (name: string): string => name.normalize('NFC').toLowerC
 
 export interface Account {
     account: string;
-    hash: string;
     tenant: string | null;
     actors: string[];
     confirmed: boolean;
+    locked: boolean;
 }
 
-/** Reserves the name for the account; false when the name is taken. */
+/**
+ * Reserves the name for the account in one insert: `name` when the name is taken by another account, `account` when
+ * the account id holds a name already (R15-69).
+ */
 export const reserveAccount = async (
     name: string,
-    account: Omit<Account, 'confirmed'>,
-): Promise<boolean> => {
-    const rows = await db()`
-        INSERT INTO sign_in_accounts (name, account, hash, tenant, actors, confirmed_at, created_at)
-        VALUES (${foldName(name)}, ${account.account}, ${account.hash}, ${account.tenant},
-                ${db().json(account.actors)}, NULL, now())
+    account: Omit<Account, 'confirmed' | 'locked'>,
+): Promise<'reserved' | 'name' | 'account'> => {
+    const s = (await db()).sql;
+    const rows = await s`
+        INSERT INTO sign_in_accounts (name, account, tenant, actors, confirmed_at, created_at)
+        VALUES (${foldName(name)}, ${account.account}, ${account.tenant}, ${s.json(account.actors)}, NULL, now())
         ON CONFLICT DO NOTHING RETURNING account`;
-    return rows.length === 1;
+    if (rows.length === 1) return 'reserved';
+    return (await s`SELECT 1 FROM sign_in_accounts WHERE account = ${account.account}`).length > 0 ? 'account' : 'name';
 };
 
 /** Gives a reserved name back when its register command was refused. */
 export const releaseAccount = async (name: string, account: string): Promise<void> => {
-    await db()`DELETE FROM sign_in_accounts WHERE name = ${foldName(name)} AND account = ${account}`;
+    await (await db()).sql`DELETE FROM sign_in_accounts WHERE name = ${foldName(name)} AND account = ${account}`;
 };
 
 /** Whether an account of this id is known already. */
 export const accountExists = async (account: string): Promise<boolean> =>
-    (await db()`SELECT 1 FROM sign_in_accounts WHERE account = ${account}`).length > 0;
+    (await (await db()).sql`SELECT 1 FROM sign_in_accounts WHERE account = ${account}`).length > 0;
 
 const toAccount = (row: Record<string, unknown>): Account => ({
     account: String(row['account']),
-    hash: String(row['hash']),
     tenant: row['tenant'] == null ? null : String(row['tenant']),
     actors: Array.isArray(row['actors']) ? (row['actors'] as unknown[]).map(String) : [],
     confirmed: row['confirmed_at'] != null,
+    locked: row['locked_at'] != null,
 });
 
 export const accountByName = async (name: string): Promise<Account | null> => {
-    const rows = await db()`SELECT * FROM sign_in_accounts WHERE name = ${foldName(name)}`;
+    const rows = await (await db()).sql`SELECT * FROM sign_in_accounts WHERE name = ${foldName(name)}`;
     return rows.length === 0 ? null : toAccount(rows[0]);
 };
 
 export const accountById = async (account: string): Promise<Account | null> => {
-    const rows = await db()`SELECT * FROM sign_in_accounts WHERE account = ${account}`;
+    const rows = await (await db()).sql`SELECT * FROM sign_in_accounts WHERE account = ${account}`;
     return rows.length === 0 ? null : toAccount(rows[0]);
 };
 
-export const setPasswordHash = async (account: string, hash: string): Promise<void> => {
-    await db()`UPDATE sign_in_accounts SET hash = ${hash} WHERE account = ${account}`;
-};
-
 export const confirmAccount = async (account: string): Promise<void> => {
-    await db()`UPDATE sign_in_accounts SET confirmed_at = coalesce(confirmed_at, now()) WHERE account = ${account}`;
+    await (await db()).sql`
+        UPDATE sign_in_accounts SET confirmed_at = coalesce(confirmed_at, now()) WHERE account = ${account}`;
 };
 
-/** Erasure (0003): the name, the hash, every session and token of the account. */
+/** R15-80: a locked account signs in no more and every session of it ends. */
+export const lockAccount = async (account: string): Promise<void> => {
+    await (await db()).sql.begin(async (tx) => {
+        await tx`UPDATE sign_in_accounts SET locked_at = coalesce(locked_at, now()) WHERE account = ${account}`;
+        await tx`UPDATE sessions SET ended_at = now() WHERE account = ${account} AND ended_at IS NULL`;
+    });
+};
+
+export const unlockAccount = async (account: string): Promise<void> => {
+    await (await db()).sql`UPDATE sign_in_accounts SET locked_at = NULL WHERE account = ${account}`;
+};
+
+/** Erasure (0003): the name, every session and token of the account; forget erases the password secret. */
 export const forgetAccount = async (account: string): Promise<void> => {
-    await db().begin(async (tx) => {
+    await (await db()).sql.begin(async (tx) => {
         await tx`DELETE FROM sign_in_accounts WHERE account = ${account}`;
         await tx`DELETE FROM sessions WHERE account = ${account}`;
         await tx`DELETE FROM sign_in_tokens WHERE account = ${account}`;
@@ -163,22 +195,34 @@ export const forgetAccount = async (account: string): Promise<void> => {
 
 // ---- sessions (refresh tokens) ----------------------------------------
 
+const sessionMax = `${SESSION_MAX_MS} milliseconds`;
+
 export const startSession = async (hash: string, family: string, account: string, expiresAt: Date): Promise<void> => {
-    await db()`
-        INSERT INTO sessions (hash, family, account, created_at, expires_at, ended_at)
-        VALUES (${hash}, ${family}, ${account}, now(), ${expiresAt}, NULL)`;
+    await (await db()).sql`
+        INSERT INTO sessions (hash, family, account, created_at, expires_at, ended_at, family_started_at)
+        VALUES (${hash}, ${family}, ${account}, now(), least(${expiresAt}::timestamptz, now() + ${sessionMax}::interval),
+                NULL, now())`;
 };
 
 export type Rotation = { account: string; family: string } | 'reused' | 'unknown';
 
-/** R15-25: a live refresh token is replaced by the new one; a used one ends its whole family. */
-export const rotateSession = (oldHash: string, newHash: string, expiresAt: Date): Promise<Rotation> =>
-    db().begin(async (tx) => {
+/**
+ * R15-25: a live refresh token is replaced by the new one; a used one ends its whole family. R15-80: a family ends
+ * SESSION_MAX_MS after its sign-in, and the refresh of a locked account is refused.
+ */
+export const rotateSession = async (oldHash: string, newHash: string, expiresAt: Date): Promise<Rotation> =>
+    await (await db()).sql.begin(async (tx) => {
         const rows = await tx`
-            SELECT family, account, ended_at, expires_at < now() AS expired FROM sessions WHERE hash = ${oldHash}
-            FOR UPDATE`;
+            SELECT s.family, s.account, s.ended_at,
+                   s.expires_at < now()
+                       OR coalesce(s.family_started_at, s.created_at) + ${sessionMax}::interval < now()
+                       OR a.locked_at IS NOT NULL AS expired,
+                   coalesce(s.family_started_at, s.created_at) AS started
+            FROM sessions s LEFT JOIN sign_in_accounts a ON a.account = s.account
+            WHERE s.hash = ${oldHash}
+            FOR UPDATE OF s`;
         if (rows.length === 0) return 'unknown' as const;
-        const { family, account, ended_at, expired } = rows[0];
+        const { family, account, ended_at, expired, started } = rows[0];
         if (ended_at !== null) {
             await tx`UPDATE sessions SET ended_at = now() WHERE family = ${family} AND ended_at IS NULL`;
             return 'reused' as const;
@@ -186,36 +230,58 @@ export const rotateSession = (oldHash: string, newHash: string, expiresAt: Date)
         if (expired) return 'unknown' as const;
         await tx`UPDATE sessions SET ended_at = now() WHERE hash = ${oldHash}`;
         await tx`
-            INSERT INTO sessions (hash, family, account, created_at, expires_at, ended_at)
-            VALUES (${newHash}, ${family}, ${account}, now(), ${expiresAt}, NULL)`;
+            INSERT INTO sessions (hash, family, account, created_at, expires_at, ended_at, family_started_at)
+            VALUES (${newHash}, ${family}, ${account}, now(),
+                    least(${expiresAt}::timestamptz, ${started}::timestamptz + ${sessionMax}::interval), NULL, ${started})`;
         return { account: String(account), family: String(family) };
     });
 
 /** The family of a refresh token, when the token is live. */
 export const liveFamily = async (hash: string): Promise<string | null> => {
-    const rows = await db()`
+    const rows = await (await db()).sql`
         SELECT family FROM sessions WHERE hash = ${hash} AND ended_at IS NULL AND expires_at > now()`;
     return rows.length === 0 ? null : String(rows[0]['family']);
 };
 
 export const endFamily = async (family: string): Promise<void> => {
-    await db()`UPDATE sessions SET ended_at = now() WHERE family = ${family} AND ended_at IS NULL`;
+    await (await db()).sql`UPDATE sessions SET ended_at = now() WHERE family = ${family} AND ended_at IS NULL`;
 };
 
 /** R15-27: every session of the account, but the one kept. */
 export const endAccountSessions = async (account: string, keepFamily: string | null): Promise<void> => {
-    await db()`
+    await (await db()).sql`
         UPDATE sessions SET ended_at = now()
         WHERE account = ${account} AND ended_at IS NULL AND family IS DISTINCT FROM ${keepFamily}`;
 };
 
-/** Whether the family of an access token is alive, and whether its account is confirmed. */
-export const tokenState = async (family: string, account: string): Promise<{ alive: boolean; confirmed: boolean }> => {
-    const rows = await db()`
+export interface TokenState {
+    alive: boolean;
+    confirmed: boolean;
+    /** The account's actors now, not the ones the token was issued with (R15-80). */
+    actors: string[];
+}
+
+/**
+ * Whether the family of an access token is alive for this account, within SESSION_MAX_MS, and the account not locked;
+ * with the account's confirmed state and live actors, all in one query (R15-80).
+ */
+export const tokenState = async (family: string, account: string): Promise<TokenState> => {
+    const rows = await (await db()).sql`
         SELECT
-            EXISTS (SELECT 1 FROM sessions WHERE family = ${family} AND ended_at IS NULL AND expires_at > now()) AS alive,
-            EXISTS (SELECT 1 FROM sign_in_accounts WHERE account = ${account} AND confirmed_at IS NOT NULL) AS confirmed`;
-    return { alive: rows[0]['alive'] === true, confirmed: rows[0]['confirmed'] === true };
+            EXISTS (
+                SELECT 1 FROM sessions
+                WHERE family = ${family} AND account = ${account} AND ended_at IS NULL AND expires_at > now()
+                  AND coalesce(family_started_at, created_at) + ${sessionMax}::interval > now()
+            ) AND a.account IS NOT NULL AND a.locked_at IS NULL AS alive,
+            a.confirmed_at IS NOT NULL AS confirmed,
+            a.actors
+        FROM (SELECT 1) one LEFT JOIN sign_in_accounts a ON a.account = ${account}`;
+    const row = rows[0];
+    return {
+        alive: row['alive'] === true,
+        confirmed: row['confirmed'] === true,
+        actors: Array.isArray(row['actors']) ? (row['actors'] as unknown[]).map(String) : [],
+    };
 };
 
 // ---- reset and confirmation tokens ------------------------------------
@@ -223,47 +289,113 @@ export const tokenState = async (family: string, account: string): Promise<{ ali
 export type Purpose = 'reset' | 'confirm';
 
 export const storeToken = async (hash: string, account: string, purpose: Purpose, expiresAt: Date): Promise<void> => {
-    await db()`
+    await (await db()).sql`
         INSERT INTO sign_in_tokens (hash, account, purpose, expires_at, used_at)
         VALUES (${hash}, ${account}, ${purpose}, ${expiresAt}, NULL)`;
 };
 
 /** R15-26: the account of a live token of this purpose, which is used up by it; null otherwise. */
 export const useToken = async (hash: string, purpose: Purpose): Promise<string | null> => {
-    const rows = await db()`
+    const rows = await (await db()).sql`
         UPDATE sign_in_tokens SET used_at = now()
         WHERE hash = ${hash} AND purpose = ${purpose} AND used_at IS NULL AND expires_at > now()
         RETURNING account`;
     return rows.length === 0 ? null : String(rows[0]['account']);
 };
 
+// ---- mails ------------------------------------------------------------
+
+/**
+ * R15-72: counts one mail under each key and answers whether it may go out: at most MAIL_PER_NAME for a `name:` key
+ * and MAIL_PER_ADDRESS for an `address:` key in MAIL_WINDOW_MS. Each count is one atomic statement.
+ */
+export const mailAllowed = async (keys: string[]): Promise<boolean> => {
+    const s = (await db()).sql;
+    const window = `${MAIL_WINDOW_MS} milliseconds`;
+    let allowed = true;
+    for (const key of keys) {
+        const rows = await s`
+            INSERT INTO sign_in_mails AS m (key, count, window_start) VALUES (${key}, 1, now())
+            ON CONFLICT (key) DO UPDATE SET
+                count = CASE WHEN m.window_start < now() - ${window}::interval THEN 1 ELSE m.count + 1 END,
+                window_start = CASE WHEN m.window_start < now() - ${window}::interval THEN now() ELSE m.window_start END
+            RETURNING count`;
+        const limit = key.startsWith('address:') ? MAIL_PER_ADDRESS : MAIL_PER_NAME;
+        if (Number(rows[0]['count']) > limit) allowed = false;
+    }
+    return allowed;
+};
+
 // ---- failures ---------------------------------------------------------
+
+const maxWait = (key: string): number => key.startsWith('address:') ? SIGN_IN_ADDRESS_MAX_WAIT_MS : SIGN_IN_MAX_WAIT_MS;
+
+/**
+ * R15-70: checks the wait of every key and counts the try under each, under a row lock in one transaction, so
+ * parallel tries cannot all pass the check. A try that makes SIGN_IN_MAX_FAILURES or more starts the next wait at
+ * once: during a wait no try runs, and after it only one. A success gives its count back ({@linkcode succeeded}).
+ * Answers 0 when the try may run (it is counted already), else the milliseconds left to wait.
+ */
+export const attempt = async (keys: string[]): Promise<number> => {
+    const sorted = [...new Set(keys)].sort();
+    const window = `${SIGN_IN_WINDOW_MS} milliseconds`;
+    return await (await db()).sql.begin(async (tx) => {
+        for (const key of sorted) {
+            await tx`
+                INSERT INTO sign_in_failures (key, count, window_start, wait_until) VALUES (${key}, 0, now(), NULL)
+                ON CONFLICT (key) DO NOTHING`;
+        }
+        const rows = await tx`
+            SELECT key, count,
+                   window_start < now() - ${window}::interval AND (wait_until IS NULL OR wait_until < now()) AS stale,
+                   coalesce(extract(epoch FROM (wait_until - now())) * 1000, 0) AS left
+            FROM sign_in_failures WHERE key IN ${tx(sorted)} ORDER BY key FOR UPDATE`;
+        const left = Math.max(0, ...rows.map((row) => Math.ceil(Number(row['left']))));
+        if (left > 0) return left;
+        for (const row of rows) {
+            const key = String(row['key']);
+            const count = row['stale'] === true ? 1 : Number(row['count']) + 1;
+            const wait = count < SIGN_IN_MAX_FAILURES
+                ? null
+                : Math.min(SIGN_IN_WAIT_MS * 2 ** (count - SIGN_IN_MAX_FAILURES), maxWait(key));
+            await tx`
+                UPDATE sign_in_failures SET
+                    count = ${count},
+                    window_start = CASE WHEN ${row['stale'] === true}::boolean THEN now() ELSE window_start END,
+                    wait_until = CASE WHEN ${wait}::bigint IS NULL THEN wait_until
+                                      ELSE now() + (${wait}::bigint * interval '1 millisecond') END
+                WHERE key = ${key}`;
+        }
+        // Counters of names nobody signs in with again would stay for good.
+        if (Math.random() < 0.01) {
+            await tx`
+                DELETE FROM sign_in_failures
+                WHERE window_start < now() - ${window}::interval AND (wait_until IS NULL OR wait_until < now())`;
+        }
+        return 0;
+    });
+};
+
+/** A success: the name's counter goes, the address gives back the try it counted (R15-23, R15-70). */
+export const succeeded = async (nameKey: string, addressKey: string): Promise<void> => {
+    const s = (await db()).sql;
+    await s`DELETE FROM sign_in_failures WHERE key = ${nameKey}`;
+    await s`
+        UPDATE sign_in_failures SET
+            count = greatest(count - 1, 0),
+            wait_until = CASE WHEN count - 1 < ${SIGN_IN_MAX_FAILURES} THEN NULL ELSE wait_until END
+        WHERE key = ${addressKey}`;
+};
 
 /** The milliseconds left to wait for any of the keys; 0 when none waits. */
 export const waitLeft = async (keys: string[]): Promise<number> => {
-    const rows = await db()`
+    const s = (await db()).sql;
+    const rows = await s`
         SELECT coalesce(max(extract(epoch FROM (wait_until - now())) * 1000), 0) AS left
-        FROM sign_in_failures WHERE key IN ${db()(keys)} AND wait_until > now()`;
+        FROM sign_in_failures WHERE key IN ${s(keys)} AND wait_until > now()`;
     return Math.max(0, Math.ceil(Number(rows[0]['left'])));
 };
 
-/** One more failure under the key; from the fifth in the window on, the key waits, the wait doubling (R15-23). */
-export const recordFailure = async (key: string): Promise<void> => {
-    const window = `${SIGN_IN_WINDOW_MS} milliseconds`;
-    const rows = await db()`
-        INSERT INTO sign_in_failures AS f (key, count, window_start, wait_until) VALUES (${key}, 1, now(), NULL)
-        ON CONFLICT (key) DO UPDATE SET
-            count = CASE WHEN f.window_start < now() - ${window}::interval
-                         AND (f.wait_until IS NULL OR f.wait_until < now()) THEN 1 ELSE f.count + 1 END,
-            window_start = CASE WHEN f.window_start < now() - ${window}::interval
-                         AND (f.wait_until IS NULL OR f.wait_until < now()) THEN now() ELSE f.window_start END
-        RETURNING count`;
-    const count = Number(rows[0]['count']);
-    if (count < SIGN_IN_MAX_FAILURES) return;
-    const wait = Math.min(SIGN_IN_WAIT_MS * 2 ** (count - SIGN_IN_MAX_FAILURES), SIGN_IN_MAX_WAIT_MS);
-    await db()`UPDATE sign_in_failures SET wait_until = now() + ${`${wait} milliseconds`}::interval WHERE key = ${key}`;
-};
-
 export const clearFailures = async (key: string): Promise<void> => {
-    await db()`DELETE FROM sign_in_failures WHERE key = ${key}`;
+    await (await db()).sql`DELETE FROM sign_in_failures WHERE key = ${key}`;
 };

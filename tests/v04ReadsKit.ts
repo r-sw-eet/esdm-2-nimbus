@@ -180,6 +180,8 @@ await sql\`CREATE TABLE IF NOT EXISTS personal_events (id text PRIMARY KEY, posi
     source text, type text, time timestamptz, data jsonb, specversion text, datacontenttype text, predecessorhash text, hash text,
     hash_version integer, traceparent text, tracestate text, event_id text)\`;
 await sql\`CREATE TABLE IF NOT EXISTS forgotten (subject text PRIMARY KEY, at timestamptz)\`;
+await sql\`CREATE TABLE IF NOT EXISTS personal_newest (subject text NOT NULL, field text NOT NULL, record text NOT NULL,
+    value jsonb NOT NULL, position bigint NOT NULL, event_id text, previous jsonb, PRIMARY KEY (subject, field, record))\`;
 let position = 0;
 const item = (id, owner, name, color, tier, more = {}) => ({ id, owner, name, color, tier, contact: id, ...more });
 const listed = async (...args) => {
@@ -191,14 +193,25 @@ const listed = async (...args) => {
 // A chain written newest first, its hashes opaque, so only the position gives the order (R15-32).
 let chained = 0;
 const chain = async (subject, ...datas) => {
-    const rows = datas.map((data) => ({
+    const rows = datas.map((data) => [data, {
         id: crypto.randomUUID(), position: ++chained, subject, source: 'https://it', type: 'shop.item.listed',
         time: new Date(), data: sql.json(data), specversion: '1.0', datacontenttype: 'application/json',
         hash_version: 2, predecessorhash: crypto.randomUUID(), hash: crypto.randomUUID(),
-    }));
-    for (const row of rows.reverse()) await sql\`INSERT INTO personal_events \${sql(row)}\`;
+    }]);
+    for (const [data, row] of rows.reverse()) {
+        await sql\`INSERT INTO personal_events \${sql(row)}\`;
+        // The store writes the newest row with each chain row (R15-74); a read joins only that.
+        for (const [field, value] of Object.entries(data)) {
+            await sql\`INSERT INTO personal_newest VALUES (\${subject}, \${field}, '', \${sql.json(value)}, \${row.position})
+                ON CONFLICT (subject, field, record) DO UPDATE SET value = EXCLUDED.value, position = EXCLUDED.position
+                WHERE personal_newest.position < EXCLUDED.position\`;
+        }
+    }
 };
-const erase = (subject) => sql\`DELETE FROM personal_events WHERE subject = \${subject}\`;
+const erase = async (subject) => {
+    await sql\`DELETE FROM personal_events WHERE subject = \${subject}\`;
+    await sql\`DELETE FROM personal_newest WHERE subject = \${subject}\`;
+};
 const forget = (subject) => sql\`INSERT INTO forgotten VALUES (\${subject}, now())\`;
 const caller = (tenant) => ({ subject: 'u-' + tenant, tenant, actors: [], roles: [] });
 const ask = (handler) => (tenant, params = []) => handler({ data: { params } }, tenant === null ? null : caller(tenant));

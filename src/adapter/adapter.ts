@@ -8,6 +8,10 @@ const ignoreMissing = (error: unknown): null => {
     throw error;
 };
 
+/** A relative path below the output folder: not absolute, no `..` part, no backslash and no NUL (R15-68). */
+const inside = (path: string): boolean =>
+    path !== '' && !path.startsWith('/') && !/[\\\0]/.test(path) && !path.split('/').includes('..');
+
 /** An in-memory tree of files an adapter wants written, keyed by relative path. */
 export class GeneratedProject {
     private readonly fileMap = new Map<string, string>();
@@ -22,6 +26,10 @@ export class GeneratedProject {
 
     /** Writes the tree, and removes what the last generation wrote there and this one does not. */
     async writeTo(directory: string): Promise<void> {
+        const outside = [...this.fileMap.keys()].find((path) => !inside(path));
+        if (outside !== undefined) {
+            throw new Error(`a generated path leads out of the output folder: ${JSON.stringify(outside)}`);
+        }
         const root = directory.replace(/\/+$/, '');
         for (const path of await this.lastWritten(root)) {
             if (!this.fileMap.has(path)) await Deno.remove(`${root}/${path}`).catch(ignoreMissing);
@@ -38,9 +46,7 @@ export class GeneratedProject {
     /** The files of the last generation by its own list; a line that leads out of the folder is none of them. */
     private async lastWritten(root: string): Promise<string[]> {
         const list = await Deno.readTextFile(`${root}/${LIST_PATH}`).catch(ignoreMissing);
-        return (list ?? '').split('\n').filter((path) =>
-            path !== '' && !path.startsWith('/') && !/[\\\0]/.test(path) && !path.split('/').includes('..')
-        );
+        return (list ?? '').split('\n').filter(inside);
     }
 }
 

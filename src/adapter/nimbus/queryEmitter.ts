@@ -351,7 +351,9 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         lines.push('');
     }
     if (personal !== null) {
-        lines.push('/** The columns joined from the chains of `personal_events` at read time (R15-32). */');
+        lines.push(
+            '/** The columns joined from the newest rows of `personal_newest` at read time (R15-32, R15-74). */',
+        );
         lines.push(
             'const PERSONAL: PersonalSpec = ' +
                 JSON.stringify({ columns: personal.columns, customFields: personal.customFields, key }) + ';',

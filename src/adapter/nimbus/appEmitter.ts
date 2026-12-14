@@ -490,7 +490,7 @@ export function emitBootstrap(
     const app: AppParts = { flags: hasFlags(model), uploads: hasUploads(model), system: needsSystem(model) };
     project.add('.env.example', envExample(adapter));
     project.add('.dockerignore', '.git/\n.env\n');
-    project.add('Dockerfile', dockerfile(auth !== null));
+    project.add('Dockerfile', dockerfile(auth !== null, app.uploads));
     project.add(
         'compose.yaml',
         composeWithEnv(composeYaml(adapter, appName, app), [...authEnvNames(adapter, model), ...flagEnvNames(model)]),
@@ -664,7 +664,9 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
             ? "// R15-49: what a crash left pending goes before the first upload.\nif (appRole !== 'worker') await atBoot('files', startFileSweep);\n"
             : '');
     const authImports = auth === null ? '' : "import { AUTH_MODEL } from './auth.ts';\n";
-    const gateImports = auth === null ? '' : "import { prepareAuth } from './shared/gate.ts';\n";
+    const gateImports = auth === null
+        ? ''
+        : `import { prepareAuth${auth === 'issue' ? ', trustedProxies' : ''} } from './shared/gate.ts';\n`;
     const signInImports = auth === 'issue' ? "import { prepareSignIn } from './shared/signIn.ts';\n" : '';
     const systemImport = app.system ? "import { bootSystem } from './system/boot.ts';\n" : '';
     const systemBoot = app.system ? "await atBoot('system', bootSystem);\n" : '';
@@ -672,7 +674,7 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
         ? ''
         : "\n// R15-5: a token config that is missing or broken ends the process before anything else (exit 78).\nif (appRole !== 'worker') await atBoot('auth', () => prepareAuth(AUTH_MODEL));\n";
     const signInBoot = auth === 'issue'
-        ? "if (appRole !== 'worker') await atBoot('signInStore', prepareSignIn);\n"
+        ? "if (appRole !== 'worker') await atBoot('signInStore', prepareSignIn);\n// R15-71: a broken proxy list ends the process (exit 78).\nif (appRole !== 'worker') await atBoot('trustedProxies', () => void trustedProxies());\n"
         : '';
     return `import './otel.ts';
 import {
@@ -1011,7 +1013,7 @@ export function httpTs(
         : '';
     const authImports = auth === null ? '' : "import { AUTH_MODEL } from './auth.ts';\n";
     const gateImports = auth === null ? '' : "import { authHealth, authReady, prepareAuth } from './shared/gate.ts';\n";
-    const signInImports = auth === 'issue' ? "import { signInRouter } from './shared/signIn.ts';\n" : '';
+    const signInImports = auth === 'issue' ? "import { prepareSignIn, signInRouter } from './shared/signIn.ts';\n" : '';
     const notReady = auth === null
         ? ''
         : "!authReady() ? starting(c, 'the keys of the token check are not loaded yet') : ";
@@ -1021,7 +1023,8 @@ export function httpTs(
         : '';
     const prepare = auth === null
         ? ''
-        : '\n    // Every HTTP isolate loads its own keys; boot has checked the config already.\n    void prepareAuth(AUTH_MODEL).catch(() => {});\n';
+        : '\n    // Every HTTP isolate loads its own keys; boot has checked the config already.\n    void prepareAuth(AUTH_MODEL).catch(() => {});\n' +
+            (auth === 'issue' ? '    void prepareSignIn().catch(() => {});\n' : '');
     return `import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { CORRELATION_ID_KEY, getCorrelationId, handleError, logger } from '@nimbus-cqrs/hono';
 import { getEnv } from '@nimbus-cqrs/utils';
@@ -1065,6 +1068,59 @@ app.use(async (c: Context, next: Next) => {
 const devConsole = Deno.env.get('DEV_CONSOLE') === 'true';
 if (devConsole) app.use(cors({ origin: '*', allowMethods: ['GET', 'POST', 'OPTIONS'] }));
 app.use(secureHeaders(devConsole ? { crossOriginResourcePolicy: 'cross-origin' } : {}));
+
+// No answer is a page: it loads nothing and no page frames it; a stored file is also sandboxed (R15-78).
+export const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+app.use(async (c: Context, next: Next) => {
+    await next();
+    c.res.headers.set('Content-Security-Policy', c.req.path.startsWith('/files/') ? API_CSP + '; sandbox' : API_CSP);
+});
+
+// Deno.serve has no read timeouts, so the body is read against two deadlines here (R15-78).
+export const BODY_READ_TIMEOUT_MS = Number(Deno.env.get('BODY_READ_TIMEOUT_MS')) || 60_000;
+export const BODY_IDLE_TIMEOUT_MS = Number(Deno.env.get('BODY_IDLE_TIMEOUT_MS')) || 10_000;
+
+const requestTimeout = () =>
+    new Exception('REQUEST_TIMEOUT', 'The request body did not arrive in time', { errorCode: 'REQUEST_TIMEOUT' }, 408);
+
+const timed = (body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> => {
+    const reader = body.getReader();
+    const end = Date.now() + BODY_READ_TIMEOUT_MS;
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const late = new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(
+                    () => reject(requestTimeout()),
+                    Math.max(0, Math.min(BODY_IDLE_TIMEOUT_MS, end - Date.now())),
+                );
+            });
+            try {
+                const next = await Promise.race([reader.read(), late]);
+                if (next.done) controller.close();
+                else controller.enqueue(next.value);
+            } catch (error) {
+                reader.cancel().catch(() => {});
+                controller.error(error);
+            } finally {
+                clearTimeout(timer);
+            }
+        },
+        cancel: (reason) => reader.cancel(reason),
+    });
+};
+
+app.use(async (c: Context, next: Next) => {
+    const body = c.req.raw.body;
+    if (body !== null) c.req.raw = new Request(c.req.raw, { body: timed(body), duplex: 'half' } as RequestInit);
+    await next();
+});
+
+// A client that left before its request was read is no fault of the app.
+const clientGone = (c: Context, error: unknown): boolean =>
+    c.req.raw.signal.aborted || error instanceof Deno.errors.BadResource ||
+    error instanceof Deno.errors.ConnectionReset || error instanceof Deno.errors.BrokenPipe ||
+    error instanceof Deno.errors.UnexpectedEof || error instanceof Deno.errors.Http;
 
 const starting = (c: Context, message: string) => {
     c.header('Retry-After', '1');
@@ -1179,11 +1235,18 @@ app.notFound((c) => handleError(notFound(), c));
 
 // Every refusal names its errorCode (1003 envelope); the framework's own input check names only the kind.
 app.onError((error, c) => {
+    if (!(error instanceof Exception) && clientGone(c, error)) {
+        getLogger().info({ category: 'HttpApi', message: \`the client went away before its request was read: \${describe(error)}\` });
+        return new Response(null, { status: 499 });
+    }
     if (error instanceof Exception && typeof error.details?.errorCode !== 'string') {
         error.details = { errorCode: error.name, ...error.details };
     }
     // A store that cannot answer in time fails the request as unavailable, never as a bare 500 (1002 section 10).
     if (!(error instanceof Exception) && classify(error) === 'transient') return unavailable(c, error);
+    if (error instanceof Exception && typeof error.details?.retryAfter === 'number') {
+        c.header('Retry-After', String(error.details.retryAfter));
+    }
     if (error instanceof Exception) return handleError(error, c);
     // Only the answer of a command: in a reaction the same failure counts.
     if ((error as { eventTooLarge?: unknown }).eventTooLarge === true) return handleError(eventTooLarge(), c);
@@ -1280,6 +1343,11 @@ export const READ_STORE_DEADLINE_MS = 5_000;
 export const initMongoDB = () => {
     const uri = process.env.MONGO_URL;
     if (!uri) throw new Misconfigured('MONGO_URL must be set');
+    // The login apart from the URL, so a password needs no URL encoding.
+    const password = process.env.MONGO_PASSWORD;
+    const login = password
+        ? { auth: { username: process.env.MONGO_USER || 'app', password }, authSource: process.env.MONGO_AUTH_SOURCE || 'admin' }
+        : {};
 
     setupMongoConnectionManager({
         name: 'default',
@@ -1298,6 +1366,7 @@ export const initMongoDB = () => {
                 strict: false,
                 deprecationErrors: true,
             },
+            ...login,
         },
     });
 };
@@ -1393,6 +1462,8 @@ DEV_CONSOLE=true
 
 MONGO_DB=app
 MONGO_URL=mongodb://readstore:27017
+MONGO_USER=app
+MONGO_PASSWORD=${LOCAL_MONGO_PASSWORD}
 
 ${adapter.eventStoreEnv(adapter.storeSecret().local).map(([name, value]) => name + '=' + value).join('\n')}
 
@@ -1402,20 +1473,43 @@ ${adapter.eventStoreEnv(adapter.storeSecret().local).map(([name, value]) => name
 `;
 }
 
-export function dockerfile(auth = false): string {
-    return `FROM denoland/deno:2.9.2
+/** The base image by digest: a tag can be moved, so a build takes exactly the image that was tested (R15-75). */
+export const DENO_IMAGE = 'denoland/deno:2.9.2@sha256:69a9f3033e3f381770452648b1cbf4ae96ea409f7ef24f30afeff3d380705f62';
+
+/** Where the worker leaves its heartbeat for `ops status --alive`. */
+export const HEARTBEAT_FILE = '/tmp/esdm-worker.alive';
+
+/** The rights of every process of the image (R15-76): no subprocess, no FFI, writes only where the app keeps data. */
+export const denoRights = (uploads: boolean): string[] => [
+    '--allow-net',
+    '--allow-env',
+    // The MongoDB driver sends os.release() in its handshake; without it the server refuses the connection.
+    '--allow-sys=osRelease',
+    `--allow-read=/app,${HEARTBEAT_FILE}`,
+    `--allow-write=${uploads ? '/app/files,' : ''}${HEARTBEAT_FILE}`,
+];
+
+export function dockerfile(auth = false, uploads = false): string {
+    const rights = denoRights(uploads);
+    return `FROM ${DENO_IMAGE}
 
 WORKDIR /app
-COPY deno.json deno.json
+# The packages of deno.lock and nothing else; without the file the build stops (see README).
+COPY deno.json deno.lock ./
 COPY src src
 ${auth ? 'COPY auth.yaml auth.yaml\n' : ''}
-RUN deno cache src/main.ts src/worker.ts src/ops.ts
+RUN deno cache --frozen src/main.ts src/worker.ts src/ops.ts
 # The repair CLI of 1001 M16: docker compose exec worker ops status
-RUN printf '%s\\n' '#!/bin/sh' 'exec deno run -A --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\
+RUN printf '%s\\n' '#!/bin/sh' 'exec deno run ${rights.join(' ')} --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\
     && chmod +x /usr/local/bin/ops
-
+${
+        uploads
+            ? '# A new volume takes the owner of this folder, so the app can write its files.\nRUN mkdir -p /app/files && chown deno:deno /app/files\n'
+            : ''
+    }
+USER deno
 EXPOSE 3100
-CMD ["run", "-A", "src/main.ts"]
+CMD [${['run', ...rights, 'src/main.ts'].map((arg) => JSON.stringify(arg)).join(', ')}]
 `;
 }
 
@@ -1429,7 +1523,7 @@ export function composeYaml(
     // One tag for every service of the app: the worker runs the very image the api runs.
     const image = '${COMPOSE_PROJECT_NAME:-' + appName.toLowerCase().replace(/[^a-z0-9_.-]/g, '-') + '}-app';
     const migrate = adapter.migrateService(image);
-    const secrets = adapter.composeSecrets();
+    const secrets: [string, string][] = [...adapter.composeSecrets(), ['readstore', MONGO_PASSWORD]];
     const variables = secrets.map(([, variable]) => variable);
     const named = variables.length === 1
         ? variables[0]
@@ -1452,6 +1546,8 @@ export function composeYaml(
             ...(role === 'api' ? ['      HTTP_PORT: "3100"', '      APP_CPUS: "2"'] : []),
             '      MONGO_DB: app',
             '      MONGO_URL: "mongodb://readstore:27017"',
+            '      MONGO_USER: app',
+            '      MONGO_PASSWORD: ${' + MONGO_PASSWORD + ':-}',
             ...adapter.eventStoreEnv(secret).map(([name, value]) => '      ' + name + ': "' + value + '"'),
             '    # started is not ready: every role probes its stores at boot',
             '    depends_on:',
@@ -1466,7 +1562,8 @@ export function composeYaml(
                 : '      # the heartbeat of the feeds; a halted feed still beats, a dead one does not\n' +
                     '      test: ["CMD", "ops", "status", "--alive"]',
             COMPOSE_HEALTH_CADENCE.trimEnd(),
-            ...(role === 'api' ? ['    ports:', '      - "8080:3100"'] : []),
+            // R15-77: this machine only; a proxy with TLS publishes it.
+            ...(role === 'api' ? ['    ports:', '      - "127.0.0.1:8080:3100"'] : []),
             // The local file store of 0012: the worker deletes files when it completes a forget (R15-33).
             ...(app.uploads ? ['    volumes:', '      - files-data:/app/files'] : []),
         ];
@@ -1477,7 +1574,7 @@ export function composeYaml(
 # outbound handlers), one image in two roles.
 #
 # To deploy: \`docker compose -f compose.yaml up -d\` with ${named} in the environment or in a file .env.
-# It publishes the api only. The readstore has no login: whoever is in this compose network can read and write it.
+# It publishes the api only, on 127.0.0.1. The readstore takes the app's login (${MONGO_PASSWORD}).
 services:
 ${
         adapter.eventStoreService(secret)
@@ -1487,11 +1584,16 @@ ${
   readstore:
     image: mongo:7
     restart: unless-stopped
+    # R15-77: made once, when the volume is new; the ping of the healthcheck needs no login
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: app
+      MONGO_INITDB_ROOT_PASSWORD: "\${${MONGO_PASSWORD}:-}"
     volumes:
       - readstore-data:/data/db
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-${COMPOSE_HEALTH_CADENCE}
+${COMPOSE_HEALTH_CADENCE}    secrets: [readstore]
+
 ${migrate === '' ? '' : migrate + '\n'}${appService('api')}
 ${appService('worker')}
 volumes:
@@ -1505,28 +1607,34 @@ export function composeOverrideYaml(adapter: NimbusEventSourcingDbAdapter): stri
     const { name, local } = adapter.storeSecret();
     const deployed = new Map(adapter.eventStoreEnv('${' + name + ':-}'));
     const settings = adapter.eventStoreEnv(local).filter(([key, value]) => deployed.get(key) !== value)
-        .map(([key, value]) => `      ${key}: "${value}"\n`).join('');
+        .map(([key, value]) => `      ${key}: "${value}"\n`).join('') +
+        `      ${MONGO_PASSWORD}: "${LOCAL_MONGO_PASSWORD}"\n`;
     return `# Local work only: \`docker compose up\` reads this file by itself, \`docker compose -f compose.yaml up\` does not.
-# It has a known secret for the event store, opens both stores to this machine and switches the domain console
+# It has known secrets for both stores, opens both stores to this machine and switches the domain console
 # surface of 1003 on (/_dev/* and CORS); never deploy it. \`!reset\` needs Docker Compose 2.24 or later.
 services:
   eventstore:
     secrets: !reset []
 ${adapter.localEventStore(local)}
   readstore:
+    secrets: !reset []
+    environment:
+      MONGO_INITDB_ROOT_PASSWORD: "${LOCAL_MONGO_PASSWORD}"
     ports:
       - "127.0.0.1:27018:27017"
 
 ${adapter.localMigrate()}  api:
     environment:
 ${settings}      DEV_CONSOLE: "true"
-    ports: !override
-      - "127.0.0.1:8080:3100"
 
   worker:
     environment:
 ${settings}`;
 }
+
+/** The variable of the read store's password (R15-77), and its value on the local stack. */
+export const MONGO_PASSWORD = 'MONGO_PASSWORD';
+export const LOCAL_MONGO_PASSWORD = 'app';
 
 // The token of the local stack's store: EventSourcingDB wants 32 characters once its data is kept.
 export const ESDB_LOCAL_TOKEN = 'dev-insecure-token-do-not-use-in-production';

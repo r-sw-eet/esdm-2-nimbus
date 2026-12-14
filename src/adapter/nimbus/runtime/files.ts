@@ -5,6 +5,7 @@ import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
 import { ulid } from '@std/ulid';
+import { newId } from './reaction.ts';
 import type { Context } from 'hono';
 import type { Caller } from './caller.ts';
 import { accessDenied, fileKind, notFound } from './errors.ts';
@@ -34,6 +35,8 @@ export interface UploadSpec {
     fields: Readonly<Record<string, UploadField>>;
     /** The field of the body that names the data subject of personal files. */
     subject: string | null;
+    /** A create whose personal files belong to the new record: the door mints its id when the body has none. */
+    mint?: boolean;
 }
 
 // ---- the kind (0012 section 2) -----------------------------------------
@@ -179,6 +182,8 @@ export const storePending = async (
     files: { field: string; bytes: Uint8Array<ArrayBuffer>; type: string }[],
 ): Promise<string[]> => {
     const ids: string[] = [];
+    // R15-66: the record a create makes is the data subject; its id is known before the files are stored.
+    if (spec.mint === true && spec.subject !== null && (data[spec.subject] ?? '') === '') data[spec.subject] = newId();
     try {
         for (const { field, bytes, type } of files) {
             const id = 'file_' + ulid();

@@ -1,7 +1,7 @@
 // The lint of 0012 (uploads) over a resolved model.
 
 import type { FeelNode } from '../feel/feel.ts';
-import { ANNOTATION, parseSize, UPLOAD_KINDS, UPLOAD_MAX_LIMIT } from '../model/marks.ts';
+import { ANNOTATION, holdsFile, parseSize, UPLOAD_KINDS, UPLOAD_MAX_LIMIT } from '../model/marks.ts';
 import { planProcessManager } from '../model/pmPlan.ts';
 import { conventional, planPolicy } from '../model/policyPlan.ts';
 import type { Command, Event, Findings, Model } from '../model/types.ts';
@@ -77,6 +77,40 @@ export const uploadFindings = (model: Model): Findings => {
             }
         }
     };
+    // R15-65: the file read check knows a column by its mark; a column fed from an upload field needs it.
+    for (const readModel of model.boundedContexts.flatMap((c) => c.readModels)) {
+        const fed = new Set(readModel.projections.flatMap((p) => {
+            const event = model.aggregate(p.boundedContext, p.aggregate)?.events.find((e) => e.name === p.event);
+            return event === undefined ? [] : eventUploadFields(model, event);
+        }));
+        for (const column of readModel.columns.fields) {
+            const at = `read model "${readModel.name}": "${column.name}"`;
+            const mark = column.annotations[ANNOTATION.file];
+            if (mark !== undefined && mark !== 'true' && mark !== 'false') {
+                fail('E8', at, `the file mark is "${mark}", not "true" or "false"`);
+            } else if (holdsFile(column.schema) && column.jsonType !== 'string') {
+                fail('E8', at, `a column marked as a file holds the file id, a string, not ${column.jsonType}`);
+            }
+            if (fed.has(column.name) && mark === undefined) {
+                fail('E7', at, 'it is fed from an upload field and lacks esdm-extensions.io/file: "true"');
+            }
+        }
+    }
+
+    // R15-66: on a create the new record owns its personal files, so the door must be able to name its id.
+    for (const aggregate of model.aggregates()) {
+        for (const command of aggregate.commands.filter((c) => c.lifecycle === 'create')) {
+            const own = command.uploadFields().find((f) => f.dataClass === 'personal' && f.dataSubject === null);
+            if (own !== undefined && !command.data.has(aggregate.identityField)) {
+                fail(
+                    'E9',
+                    `command "${command.name}": "${own.name}"`,
+                    `a personal file of a create belongs to the new record; the command needs its id field "${aggregate.identityField}"`,
+                );
+            }
+        }
+    }
+
     // Refused by name: this generator builds the local file store only.
     for (const command of model.aggregates().flatMap((a) => a.commands)) {
         const store = command.uploadStore ?? 'local';

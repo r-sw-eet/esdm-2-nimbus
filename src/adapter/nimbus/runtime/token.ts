@@ -17,7 +17,15 @@ export interface AuthSettings {
     mode: 'key' | 'issuer' | 'issue';
     key: string | null;
     issuer: string | null;
-    issue: { privateKey: string; accessMinutes: number; refreshDays: number } | null;
+    issue: {
+        privateKey: string;
+        /** AUTH_ISSUE_KEY_OLD: the key before the last change, valid one access lifetime after the start (R15-79). */
+        previousKey: string | null;
+        /** The `iss` of every own token: the app's base URL (R15-24, R15-79). */
+        issuer: string;
+        accessMinutes: number;
+        refreshDays: number;
+    } | null;
     audience: string;
     claims: { subject: string; tenant: string; actors: string };
 }
@@ -63,10 +71,17 @@ export const readAuthSettings = (
     const claims = { ...DEFAULT_CLAIMS };
     for (const [name, value] of Object.entries(rec(auth['claims']))) {
         const path = String(value ?? '');
-        if (!(name in claims) || path.split('.').some((s) => s.trim() === '') || path.split('.')[0] === 'act') {
+        if (
+            !(name in claims) || path.split('.').some((s) => !CLAIM_SEGMENT.test(s) || UNSAFE_KEYS.has(s)) ||
+            path.split('.')[0] === 'act'
+        ) {
             throw new Misconfigured(`auth.yaml: the claim ${name} "${path}" cannot be read`);
         }
         claims[name as keyof typeof claims] = path;
+    }
+    // R15-63: plain HTTP to an issuer is for tests only; the dev mode of an app is its 1003 console.
+    if (env('AUTH_ISSUER_INSECURE') === 'true' && env('DEV_CONSOLE') !== 'true') {
+        throw new Misconfigured('AUTH_ISSUER_INSECURE is for tests only: it needs DEV_CONSOLE=true');
     }
     const mode = modes[0];
     const audience = resolve(auth['audience'], 'audience', env);
@@ -74,7 +89,7 @@ export const readAuthSettings = (
         const issuer = resolve(auth['issuer'], 'issuer', env).replace(/\/+$/, '');
         let https = false;
         try {
-            https = new URL(issuer).protocol === 'https:' || Deno.env.get('AUTH_ISSUER_INSECURE') === 'true';
+            https = new URL(issuer).protocol === 'https:' || env('AUTH_ISSUER_INSECURE') === 'true';
         } catch { /* not a URL */ }
         if (!https) throw new Misconfigured(`the issuer "${issuer}" is not an absolute HTTPS URL`);
         return { mode, key: null, issuer, issue: null, audience, claims };
@@ -88,12 +103,15 @@ export const readAuthSettings = (
             }
             return Number(v);
         };
+        const previous = env('AUTH_ISSUE_KEY_OLD');
         return {
             mode,
             key: null,
             issuer: null,
             issue: {
                 privateKey: resolve(issue['privateKey'], 'issue.privateKey', env),
+                previousKey: previous === undefined || previous.trim() === '' ? null : previous,
+                issuer: ownIssuer(env),
                 accessMinutes: whole('accessMinutes', 15),
                 refreshDays: whole('refreshDays', 30),
             },
@@ -103,6 +121,10 @@ export const readAuthSettings = (
     }
     return { mode, key: resolve(auth['key'], 'key', env), issuer: null, issue: null, audience, claims };
 };
+
+/** The base URL of this app, the `iss` of its own tokens. */
+export const ownIssuer = (env: (name: string) => string | undefined = (name) => Deno.env.get(name)): string =>
+    (env('APP_BASE_URL') ?? `http://localhost:${env('HTTP_PORT') ?? '3100'}`).replace(/\/+$/, '');
 
 // ---- keys -------------------------------------------------------------
 
@@ -206,14 +228,14 @@ export interface SigningKey {
     verify: VerifyKey;
 }
 
-export const importSigningKey = async (pem: string): Promise<SigningKey> => {
+export const importSigningKey = async (pem: string, what = 'issue.privateKey'): Promise<SigningKey> => {
     const der = pemBody(pem, 'PRIVATE KEY');
-    if (der === null) throw new Misconfigured('issue.privateKey is no PKCS #8 PEM private key');
+    if (der === null) throw new Misconfigured(`${what} is no PKCS #8 PEM private key`);
     let privateKey: CryptoKey;
     try {
         privateKey = await crypto.subtle.importKey('pkcs8', der, { name: 'Ed25519' }, true, ['sign']);
     } catch {
-        throw new Misconfigured('issue.privateKey is no Ed25519 private key');
+        throw new Misconfigured(`${what} is no Ed25519 private key`);
     }
     const jwk = await crypto.subtle.exportKey('jwk', privateKey);
     // RFC 7638 thumbprint: the members in lexical order.
@@ -330,9 +352,13 @@ export const signJwt = async (payload: Rec, key: SigningKey): Promise<string> =>
 // ---- claims -----------------------------------------------------------
 
 /** A claim by its dotted path (`realm_access.roles`). */
+// auth.yaml is read again at boot, and a deployment may edit it after the generator's name gate (R15-68).
+const CLAIM_SEGMENT = /^[A-Za-z0-9_:/-]+$/;
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export const claimAt = (payload: Rec, path: string): unknown =>
     path.split('.').reduce<unknown>(
-        (at, key) => (at !== null && typeof at === 'object' ? (at as Rec)[key] : undefined),
+        (at, key) => (at !== null && typeof at === 'object' && Object.hasOwn(at, key) ? (at as Rec)[key] : undefined),
         payload,
     );
 
@@ -368,6 +394,9 @@ export class KeySource {
     /** A refresh failed while running; the old keys stay (R15-10). */
     degraded = false;
     signing: SigningKey | null = null;
+    /** The key before the last change (R15-79), and until when it still verifies. */
+    previous: SigningKey | null = null;
+    previousUntil = 0;
 
     constructor(readonly settings: AuthSettings, private readonly fetcher: typeof fetch = fetch) {}
 
@@ -375,8 +404,14 @@ export class KeySource {
     async loadFixed(): Promise<void> {
         if (this.settings.mode === 'key') this.keys = [await importFixedKey(this.settings.key!)];
         if (this.settings.mode === 'issue') {
-            this.signing = await importSigningKey(this.settings.issue!.privateKey);
+            const issue = this.settings.issue!;
+            this.signing = await importSigningKey(issue.privateKey);
             this.keys = [this.signing.verify];
+            if (issue.previousKey !== null) {
+                this.previous = await importSigningKey(issue.previousKey, 'AUTH_ISSUE_KEY_OLD');
+                // A token of the old key was issued before this start, so it ends within one access lifetime.
+                this.previousUntil = Date.now() + issue.accessMinutes * 60_000 + CLOCK_SKEW_S * 1000;
+            }
         }
         if (this.settings.mode !== 'issuer') this.loaded = true;
     }
@@ -426,6 +461,7 @@ export class KeySource {
 
     /** The keys for a `kid`; an unknown one refreshes the set at most once per KEYS_REFRESH_MIN_MS. */
     async keysFor(kid: string | null): Promise<VerifyKey[]> {
+        if (this.settings.mode === 'issue') return this.ownKeys().filter((k) => k.kid === kid).map((k) => k.verify);
         if (this.settings.mode !== 'issuer') return this.keys;
         if (Date.now() >= this.expiresAt) await this.refresh();
         const known = () => this.keys.filter((k) => kid === null ? this.keys.length === 1 : k.kid === kid);
@@ -438,10 +474,16 @@ export class KeySource {
         return !this.loaded ? 'starting' : this.degraded ? 'degraded' : this.settings.mode;
     }
 
+    /** The own keys that verify now: the signing key, and the previous one within its time (R15-79). */
+    ownKeys(): SigningKey[] {
+        const previous = this.previous !== null && Date.now() < this.previousUntil ? [this.previous] : [];
+        return this.signing === null ? [] : [this.signing, ...previous];
+    }
+
     verify(token: string): Promise<Rec> {
         return verifyJwt(token, (kid) => this.keysFor(kid), {
             audience: this.settings.audience,
-            issuer: this.settings.issuer,
+            issuer: this.settings.mode === 'issue' ? this.settings.issue!.issuer : this.settings.issuer,
             allowHmac: this.settings.mode === 'key' && this.keys[0]?.alg === 'HS256',
         });
     }

@@ -1,4 +1,5 @@
-// Personal values of 0003 at read time: the chains of `personal_events`, read newest first, joined into answers (R15-32).
+// Personal values of 0003 at read time: the newest value per subject, field and record (R15-74), joined into answers
+// (R15-32). The chains of `personal_events` stay the source of truth; a read never walks one.
 
 import postgres from 'postgres';
 import type { Doc } from './rows.ts';
@@ -88,12 +89,7 @@ const grouped = <T extends ChainRow>(rows: T[], by: (row: T) => string): Map<str
 /** The chains of the data subjects; a forgotten subject has none, also before boot erased it again. */
 export const readChains = async (sql: Sql, subjects: string[]): Promise<Map<string, ChainRow[]>> => {
     if (subjects.length === 0) return new Map();
-    const forgotten = new Set(
-        (await rowsOf(() =>
-            sql<{ subject: string }[]>`
-            SELECT subject FROM forgotten WHERE subject = ANY(${listOf(sql, subjects)})`
-        )).map((row) => row.subject),
-    );
+    const forgotten = await forgottenOf(sql, subjects);
     const open = subjects.filter((subject) => !forgotten.has(subject));
     if (open.length === 0) return new Map();
     const rows = await rowsOf(() =>
@@ -102,6 +98,41 @@ export const readChains = async (sql: Sql, subjects: string[]): Promise<Map<stri
         WHERE subject = ANY(${listOf(sql, open)})`
     );
     return grouped(rows, (row) => row.subject);
+};
+
+/** The subjects of the list that are forgotten; boot erases them again after a restore. */
+const forgottenOf = async (sql: Sql, subjects: string[]): Promise<Set<string>> =>
+    new Set(
+        (await rowsOf(() =>
+            sql<{ subject: string }[]>`
+            SELECT subject FROM forgotten WHERE subject = ANY(${listOf(sql, subjects)})`
+        )).map((row) => row.subject),
+    );
+
+export interface NewestWanted {
+    subject: string;
+    field: string;
+    /** The record the value was written through, or '' for the subject's own newest value. */
+    record: string;
+}
+
+const newestKey = (w: NewestWanted): string => JSON.stringify([w.subject, w.field, w.record]);
+
+/** The newest values asked for, one primary key read each; a forgotten subject has none (R15-74). */
+export const readNewest = async (sql: Sql, wanted: NewestWanted[]): Promise<Map<string, unknown>> => {
+    const out = new Map<string, unknown>();
+    if (wanted.length === 0) return out;
+    const forgotten = await forgottenOf(sql, [...new Set(wanted.map((w) => w.subject))]);
+    const open = wanted.filter((w) => !forgotten.has(w.subject));
+    if (open.length === 0) return out;
+    const rows = await rowsOf(() =>
+        sql<(NewestWanted & { value: string })[]>`
+        SELECT n.subject, n.field, n.record, n.value::text AS value FROM personal_newest n
+        JOIN jsonb_to_recordset(${JSON.stringify(open)}::text::jsonb) AS w(subject text, field text, record text)
+            ON n.subject = w.subject AND n.field = w.field AND n.record = w.record`
+    );
+    for (const row of rows) out.set(newestKey(row), JSON.parse(String(row.value)));
+    return out;
 };
 
 const recordOf = (subject: string): string => subject.slice(0, subject.lastIndexOf('/'));
@@ -128,16 +159,31 @@ export const readRecordChains = async (
     return out;
 };
 
-/** The newest value of every custom field of each record, fields without a value left out. */
+/** The newest value of every custom field of each record, fields without a value left out; from the newest rows. */
 export const customValues = async (sql: Sql, records: string[]): Promise<Map<string, Record<string, unknown>>> => {
     const out = new Map<string, Record<string, unknown>>();
-    for (const [record, fields] of await readRecordChains(sql, records)) {
-        const values: Record<string, unknown> = {};
-        for (const [field, rows] of fields) {
-            const value = customValue(field, rows);
-            if (value !== null) values[field] = value;
+    if (records.length === 0) return out;
+    const rows = await rowsOf(() =>
+        sql<{ subject: string; field: string; value: string; position: string | number }[]>`
+        SELECT subject, field, value::text AS value, position FROM personal_newest
+        WHERE strpos(subject, '/') > 0 AND record = ''
+            AND substr(subject, 1, length(subject) - strpos(reverse(subject), '/')) = ANY(${listOf(sql, records)})`
+    );
+    // A custom chain holds `value`; an older one may name the field itself. The newer of the two counts.
+    const newest = new Map<string, { value: unknown; position: bigint }>();
+    for (const row of rows) {
+        const field = fieldOf(row.subject);
+        if (row.field !== 'value' && row.field !== field) continue;
+        const position = BigInt(row.position);
+        const seen = newest.get(row.subject);
+        if (seen === undefined || seen.position < position) {
+            newest.set(row.subject, { value: JSON.parse(String(row.value)), position });
         }
-        out.set(record, values);
+    }
+    for (const [subject, { value }] of newest) {
+        if (value === null) continue;
+        const record = recordOf(subject);
+        out.set(record, { ...out.get(record), [fieldOf(subject)]: value });
     }
     return out;
 };
@@ -156,14 +202,29 @@ export const joinPersonal = async (rows: Doc[], spec: PersonalSpec, sql: Sql = p
     const subjects = [
         ...new Set(rows.flatMap((row) => spec.columns.map(([, subject]) => row[subject]).filter((s) => s != null))),
     ].map(String);
-    const chains = spec.columns.length === 0 ? new Map() : await readChains(sql, subjects);
-    const newest = new Map([...chains].map(([subject, list]) => [subject, newestFields(list)]));
+    const wanted = rows.flatMap((row) =>
+        spec.columns.flatMap(([field, subject]) =>
+            row[subject] == null ? [] : [
+                { subject: String(row[subject]), field, record: String(row[spec.key] ?? '') },
+                { subject: String(row[subject]), field, record: '' },
+            ]
+        )
+    );
+    const unique = [...new Map(wanted.map((w) => [newestKey(w), w])).values()];
+    const newest = spec.columns.length === 0 || subjects.length === 0 ? new Map() : await readNewest(sql, unique);
     const records = spec.customFields === null ? [] : [...new Set(rows.map((row) => String(row[spec.key])))];
     const custom = spec.customFields === null ? new Map() : await customValues(sql, records);
     return rows.map((row) => {
         const out = { ...row };
         for (const [column, subject] of spec.columns) {
-            out[column] = row[subject] == null ? null : newest.get(String(row[subject]))?.[column] ?? null;
+            if (row[subject] == null) {
+                out[column] = null;
+                continue;
+            }
+            const [own, any] = [String(row[spec.key] ?? ''), ''].map((record) =>
+                newestKey({ subject: String(row[subject]), field: column, record })
+            );
+            out[column] = (newest.has(own) ? newest.get(own) : newest.get(any)) ?? null;
         }
         if (spec.customFields !== null) out[spec.customFields] = custom.get(String(row[spec.key])) ?? {};
         return out;

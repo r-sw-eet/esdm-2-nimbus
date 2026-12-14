@@ -27,24 +27,27 @@ Deno.test('the EventSourcingDB stack has its PostgreSQL for data classes, custom
         // Compose refuses to start without the password, and the header names it.
         assert(service.includes('secrets: [personal]'), name);
         assert(compose.includes('  personal:\n    environment: PG_PASSWORD\n'), name);
-        assert(compose.includes('with ESDB_API_TOKEN and PG_PASSWORD in the environment'), name);
+        assert(compose.includes('with ESDB_API_TOKEN, PG_PASSWORD and MONGO_PASSWORD in the environment'), name);
         const local = files.get('compose.override.yaml')!;
         assert(local.includes('  personal:\n    secrets: !reset []\n'), name);
     }
     const plain = await modelApp(PLAIN, 'nimbus-esdb');
     assertEquals(personalService(plain.get('compose.yaml')!), null);
     assertEquals(plain.has('postgres/app-role.sh'), false);
-    assert(plain.get('compose.yaml')!.includes('with ESDB_API_TOKEN in the environment'));
+    assert(plain.get('compose.yaml')!.includes('with ESDB_API_TOKEN and MONGO_PASSWORD in the environment'));
     for (const model of [PLAIN, DATA_CLASSES]) {
         const files = await modelApp(model, 'nimbus-postgres');
         const compose = files.get('compose.yaml')!;
         assert(!compose.includes('POSTGRES_USER') && compose.includes('app-role.sh'));
         assert(files.get('postgres/app-role.sh')!.includes('CREATE ROLE :"owner"'));
-        assert(compose.includes('command: ["run", "-A", "src/ops.ts", "migrate"]'));
+        // R15-76: migrate runs with the rights of the image, never -A.
+        assert(compose.includes('"src/ops.ts", "migrate"]') && !compose.includes('"-A"'));
         assert(compose.includes('POSTGRES_URL: "postgres://owner:${POSTGRES_OWNER_PASSWORD:-}@eventstore:5432/app"'));
         assert(compose.includes('      migrate:\n        condition: service_completed_successfully'));
         assert(compose.includes('  owner:\n    environment: POSTGRES_OWNER_PASSWORD\n'));
-        assert(compose.includes('with POSTGRES_PASSWORD and POSTGRES_OWNER_PASSWORD in the environment'));
+        assert(
+            compose.includes('with POSTGRES_PASSWORD, POSTGRES_OWNER_PASSWORD and MONGO_PASSWORD in the environment'),
+        );
     }
 });
 

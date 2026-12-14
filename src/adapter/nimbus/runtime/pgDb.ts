@@ -372,6 +372,7 @@ const FUNCTIONS = [
             head INTEGER;
             ids BIGINT[] := '{}';
             added BIGINT;
+            pos BIGINT;
         BEGIN
             PERFORM pg_advisory_xact_lock(lock_key);
             FOR p IN SELECT * FROM jsonb_array_elements(item->'preconditions') LOOP
@@ -390,9 +391,26 @@ const FUNCTIONS = [
                     IF EXISTS (
                         SELECT 1 FROM eventstore s, jsonb_array_elements(p->'clauses') c
                         WHERE s.id > (p->>'position')::BIGINT
-                            AND s.event = c->>'type' AND s.payload @> (c->'data')
+                            AND s.event = c->>'type' AND s.payload @> (c->'data') AND NOT c ? 'personal'
                     ) THEN
                         RAISE EXCEPTION USING ERRCODE = 'ES409', MESSAGE = 'CONCURRENCY_CONFLICT', DETAIL = 'a consistency boundary';
+                    END IF;
+                    -- A personal value is compared by its keyed hash, written in this transaction too (R15-59).
+                    IF jsonb_path_exists(p->'clauses', '$[*].personal') THEN
+                        IF EXISTS (
+                            SELECT 1 FROM eventstore s, jsonb_array_elements(p->'clauses') c
+                            WHERE c ? 'personal' AND s.id > (p->>'position')::BIGINT
+                                AND s.event = c->>'type' AND s.payload @> (c->'data')
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM jsonb_each_text(c->'personal') k
+                                    WHERE NOT EXISTS (
+                                        SELECT 1 FROM personal_lookup l WHERE l.event_id = s.id::text
+                                            AND l.scope = s.event || '/' || k.key AND l.hash = k.value
+                                    )
+                                )
+                        ) THEN
+                            RAISE EXCEPTION USING ERRCODE = 'ES409', MESSAGE = 'CONCURRENCY_CONFLICT', DETAIL = 'a consistency boundary';
+                        END IF;
                     END IF;
                 END IF;
             END LOOP;
@@ -415,7 +433,13 @@ const FUNCTIONS = [
             FOR r IN SELECT * FROM jsonb_array_elements(COALESCE(item->'personal', '[]')) LOOP
                 INSERT INTO personal_events (subject, source, type, data, traceparent, tracestate, event_id)
                 VALUES (r->>'subject', r->>'source', r->>'type', r->'data', r->>'traceparent', r->>'tracestate',
-                    ids[(r->>'event')::INTEGER + 1]::TEXT);
+                    ids[(r->>'event')::INTEGER + 1]::TEXT)
+                RETURNING position INTO pos;
+                PERFORM personal_newest_v1(r, pos, ids[(r->>'event')::INTEGER + 1]::TEXT, false);
+            END LOOP;
+            FOR r IN SELECT * FROM jsonb_array_elements(COALESCE(item->'lookups', '[]')) LOOP
+                INSERT INTO personal_lookup (scope, hash, subject, event_id)
+                VALUES (r->>'scope', r->>'hash', r->>'subject', ids[(r->>'event')::INTEGER + 1]::TEXT);
             END LOOP;
             FOR r IN SELECT * FROM jsonb_array_elements(COALESCE(item->'secrets', '[]')) LOOP
                 PERFORM personal_secret_v1(r);
@@ -671,6 +695,34 @@ const PERSONAL_FUNCTIONS = [
         END `,
     },
     {
+        // R15-74: the newest value per subject and field, once for the subject and once for the record written through.
+        // A pending write (the outbox) keeps the value before it, so an abandoned write can put it back.
+        name: 'personal_newest_v1',
+        head: '(r JSONB, pos BIGINT, event TEXT, pending BOOLEAN) RETURNS VOID',
+        body: `
+        DECLARE
+            f TEXT;
+            v JSONB;
+            rec TEXT;
+            records TEXT[] := CASE WHEN COALESCE(r->>'record', '') = '' THEN ARRAY[''] ELSE ARRAY['', r->>'record'] END;
+        BEGIN
+            FOR f, v IN SELECT key, value FROM jsonb_each(r->'data') LOOP
+                FOREACH rec IN ARRAY records LOOP
+                    INSERT INTO personal_newest AS n (subject, field, record, value, position, event_id)
+                    VALUES (r->>'subject', f, rec, v, pos, event)
+                    ON CONFLICT (subject, field, record) DO UPDATE
+                        SET value = EXCLUDED.value, position = EXCLUDED.position, event_id = EXCLUDED.event_id,
+                            previous = CASE
+                                WHEN NOT pending THEN NULL
+                                WHEN n.event_id IS NOT DISTINCT FROM EXCLUDED.event_id THEN n.previous
+                                ELSE jsonb_build_object('value', n.value, 'position', n.position, 'event_id', n.event_id)
+                            END
+                        WHERE n.position < EXCLUDED.position;
+                END LOOP;
+            END LOOP;
+        END `,
+    },
+    {
         name: 'personal_secret_v1',
         head: '(r JSONB) RETURNS VOID',
         body: `
@@ -691,6 +743,9 @@ const PERSONAL_FUNCTIONS = [
             record TEXT := split_part(chain, '/', 1);
         BEGIN
             DELETE FROM personal_events WHERE subject = chain;
+            DELETE FROM personal_lookup WHERE subject = chain;
+            DELETE FROM personal_newest WHERE subject = chain;
+            DELETE FROM personal_rate WHERE subject = chain;
             FOR t IN SELECT * FROM jsonb_array_elements_text(COALESCE(tables, '[]')) LOOP
                 IF to_regclass(quote_ident(t)) IS NOT NULL THEN
                     EXECUTE format('DELETE FROM %I WHERE record = $1 AND field = $2', t)
@@ -709,6 +764,9 @@ const PERSONAL_FUNCTIONS = [
         BEGIN
             PERFORM pg_advisory_xact_lock(hashtext('personal_events'), hashtext(who));
             DELETE FROM personal_events WHERE subject = who OR left(subject, length(who) + 1) = who || '/';
+            DELETE FROM personal_lookup WHERE subject = who OR left(subject, length(who) + 1) = who || '/';
+            DELETE FROM personal_newest WHERE subject = who OR left(subject, length(who) + 1) = who || '/';
+            DELETE FROM personal_rate WHERE subject = who OR left(subject, length(who) + 1) = who || '/';
             DELETE FROM secrets WHERE split_part(key, '/', 2) = who;
             FOR t IN SELECT * FROM jsonb_array_elements_text(COALESCE(tables, '[]')) LOOP
                 IF to_regclass(quote_ident(t)) IS NOT NULL THEN
@@ -726,18 +784,41 @@ const PERSONAL_FUNCTIONS = [
         DECLARE
             s TEXT;
             r JSONB;
+            pos BIGINT;
             subjects TEXT[] := ARRAY(SELECT jsonb_array_elements_text(item->'subjects') ORDER BY 1);
+            -- Every value this write adds or a boundary of it checked, locked in one order (R15-59).
+            hashes TEXT[] := ARRAY(
+                SELECT DISTINCT x->>'scope' || ' ' || (x->>'hash') FROM jsonb_array_elements(
+                    COALESCE(item->'lookups', '[]') || COALESCE(item->'checks', '[]')
+                ) x ORDER BY 1
+            );
         BEGIN
             FOREACH s IN ARRAY subjects LOOP
                 PERFORM pg_advisory_xact_lock(hashtext('personal_events'), hashtext(s));
             END LOOP;
+            FOREACH s IN ARRAY hashes LOOP
+                PERFORM pg_advisory_xact_lock(hashtext('personal_lookup'), hashtext(s));
+            END LOOP;
             IF EXISTS (SELECT 1 FROM outbox WHERE subject_lock && subjects) THEN
                 RAISE EXCEPTION USING ERRCODE = 'ES423', MESSAGE = 'OUTBOX_BUSY';
+            END IF;
+            IF EXISTS (
+                SELECT 1 FROM jsonb_array_elements(COALESCE(item->'checks', '[]')) c, personal_lookup l
+                WHERE l.scope = c->>'scope' AND l.hash = c->>'hash'
+                    AND l.event_id NOT IN (SELECT jsonb_array_elements_text(c->'seen'))
+            ) THEN
+                RAISE EXCEPTION USING ERRCODE = 'ES409', MESSAGE = 'CONCURRENCY_CONFLICT', DETAIL = 'a consistency boundary';
             END IF;
             FOR r IN SELECT * FROM jsonb_array_elements(item->'personal') LOOP
                 INSERT INTO personal_events (subject, source, type, data, traceparent, tracestate, event_id)
                 VALUES (r->>'subject', r->>'source', r->>'type', r->'data', r->>'traceparent', r->>'tracestate',
-                    item->>'id');
+                    item->>'id')
+                RETURNING position INTO pos;
+                PERFORM personal_newest_v1(r, pos, item->>'id', true);
+            END LOOP;
+            FOR r IN SELECT * FROM jsonb_array_elements(COALESCE(item->'lookups', '[]')) LOOP
+                INSERT INTO personal_lookup (scope, hash, subject, event_id)
+                VALUES (r->>'scope', r->>'hash', r->>'subject', item->>'id');
             END LOOP;
             INSERT INTO outbox (id, event, subject_lock) VALUES (item->>'id', item->'event', subjects);
         END `,
@@ -764,6 +845,7 @@ const PERSONAL_FUNCTIONS = [
             FOR r IN SELECT * FROM jsonb_array_elements(COALESCE(o->'erase', '[]')) LOOP
                 PERFORM personal_erase_v1(r->>'subject', r->'tables');
             END LOOP;
+            UPDATE personal_newest SET previous = NULL WHERE event_id = row_id;
             DELETE FROM outbox WHERE id = row_id;
         END `,
     },
@@ -775,6 +857,11 @@ const PERSONAL_FUNCTIONS = [
         BEGIN
             PERFORM 1 FROM outbox WHERE id = row_id FOR UPDATE;
             DELETE FROM personal_events WHERE event_id = row_id;
+            DELETE FROM personal_lookup WHERE event_id = row_id;
+            DELETE FROM personal_newest WHERE event_id = row_id AND previous IS NULL;
+            UPDATE personal_newest SET value = previous->'value', position = (previous->>'position')::BIGINT,
+                event_id = previous->>'event_id', previous = NULL
+            WHERE event_id = row_id;
             DELETE FROM outbox WHERE id = row_id;
         END `,
     },
@@ -808,7 +895,44 @@ const PERSONAL_TABLES = [
         changed_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )`,
     'CREATE TABLE IF NOT EXISTS forgotten (subject TEXT PRIMARY KEY, at TIMESTAMPTZ NOT NULL DEFAULT now())',
+    `CREATE TABLE IF NOT EXISTS personal_lookup (
+        id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+        scope TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        event_id TEXT NOT NULL
+    )`,
+    'CREATE INDEX IF NOT EXISTS personal_lookup_hash ON personal_lookup (scope, hash)',
+    'CREATE INDEX IF NOT EXISTS personal_lookup_subject ON personal_lookup (subject)',
+    'CREATE INDEX IF NOT EXISTS personal_lookup_event ON personal_lookup (event_id)',
+    // R15-74: what a read joins; `record` is '' for the subject's own newest value.
+    `CREATE TABLE IF NOT EXISTS personal_newest (
+        subject TEXT NOT NULL,
+        field TEXT NOT NULL,
+        record TEXT NOT NULL,
+        value JSONB NOT NULL,
+        position BIGINT NOT NULL,
+        event_id TEXT,
+        previous JSONB,
+        PRIMARY KEY (subject, field, record)
+    )`,
+    'CREATE INDEX IF NOT EXISTS personal_newest_event ON personal_newest (event_id)',
+    `CREATE INDEX IF NOT EXISTS personal_newest_chain_record ON personal_newest
+        ((substr(subject, 1, length(subject) - strpos(reverse(subject), '/')))) WHERE strpos(subject, '/') > 0`,
+    `CREATE TABLE IF NOT EXISTS personal_rate (
+        subject TEXT PRIMARY KEY,
+        minute TIMESTAMPTZ NOT NULL,
+        count INTEGER NOT NULL
+    )`,
 ];
+
+// A database from before the newest rows: each chain's newest values, for the subject (no record known).
+const NEWEST_BACKFILL = `INSERT INTO personal_newest (subject, field, record, value, position, event_id)
+    SELECT DISTINCT ON (p.subject, d.key) p.subject, d.key, '', d.value, p.position, p.event_id
+    FROM personal_events p,
+        jsonb_each(CASE WHEN jsonb_typeof(p.data) = 'object' THEN p.data ELSE '{}'::jsonb END) d
+    ORDER BY p.subject, d.key, p.position DESC
+    ON CONFLICT DO NOTHING`;
 
 const OUTBOX_TABLE = `CREATE TABLE IF NOT EXISTS outbox (
         id TEXT PRIMARY KEY,
@@ -820,8 +944,8 @@ const OUTBOX_TABLE = `CREATE TABLE IF NOT EXISTS outbox (
 /** The tables of 0003 beside the event store; `outbox` only where the events go to EventSourcingDB. */
 export const ensurePersonalSchema = async (withOutbox: boolean): Promise<void> => {
     const tables = withOutbox
-        ? ['personal_events', 'secrets', 'forgotten', 'outbox']
-        : ['personal_events', 'secrets', 'forgotten'];
+        ? ['personal_events', 'secrets', 'forgotten', 'personal_lookup', 'personal_newest', 'personal_rate', 'outbox']
+        : ['personal_events', 'secrets', 'forgotten', 'personal_lookup', 'personal_newest', 'personal_rate'];
     const [have] = await read((sql) =>
         sql.unsafe<{ tables: string[]; triggers: string[]; functions: Record<string, string> }[]>(
             `
@@ -837,6 +961,7 @@ export const ensurePersonalSchema = async (withOutbox: boolean): Promise<void> =
     );
     const statements: string[] = [];
     if (tables.some((t) => !have.tables.includes(t))) statements.push(...PERSONAL_TABLES);
+    if (!have.tables.includes('personal_newest')) statements.push(NEWEST_BACKFILL);
     if (withOutbox && !have.tables.includes('outbox')) statements.push(OUTBOX_TABLE);
     for (const { name, head, body } of PERSONAL_FUNCTIONS) {
         if (have.functions[name] === body) continue;

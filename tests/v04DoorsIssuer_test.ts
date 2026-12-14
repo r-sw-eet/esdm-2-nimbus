@@ -16,7 +16,7 @@ live('a new kid of the issuer passes without a restart; a failed refresh keeps t
     const second = await signer('RS256', 'k2');
     let served = [first.jwk];
     const issuer = issuerServer(() => served, 2);
-    const api = await serve(app, { OIDC_ISSUER: issuer.url, AUTH_ISSUER_INSECURE: 'true' });
+    const api = await serve(app, { OIDC_ISSUER: issuer.url, AUTH_ISSUER_INSECURE: 'true', DEV_CONSOLE: 'true' });
     try {
         const query = api.url + '/inquiries/list-my-inquiries';
         const of = async (key: typeof first) =>
@@ -47,7 +47,12 @@ live('with the issuer down at boot the app is not ready, and becomes ready when 
     const key = await signer('EdDSA', 'k1');
     const issuer = issuerServer(() => [key.jwk]);
     issuer.setUp(false);
-    const api = await serve(app, { OIDC_ISSUER: issuer.url, AUTH_ISSUER_INSECURE: 'true' }, 'all', false);
+    const api = await serve(
+        app,
+        { OIDC_ISSUER: issuer.url, AUTH_ISSUER_INSECURE: 'true', DEV_CONSOLE: 'true' },
+        'all',
+        false,
+    );
     try {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         const waiting = await call(api.url + '/health/ready');

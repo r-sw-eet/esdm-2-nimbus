@@ -17,6 +17,7 @@ export const ANNOTATION = {
     upload: `${NS}upload`,
     uploadMax: `${NS}upload-max`,
     uploadStore: `${NS}upload-store`,
+    file: `${NS}file`,
     flags: `${NS}flags`,
     when: `${NS}when`,
 } as const;
@@ -60,6 +61,9 @@ export const propertyAnnotations = (schema: Rec): Record<string, string> =>
     Object.fromEntries(
         Object.entries(rec(rec(schema['metadata'])['annotations'])).map(([k, v]) => [k, String(v)]),
     );
+
+/** 0012: a read model column marked `esdm-extensions.io/file: "true"` holds file ids (R15-65). */
+export const holdsFile = (schema: Rec): boolean => propertyAnnotations(schema)[ANNOTATION.file] === 'true';
 
 /** One mark of a property as text, or null. */
 export const markOf = (schema: Rec, key: string): string | null => {

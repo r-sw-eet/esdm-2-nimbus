@@ -22,8 +22,10 @@ export * from './raw.ts';
 export {
     chainOf,
     eraseCustomField,
+    passwordHash,
     secret,
     setCustomFieldHooks,
+    setPassword,
     sweepRetention,
     verifySecret,
 } from './personalStore.ts';

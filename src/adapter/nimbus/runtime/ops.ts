@@ -18,6 +18,7 @@ const USAGE = `usage: ops status [--alive]
        ops skip <subscription> <eventId>
        ops retry-instance <pm> <instance>
        ops skip-instance <pm> <instance> <commandId>` + (verify === null ? '' : '\n       ops verify');
+const ACCOUNT_USAGE = '\n       ops lock-account <name>\n       ops unlock-account <name>';
 
 const answer = (code: number, body: unknown): never => {
     console.log(JSON.stringify(body));
@@ -27,7 +28,7 @@ const answer = (code: number, body: unknown): never => {
 const refuse = (code: number, error: string, message: string): never => answer(code, { error, message });
 
 const usage = (): never => {
-    console.error(USAGE);
+    console.error(USAGE + ACCOUNT_USAGE);
     process.exit(64);
 };
 
@@ -104,6 +105,38 @@ const opsVerify = async (rest: string[]): Promise<never> => {
     return answer(report.intact ? 0 : 1, report);
 };
 
+/** What the lock verbs need of `shared/signInStore.ts`; typed here, as an app without own sign-in has no such file. */
+type SignInStore = {
+    accountByName: (name: string) => Promise<{ account: string } | null>;
+    lockAccount: (account: string) => Promise<void>;
+    unlockAccount: (account: string) => Promise<void>;
+    closeSignInStore: () => Promise<void>;
+};
+
+/** The own sign-in store, in an app that has one; the path is a variable so other apps need no such file. */
+const signInStore = async (): Promise<SignInStore> => {
+    const path = './shared/signInStore.ts';
+    try {
+        return await import(path) as SignInStore;
+    } catch {
+        return refuse(2, 'NO_SIGN_IN', 'this app has no own sign-in');
+    }
+};
+
+/** R15-80: `lock-account` ends every session of the account at once; `unlock-account` lets it sign in again. */
+const opsLockAccount = (lock: boolean) => async (rest: string[]): Promise<never> => {
+    if (rest.length !== 1) return usage();
+    const store = await signInStore();
+    try {
+        const account = await store.accountByName(rest[0]);
+        if (account === null) return refuse(2, 'UNKNOWN_ACCOUNT', `no account signs in as ${rest[0]}`);
+        await (lock ? store.lockAccount(account.account) : store.unlockAccount(account.account));
+        return answer(0, { [lock ? 'locked' : 'unlocked']: account.account });
+    } finally {
+        await store.closeSignInStore();
+    }
+};
+
 const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {
     status: opsStatus,
     retry: opsRetry,
@@ -111,6 +144,8 @@ const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {
     'retry-instance': opsRetryInstance,
     'skip-instance': opsSkipInstance,
     verify: opsVerify,
+    'lock-account': opsLockAccount(true),
+    'unlock-account': opsLockAccount(false),
 };
 
 const run = async (args: string[]): Promise<never> => {

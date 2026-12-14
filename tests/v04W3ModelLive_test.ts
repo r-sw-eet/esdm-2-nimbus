@@ -148,12 +148,12 @@ return [
     await refused([['cf.hidden.from', '1']]),
 ];`);
         assertEquals(answer, [
-            ['INVALID_PARAMETER', 'cf.nope', 'list-rows has no parameter cf.nope'],
-            ['INVALID_PARAMETER', 'cf.hidden', 'the custom field hidden does not filter'],
-            ['INVALID_PARAMETER', 'sort', 'the custom field hidden does not sort'],
+            ['INVALID_PARAMETER', 'cf.nope', 'cf.nope is not a custom field of list-rows'],
+            ['INVALID_PARAMETER', 'cf.hidden', 'cf.hidden: the custom field hidden does not filter'],
+            ['INVALID_PARAMETER', 'sort', 'sort: the custom field hidden does not sort'],
             ['INVALID_PARAMETER', 'cf.score', 'cf.score must be a number'],
             ['INVALID_PARAMETER', 'cf.since', 'cf.since must be a date'],
-            ['INVALID_PARAMETER', 'cf.hidden.from', 'the custom field hidden does not filter'],
+            ['INVALID_PARAMETER', 'cf.hidden.from', 'cf.hidden.from: the custom field hidden does not filter'],
         ]);
     },
 );

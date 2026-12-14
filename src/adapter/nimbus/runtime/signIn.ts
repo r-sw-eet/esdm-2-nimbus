@@ -4,21 +4,22 @@
 import { getLogger } from '@nimbus-cqrs/core';
 import { type Context, Hono } from 'hono';
 import { commandBody } from '../write/body.ts';
-import { argonHash, argonVerify, argonVerifyOrDummy } from './argon.ts';
+import { passwordHash, setPassword } from '../eventstore/store.ts';
+import { argonVerifyOrDummy } from './argon.ts';
 import {
     actingAsRefused,
     invalidInput,
     nameTaken,
     signInFailed,
+    subjectNotPristine,
     tokenInvalid,
     tokenMissing,
     tooManyAttempts,
 } from './errors.ts';
 import { describe } from './failure.ts';
-import { bearer, keySource, privateAnswer, setOwnTokenCheck } from './gate.ts';
+import { bearer, clientAddress, keySource, privateAnswer, setOwnTokenCheck } from './gate.ts';
 import * as store from './signInStore.ts';
-import { base64url, TokenError } from './token.ts';
-import { signJwt } from './token.ts';
+import { base64url, signJwt, TokenError } from './token.ts';
 
 export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 128;
@@ -91,31 +92,49 @@ export const withNfcPassword = (body: unknown, field: string): unknown => {
 export interface Reservation {
     name: string;
     account: string;
+    /** The client address of the register request, for the mail limit (R15-72); null without the request. */
+    address: string | null;
 }
 
-/** Reserves the name of a register command whose fields passed; a taken name is 409 NAME_TAKEN. */
-export const reserveName = async (spec: RegisterSpec, data: Record<string, unknown>): Promise<Reservation | null> => {
+/**
+ * Reserves the name of a register command whose fields passed. The reservation is the gate (R15-69): only the request
+ * that holds it sends the command. A taken name is 409 NAME_TAKEN, an account id that holds a name already 409
+ * SUBJECT_NOT_PRISTINE, as the write side answers it.
+ */
+export const reserveName = async (
+    spec: RegisterSpec,
+    data: Record<string, unknown>,
+    c?: Context,
+): Promise<Reservation | null> => {
     const account = data[spec.identity];
     const name = data[spec.name];
     const password = data[spec.password];
     if (typeof account !== 'string' || typeof name !== 'string' || typeof password !== 'string') return null;
-    // An id that is taken is the write side's refusal, not this one.
-    if (await store.accountExists(account)) return null;
     const actors = spec.actors === null ? [] : data[spec.actors];
     const tenant = spec.tenant === null ? null : data[spec.tenant];
     const reserved = await store.reserveAccount(name, {
         account,
-        hash: await argonHash(password),
         tenant: typeof tenant === 'string' ? tenant : null,
         actors: Array.isArray(actors) && actors.length > 0 ? actors.map(String) : [...spec.defaultActors],
     });
-    if (!reserved) throw nameTaken(name);
-    return { name, account };
+    if (reserved === 'account') throw subjectNotPristine(account);
+    if (reserved === 'name') throw nameTaken(name);
+    return { name, account, address: c === undefined ? null : clientAddress(c) };
 };
 
-/** After the register command: the confirmation token goes to the stub. */
+/** The mail keys of a name and an address (R15-72). */
+const mailKeys = (name: string, address: string | null): string[] => [
+    `name:${store.foldName(name)}`,
+    ...(address === null ? [] : [`address:${address}`]),
+];
+
+/** After the register command: the confirmation token goes to the stub, unless the mail limit holds it back. */
 export const registered = async (reservation: Reservation | null): Promise<void> => {
     if (reservation === null) return;
+    if (!await store.mailAllowed(mailKeys(reservation.name, reservation.address))) {
+        getLogger().warn({ category: 'SignIn', message: `mail limit: no confirm token for ${reservation.account}` });
+        return;
+    }
     const token = randomToken();
     await store.storeToken(
         await store.tokenHash(token),
@@ -146,9 +165,6 @@ const setClaim = (payload: Record<string, unknown>, path: string, value: unknown
     at[keys[keys.length - 1]] = value;
 };
 
-const issuerUrl = (): string =>
-    (Deno.env.get('APP_BASE_URL') ?? `http://localhost:${Deno.env.get('HTTP_PORT') ?? '3100'}`).replace(/\/+$/, '');
-
 /** R15-24: the access token of an account in a session family. */
 export const accessToken = async (
     account: store.Account,
@@ -165,7 +181,7 @@ export const accessToken = async (
     setClaim(payload, settings.claims.actors, account.actors);
     Object.assign(payload, {
         aud: settings.audience,
-        iss: issuerUrl(),
+        iss: settings.issue!.issuer,
         iat,
         exp: iat + seconds,
         jti: `${family}.${randomToken().slice(0, 16)}`,
@@ -207,11 +223,22 @@ setOwnTokenCheck(async (payload) => {
     const family = familyOf(payload);
     const subject = keySource()?.settings.claims.subject ?? 'sub';
     const account = payload[subject];
-    if (family === null || typeof account !== 'string') return { alive: false, confirmed: false };
+    if (family === null || typeof account !== 'string') return { alive: false, confirmed: false, actors: [] };
     return await store.tokenState(family, account);
 });
 
 // ---- the /auth doors --------------------------------------------------
+
+/** R15-73: a 503 BUSY of the Argon2id cap carries its `Retry-After`. */
+const busyAnswer = async <T>(c: Context, work: () => Promise<T>): Promise<T> => {
+    try {
+        return await work();
+    } catch (error) {
+        const after = (error as { details?: { errorCode?: unknown; retryAfter?: unknown } }).details;
+        if (after?.errorCode === 'BUSY') c.header('Retry-After', String(after.retryAfter));
+        throw error;
+    }
+};
 
 const texts = async (c: Context, names: string[]): Promise<Record<string, string>> => {
     const body = await commandBody(c);
@@ -224,9 +251,6 @@ const texts = async (c: Context, names: string[]): Promise<Record<string, string
     if (issues.length > 0) throw invalidInput('The provided input is invalid', { issues });
     return Object.fromEntries(names.map((name) => [name, record[name] as string]));
 };
-
-const clientAddress = (c: Context): string =>
-    (c.env as { remoteAddr?: { hostname?: string } } | undefined)?.remoteAddr?.hostname ?? 'unknown';
 
 const newPasswordChecked = (password: string): string => {
     const issue = passwordIssue(password, ['newPassword']);
@@ -269,19 +293,19 @@ export const signInRouter = (): Hono => {
         const { name, password } = await texts(c, ['name', 'password']);
         const nameKey = `name:${store.foldName(name)}`;
         const addressKey = `address:${clientAddress(c)}`;
-        const left = await store.waitLeft([nameKey, addressKey]);
+        // R15-70: the check and the count are one step; the try is counted before the hash runs.
+        const left = await store.attempt([nameKey, addressKey]);
         if (left > 0) {
             const seconds = Math.ceil(left / 1000);
             c.header('Retry-After', String(seconds));
             throw tooManyAttempts(seconds);
         }
         const account = await store.accountByName(name);
+        const hash = account === null ? null : await passwordHash(account.account);
         // R15-22: an unknown name costs one Argon2id run too, and answers the same body.
-        if (!await argonVerifyOrDummy(password.normalize('NFC'), account?.hash ?? null)) {
-            await Promise.all([store.recordFailure(nameKey), store.recordFailure(addressKey)]);
-            throw signInFailed();
-        }
-        await store.clearFailures(nameKey);
+        const passed = await busyAnswer(c, () => argonVerifyOrDummy(password.normalize('NFC'), hash));
+        if (!passed || account!.locked) throw signInFailed();
+        await store.succeeded(nameKey, addressKey);
         return c.json(await newSession(account!));
     });
 
@@ -300,7 +324,7 @@ export const signInRouter = (): Hono => {
             throw tokenInvalid();
         }
         const account = await store.accountById(rotated.account);
-        if (account === null) throw tokenInvalid();
+        if (account === null || account.locked) throw tokenInvalid();
         return c.json(await pair(account, rotated.family, next));
     });
 
@@ -316,19 +340,23 @@ export const signInRouter = (): Hono => {
         const { account, family } = await ownPayload(c);
         const { currentPassword, newPassword } = await texts(c, ['currentPassword', 'newPassword']);
         const next = newPasswordChecked(newPassword);
-        const found = await store.accountById(account);
-        if (found === null || !await argonVerify(currentPassword.normalize('NFC'), found.hash)) throw signInFailed();
-        await store.setPasswordHash(account, await argonHash(next));
+        const hash = await passwordHash(account);
+        if (!await busyAnswer(c, () => argonVerifyOrDummy(currentPassword.normalize('NFC'), hash))) {
+            throw signInFailed();
+        }
+        await busyAnswer(c, () => setPassword(account, next));
         await store.endAccountSessions(account, family);
         return c.body(null, 204);
     });
 
     router.post('/auth/reset-request', async (c) => {
         const { name } = await texts(c, ['name']);
-        // The same answer whether the name exists or not, and the work happens after it.
+        const address = clientAddress(c);
+        // The same answer whether the name exists or not, or the mail limit holds the mail back (R15-72).
         void (async () => {
             const account = await store.accountByName(name);
             if (account === null) return;
+            if (!await store.mailAllowed(mailKeys(name, address))) return;
             const token = randomToken();
             await store.storeToken(
                 await store.tokenHash(token),
@@ -346,7 +374,9 @@ export const signInRouter = (): Hono => {
         const next = newPasswordChecked(newPassword);
         const account = await store.useToken(await store.tokenHash(token), 'reset');
         if (account === null) throw tokenInvalid();
-        await store.setPasswordHash(account, await argonHash(next));
+        await busyAnswer(c, () => setPassword(account, next));
+        // The reset token came by mail, so it proves the mailbox as a confirmation would (R15-72).
+        await store.confirmAccount(account);
         await store.endAccountSessions(account, null);
         return c.body(null, 204);
     });
@@ -361,7 +391,8 @@ export const signInRouter = (): Hono => {
 
     router.get('/.well-known/jwks.json', (c) => {
         c.header('Cache-Control', 'public, max-age=300');
-        return c.json({ keys: [keySource()!.signing!.publicJwk] });
+        // R15-79: the previous key stays in the set while its tokens may still live.
+        return c.json({ keys: keySource()!.ownKeys().map((key) => key.publicJwk) });
     });
 
     return router;

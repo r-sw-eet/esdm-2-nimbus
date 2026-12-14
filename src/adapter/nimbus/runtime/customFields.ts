@@ -275,9 +275,9 @@ export const customRequest = async (
             const desc = value.startsWith('-');
             const name = value.slice(desc ? 4 : 3);
             const d = byName.get(name);
-            if (d === undefined) throw refused(query, 'sort', `sort names cf.${name}, which is no custom field`);
+            if (d === undefined) throw refused(query, 'sort', `sort: cf.${name} is not a custom field of ${query}`);
             if (d.sort === false || UNSORTED.includes(d.type) || isList(d)) {
-                throw refused(query, 'sort', `the custom field ${name} does not sort`);
+                throw refused(query, 'sort', `sort: the custom field ${name} does not sort`);
             }
             if (sort !== null || mine.filter(([k]) => k === 'sort').length > 1) {
                 throw refused(query, 'sort', 'sort is given more than once');
@@ -288,7 +288,7 @@ export const customRequest = async (
         const match = /^cf\.(.+?)(?:\.(from|to|contains))?$/.exec(key);
         const d = match === null ? undefined : byName.get(match[1]);
         if (match === null || d === undefined) throw invalidParameter(query, key);
-        if (d.filter === false) throw refused(query, key, `the custom field ${d.name} does not filter`);
+        if (d.filter === false) throw refused(query, key, `${key}: the custom field ${d.name} does not filter`);
         const op = (match[2] ?? 'eq') as Wanted['op'];
         const fits = op === 'eq'
             ? d.type !== 'location'
