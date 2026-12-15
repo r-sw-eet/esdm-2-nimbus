@@ -1,0 +1,9 @@
+# Token config of 0004 in key mode: the C4 runner signs its test tokens with this key. A customer's
+# token subject is the customer id, so the default export rule `subject = caller.subject` holds.
+auth:
+  key: ${AUTH_PUBLIC_KEY}
+  audience: shop-test
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles

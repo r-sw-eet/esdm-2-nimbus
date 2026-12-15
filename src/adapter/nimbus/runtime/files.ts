@@ -351,6 +351,58 @@ export const forgetFiles = async (subject: string): Promise<void> => {
     }
 };
 
+// @v06 {
+/** One kept personal file of a data subject (R17-125): its id, the tenant folder, its detected type, size and time. */
+export interface PersonalFile {
+    id: string;
+    tenant: string | null;
+    type: string;
+    size: number;
+    createdAt: string;
+}
+
+/** The kept files under `<tenant>/persons/<subject>/` in every tenant folder, by id (0012 section 6). */
+export const personalFiles = async (subject: string): Promise<PersonalFile[]> => {
+    const out: PersonalFile[] = [];
+    try {
+        for await (const tenant of Deno.readDir(fileRoot())) {
+            if (!tenant.isDirectory || tenant.name === '.meta' || tenant.name === 'exports') continue;
+            const folder = `${fileRoot()}/${tenant.name}/persons/${segment(subject)}`;
+            try {
+                for await (const entry of Deno.readDir(folder)) {
+                    const meta = entry.isFile ? await readMeta(entry.name) : null;
+                    if (meta === null || meta.state !== 'kept') continue;
+                    out.push({
+                        id: entry.name,
+                        tenant: tenant.name === '_' ? null : decodeURIComponent(tenant.name),
+                        type: meta.type,
+                        size: meta.size,
+                        createdAt: new Date(meta.at).toISOString(),
+                    });
+                }
+            } catch (error) {
+                if (!(error instanceof Deno.errors.NotFound)) throw error;
+            }
+        }
+    } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+};
+
+/** The bytes of a kept file in pieces; null when it is gone. */
+export const fileBytes = async (id: string): Promise<AsyncIterable<Uint8Array> | null> => {
+    const meta = await readMeta(id);
+    if (meta === null || meta.state !== 'kept') return null;
+    try {
+        return (await Deno.open(`${fileRoot()}/${meta.path}`, { read: true })).readable;
+    } catch (error) {
+        if (error instanceof Deno.errors.NotFound) return null;
+        throw error;
+    }
+};
+
+// @v06 }
 // ---- reading a file (0012 section 5, R15-50) ---------------------------
 
 /** A query whose read model may hold file ids: who passes its door and which of its rows the caller sees. */

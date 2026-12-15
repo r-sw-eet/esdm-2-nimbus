@@ -1,0 +1,74 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+        esdm-extensions.io/personal-export: customer
+        esdm-extensions.io/personal-export-access: '"customer" in caller.actors'
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: customers
+scope:
+    domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: customer
+scope:
+    domain: shop
+    boundedContext: customers
+type: human
+responsibilities:
+    - keep the own profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: customer
+scope:
+    domain: shop
+    boundedContext: customers
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        name: { type: string }
+    required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+    domain: shop
+    boundedContext: customers
+    aggregate: customer
+data:
+    type: object
+    properties:
+        id: { type: string, x-data-class: none }
+        name: { type: string, x-data-class: personal }
+    required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register
+scope:
+    domain: shop
+    boundedContext: customers
+    aggregate: customer
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: customer
+        esdm-extensions.io/access: data.id = caller.subject
+data:
+    type: object
+    properties:
+        id: { type: string, x-data-class: none }
+        name: { type: string, x-data-class: personal }
+    required: [id, name]
+publishes: [registered]
