@@ -735,8 +735,21 @@ async function generateStep(run: Run, step: Json): Promise<Step> {
         try {
             await installLock(gen.stack);
             const roles = ['api', 'worker'].filter((r) => run.file.services?.[r] !== undefined);
-            const built = await dc(run.stack, ['build', ...roles]);
+            const migrates = run.file.services?.['migrate'] !== undefined;
+            const built = await dc(run.stack, ['build', ...roles, ...(migrates ? ['migrate'] : [])]);
             if (built.code !== 0) throw new Error(`build: ${built.stderr.slice(-1500)}`);
+            // A new model may add tables or functions; only migrate owns them (R15-35), so it runs before the roles.
+            if (migrates) {
+                const migrated = await dc(run.stack, [
+                    'up',
+                    '--no-deps',
+                    '--force-recreate',
+                    '--exit-code-from',
+                    'migrate',
+                    'migrate',
+                ]);
+                if (migrated.code !== 0) throw new Error(`migrate: ${migrated.stderr.slice(-600)}`);
+            }
             const up = await dc(run.stack, ['up', '-d', '--no-deps', '--force-recreate', ...roles]);
             if (up.code !== 0) throw new Error(`restart: ${up.stderr.slice(-600)}`);
             run.clockAheadMs = 0;
