@@ -242,3 +242,53 @@ export const pendingFiles = async (uploadDir: string): Promise<number> => {
     }
     return count;
 };
+
+// ---- the 0.5 additions of the run's compose file ------------------------------------------------------
+
+export const ISSUER_INTERNAL = 9002;
+/** The issuer URL the app reads (`issuer: runner`): the issuer container on the compose network. */
+export const ISSUER_URL = `http://c4issuer:${ISSUER_INTERNAL}`;
+
+/**
+ * `issuer: runner` (step-keys-0.5 section 14): a container that serves discovery and the runner's key set, both roles
+ * pointed at it in test mode. The runner signs with the private half; the container holds only the public one.
+ */
+export const withIssuer = (compose: Json, file: string, jwks: Json, hostPort: number): Json => {
+    const out = structuredClone(compose);
+    out.services.c4issuer = {
+        image: 'denoland/deno:2.9.2',
+        command: [
+            'run',
+            '-A',
+            '/c4/c4issuer.ts',
+            JSON.stringify({ issuer: ISSUER_URL, jwks }),
+            String(ISSUER_INTERNAL),
+        ],
+        volumes: [`${file}:/c4/c4issuer.ts:ro`],
+        ports: [`127.0.0.1:${hostPort}:${ISSUER_INTERNAL}`],
+    };
+    for (const role of FLAG_ROLES.filter((r) => out.services?.[r] !== undefined)) {
+        const service = out.services[role];
+        service.environment = {
+            ...service.environment,
+            AUTH_ISSUER: ISSUER_URL,
+            AUTH_ISSUER_INSECURE: 'true',
+            DEV_CONSOLE: 'true',
+        };
+        const after = Array.isArray(service.depends_on)
+            ? Object.fromEntries(service.depends_on.map((s: string) => [s, { condition: 'service_started' }]))
+            : { ...(service.depends_on ?? {}) };
+        service.depends_on = { ...after, c4issuer: { condition: 'service_started' } };
+    }
+    return out;
+};
+
+/** The host folder of `ops:` files, at /c4-ops in both roles (step-keys-0.5 section 4). */
+export const withOpsFolder = (compose: Json, dir: string): Json => {
+    const out = structuredClone(compose);
+    for (const role of FLAG_ROLES.filter((r) => out.services?.[r] !== undefined)) {
+        const service = out.services[role];
+        service.volumes = [...(service.volumes ?? []), { type: 'bind', source: dir, target: '/c4-ops' }];
+    }
+    return out;
+};

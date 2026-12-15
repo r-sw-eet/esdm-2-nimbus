@@ -1,5 +1,7 @@
 // The pure steps of the conformance runner (../esdm-extensions/conformance/README.md): capture, normalize, compare.
 
+import { withTimes } from './conformanceAuth.ts';
+
 // deno-lint-ignore no-explicit-any
 export type Json = any;
 export type Captures = Record<string, string>;
@@ -42,7 +44,10 @@ export const capture = (captures: Captures, step: Json, answer: Json): Captures 
     }
     if (step.capture === undefined) return captures;
     const field = step.capture_field ?? 'id';
-    const free = sortRows(rowsOf(answer).filter((r) => r !== null && typeof r === 'object'))
+    // A step that waits for a row takes the field from that row (step-keys-0.5 section 19).
+    const wanted = Object.entries(step.row_has ?? {});
+    const matching = (row: Json) => wanted.every(([k, v]) => canonical(row[k] ?? null) === canonical(v));
+    const free = sortRows(rowsOf(answer).filter((r) => r !== null && typeof r === 'object' && matching(r)))
         .map((row) => row[field])
         .find((value) => typeof value === 'string' && !taken.has(value));
     return free === undefined ? captures : { ...captures, [step.capture]: free };
@@ -168,7 +173,10 @@ export const parseSize = (text: string | number): number => {
 
 /** A file value of a scenario: `{ file, kind, size }`. */
 export const isFileSpec = (value: Json): boolean =>
-    isObject(value) && typeof value.file === 'string' && value.size !== undefined;
+    isObject(value) && typeof value.file === 'string' && (value.size !== undefined || value.kind === 'eicar');
+
+/** The 68 bytes of the EICAR test file (step-keys-0.5 section 11). */
+export const EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
 
 const SIGNATURES: Record<string, { type: string; head: number[] }> = {
     png: { type: 'image/png', head: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
@@ -181,6 +189,7 @@ const SIGNATURES: Record<string, { type: string; head: number[] }> = {
 
 /** The bytes of a file value: the signature of its kind, then filler up to its size. */
 export const fileBytes = (spec: Json): { bytes: Uint8Array<ArrayBuffer>; type: string } => {
+    if (spec.kind === 'eicar') return { bytes: new TextEncoder().encode(EICAR), type: 'text/plain' };
     const sig = SIGNATURES[String(spec.kind ?? 'text')];
     if (sig === undefined) throw new Error(`unknown file kind: ${spec.kind}`);
     const bytes = new Uint8Array(Math.max(parseSize(spec.size), sig.head.length));
@@ -216,11 +225,14 @@ export const TOKEN_LIFETIME_S = 3600;
 /** The tenant of custom-fields calls that name none (0003 section 8 needs a caller with a tenant). */
 export const DEFAULT_TENANT = 't-1';
 
-/** The claims of a named scenario token; `aud` defaults to the app's audience. */
+/**
+ * The claims of a named scenario token; `aud` defaults to the app's audience. A given `iat` or `exp` is kept (a
+ * relative one, `now-60s`, read at `nowS`; `null` leaves it out), an absent one added (step-keys-0.5 section 12).
+ */
 export const tokenClaims = (tokens: Json, name: string, audience: string, nowS: number): Json => {
     const base = tokens?.[name];
     if (!isObject(base)) throw new Error(`as: ${name} names no token of the scenario's tokens`);
-    return { aud: audience, iat: nowS, exp: nowS + TOKEN_LIFETIME_S, ...structuredClone(base) };
+    return withTimes({ aud: audience, ...structuredClone(base) }, nowS, TOKEN_LIFETIME_S);
 };
 
 /** The claims of `tenant: <t>`: an admin of that tenant, in the role-admins actors of the model. */
@@ -285,9 +297,69 @@ export const isFlagsOnly = (step: Json): boolean =>
     step.post === undefined && step.get === undefined && step.dev === undefined && step.files === undefined &&
     (step.flags !== undefined || step.wait !== undefined);
 
+/** The request-free keys of 0.5: each makes its own call (step-keys-0.5). */
+export const ACTION_KEYS = [
+    'boot',
+    'ops',
+    'snapshot',
+    'restore',
+    'service',
+    'port-open',
+    'store-open',
+    'ops-service',
+    'passkey',
+    'logout-token',
+] as const;
+
 /** A step or checkpoint that writes or reads outside a plain GET runs once, in order. */
 export const isSequential = (cp: Json): boolean =>
-    cp.post !== undefined || cp.dev !== undefined || cp.files !== undefined;
+    cp.post !== undefined || cp.dev !== undefined || cp.files !== undefined ||
+    ACTION_KEYS.some((k) => cp[k] !== undefined) || cp.challenge !== undefined || cp.repeat !== undefined ||
+    cp.within !== undefined;
+
+const V05_STEP_KEYS = [
+    ...ACTION_KEYS,
+    'headers',
+    'challenge',
+    'capture-challenge',
+    'x-challenge',
+    'capture-passkey',
+    'repeat',
+    'within',
+    'log-contains',
+];
+const V05_EXPECT_KEYS = [
+    'headers',
+    'no-headers',
+    'body',
+    'items',
+    'claims',
+    'same-as',
+    'empty-body',
+    'exit',
+    'output-contains',
+];
+
+/**
+ * Whether a scenario uses a key of step-keys-0.5. Such a scenario runs its checkpoints once, in order, as steps: a
+ * GET is read once, and only `within` or `poll` reads again (a read may take a rate-limit token).
+ */
+export const usesV05Keys = (scenario: Json): boolean =>
+    ['issuer', 'scanner', 'compose'].some((k) => scenario?.[k] !== undefined) ||
+    [...(scenario?.steps ?? []), ...(scenario?.checkpoints ?? [])].some((c: Json) =>
+        V05_STEP_KEYS.some((k) => c?.[k] !== undefined) ||
+        (isObject(c?.expect) && V05_EXPECT_KEYS.some((k) => c.expect[k] !== undefined)) ||
+        (isObject(c?.capture) && Object.values<Json>(c.capture).some((f) => String(f).includes('.'))) ||
+        JSON.stringify(c ?? null).includes('$totp:')
+    );
+
+/** `within: 30s` (also `ms`, `m`) in milliseconds. */
+export const durationMs = (value: Json): number => {
+    if (typeof value === 'number') return value * 1000;
+    const match = /^\s*(\d+(?:\.\d+)?)\s*(ms|s|m)\s*$/.exec(String(value));
+    if (match === null) throw new Error(`not a duration: ${value}`);
+    return Number(match[1]) * ({ ms: 1, s: 1000, m: 60_000 } as Record<string, number>)[match[2]];
+};
 
 /** The case runs of a scenario: `runs:` or the model run alone. */
 export const runsOf = (scenario: Json): string[] =>
@@ -322,7 +394,31 @@ export const caseRequest = (
 
 // ---- expectations ------------------------------------------------------------
 
-export type Answer = { status: number; body: Json; headers?: Record<string, string> };
+/** An answer: HTTP status, parsed body and raw text, lower-case headers; `exit` and `output` of an ops verb. */
+export type Answer = {
+    status: number;
+    body: Json;
+    headers?: Record<string, string>;
+    raw?: string;
+    exit?: number;
+    output?: string;
+};
+
+/** The value at a dotted path (`details.challenge`, `recoveryCodes.0`; a number is a list index). */
+export const pathValue = (value: Json, path: string): Json =>
+    String(path).split('.').reduce((v: Json, key) => (v === null || v === undefined ? undefined : v[key]), value);
+
+/** The payload of a JWT, decoded without any check; null when the text is no JWT. */
+export const jwtPayload = (token: Json): Json => {
+    if (typeof token !== 'string' || token.split('.').length !== 3) return null;
+    try {
+        const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        const text = atob(part.padEnd(Math.ceil(part.length / 4) * 4, '='));
+        return JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
+    } catch {
+        return null;
+    }
+};
 
 /** The path of a field issue (`['data', 'customFields', 'tier']`) as `customFields.tier`. */
 export const issueField = (issue: Json): string => {
@@ -349,10 +445,37 @@ export const eventName = (row: Json): string =>
 export const looksLikeId = (value: Json): boolean =>
     typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 
-const RESERVED = new Set(['status', 'code', 'header', 'field', 'rule', 'fields', 'total', 'ids', 'rows']);
+const RESERVED = new Set([
+    'status',
+    'code',
+    'header',
+    'field',
+    'rule',
+    'fields',
+    'total',
+    'ids',
+    'rows',
+    'headers',
+    'no-headers',
+    'body',
+    'items',
+    'claims',
+    'same-as',
+    'empty-body',
+    'exit',
+    'output-contains',
+]);
+
+/** The raw body of an earlier step or checkpoint of this run, by name (`same-as`). */
+export type Earlier = (name: string) => string | undefined;
 
 /** Why an answer misses its checkpoint's expectation; empty when it meets it. */
-export const expectationMisses = (cp: Json, answer: Answer, sorted = true): string[] => {
+export const expectationMisses = (
+    cp: Json,
+    answer: Answer,
+    sorted = true,
+    earlier: Earlier = () => undefined,
+): string[] => {
     const misses: string[] = [];
     const { status, body } = answer;
     const want = (ok: boolean, what: string) => {
@@ -361,6 +484,12 @@ export const expectationMisses = (cp: Json, answer: Answer, sorted = true): stri
     if (cp.absent !== undefined) {
         const text = typeof body === 'string' ? body : JSON.stringify(body);
         for (const s of cp.absent) want(!text.includes(String(s)), `absent: found ${JSON.stringify(s)}`);
+    }
+    if (cp['log-contains'] !== undefined) {
+        // `dev: logs` (step-keys-0.5 section 20): each text occurs, case-insensitive.
+        const text = (typeof body === 'string' ? body : JSON.stringify(body)).toLowerCase();
+        const list = Array.isArray(cp['log-contains']) ? cp['log-contains'] : [cp['log-contains']];
+        for (const s of list) want(text.includes(String(s).toLowerCase()), `log-contains: no ${JSON.stringify(s)}`);
     }
     if (cp.contains !== undefined) {
         const rows = Array.isArray(body) ? body : [];
@@ -397,7 +526,46 @@ export const expectationMisses = (cp: Json, answer: Answer, sorted = true): stri
         if (key === 'status') want(status === value, `status ${status} instead of ${value}`);
         else if (key === 'code') want(body?.details?.errorCode === value, `code ${body?.details?.errorCode}`);
         else if (key === 'header') want(answer.headers?.[String(value).toLowerCase()] !== undefined, `no ${value}`);
-        else if (key === 'field' || key === 'rule') {
+        else if (key === 'headers') {
+            for (const [name, v] of Object.entries<Json>(value ?? {})) {
+                const got = answer.headers?.[name.toLowerCase()];
+                want(
+                    got === String(v),
+                    `header ${name}: ${JSON.stringify(got ?? null)} instead of ${JSON.stringify(v)}`,
+                );
+            }
+        } else if (key === 'no-headers') {
+            for (const name of value ?? []) {
+                const got = answer.headers?.[String(name).toLowerCase()];
+                want(got === undefined, `header ${name} is there: ${JSON.stringify(got)}`);
+            }
+        } else if (key === 'body') want(subset(value, body), `body ${canonical(body ?? null).slice(0, 400)}`);
+        else if (key === 'items') {
+            const items = Array.isArray(body?.items) ? body.items : null;
+            want(
+                items !== null && items.length === value.length &&
+                    value.every((v: Json, i: number) => subset(v, items[i])),
+                `items ${canonical(items).slice(0, 600)}`,
+            );
+        } else if (key === 'claims') {
+            for (const [field, claims] of Object.entries<Json>(value ?? {})) {
+                const payload = jwtPayload(body?.[field]);
+                for (const [claim, v] of Object.entries<Json>(claims ?? {})) {
+                    want(
+                        canonical(payload?.[claim] ?? null) === canonical(v),
+                        `claims ${field}.${claim} ${canonical(payload?.[claim] ?? null)}`,
+                    );
+                }
+            }
+        } else if (key === 'same-as') {
+            const other = earlier(String(value));
+            want(other !== undefined && other === (answer.raw ?? ''), `same-as ${value}: the bodies differ`);
+        } else if (key === 'empty-body') {
+            want(((answer.raw ?? '') === '') === (value === true), `empty-body: ${JSON.stringify(answer.raw ?? '')}`);
+        } else if (key === 'exit') want(answer.exit === value, `exit ${answer.exit} instead of ${value}`);
+        else if (key === 'output-contains') {
+            want((answer.output ?? '').includes(String(value)), `output-contains: no ${JSON.stringify(value)}`);
+        } else if (key === 'field' || key === 'rule') {
             if (key === 'rule' && expect.field !== undefined) continue;
             const hit = issuesOf(body).some((i) =>
                 (expect.field === undefined || issueField(i) === expect.field) &&
@@ -485,7 +653,7 @@ export const captureFields = (captures: Captures, step: Json, answer: Json): Cap
     if (!isObject(step.capture)) return captures;
     const out = { ...captures };
     for (const [name, field] of Object.entries<Json>(step.capture)) {
-        const value = answer?.[field];
+        const value = pathValue(answer, String(field));
         if (typeof value === 'string') out[name] = value;
     }
     return out;
