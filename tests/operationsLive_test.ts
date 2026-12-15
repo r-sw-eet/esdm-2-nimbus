@@ -378,7 +378,13 @@ for (const target of BOTH) {
                     ) => [service, (ports ?? []).map((p: Json) => `${p.host_ip ?? '*'}:${p.target}`)]),
                 );
             const production = await config(deployed(), secrets);
-            assertEquals(ports(production), { eventstore: [], readstore: [], ...migrate, api: ['127.0.0.1:3100'], worker: [] });
+            assertEquals(ports(production), {
+                eventstore: [],
+                readstore: [],
+                ...migrate,
+                api: ['127.0.0.1:3100'],
+                worker: [],
+            });
             const local = await config(compose());
             const store = target === 'nimbus-esdb' ? '127.0.0.1:3000' : '127.0.0.1:5432';
             assertEquals(ports(local), {

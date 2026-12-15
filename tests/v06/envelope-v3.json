@@ -116,7 +116,7 @@
                 "version": 3
             },
             "data": "{\"payload\": {\"ok\": true, \"zip\": \"12345\", \"tags\": [\"b\", \"a\"], \"address\": {\"co\": null, \"zip\": 12346, \"street\": \"Musterweg 1\"}}, \"nimbusMeta\": {\"caller\": {\"system\": \"jobs\", \"tenant\": null, \"subject\": \"u-1\"}, \"version\": 3, \"correlationid\": \"c-2\"}}",
-            "hash": "esdb:hash:v2:8f405dd19c98073ac42e3b7fcd3ce2c22d8295e03963efb596c0da4a69ce30a7"
+            "hash": "esdb:hash:v2:659d9a9aba0a1e48e2056511909282ca79ca04e6b46641358c0b4976a04403a9"
         }
     ]
 }

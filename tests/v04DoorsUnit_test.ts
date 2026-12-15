@@ -252,7 +252,7 @@ Deno.test('phone to E.164 with the field region, e-mail with a lower-case domain
 import { checkTyped } from './src/shared/fields.ts';
 const t = (base, options = {}) => ({ base, named: null, message: null, options, checks: [] });
 return [
-    checkTyped(t('phone', { region: 'DE' }), '05552 / 12 34 5'),
+    checkTyped(t('phone', { region: 'DE' }), '05550 / 12 34 5'),
     checkTyped(t('phone', { region: 'DE' }), '+44 20 7946 0958'),
     checkTyped(t('phone', { region: 'DE' }), '12'),
     checkTyped(t('email'), 'Ada.Lovelace@Example.ORG'),
@@ -262,7 +262,7 @@ return [
 ];`,
     );
     assertEquals(answer, [
-        { failure: null, value: '+49555212345' },
+        { failure: null, value: '+49555012345' },
         { failure: null, value: '+442079460958' },
         { failure: { rule: 'type' }, value: '12' },
         { failure: null, value: 'Ada.Lovelace@example.org' },

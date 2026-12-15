@@ -274,7 +274,9 @@ Deno.test('requests: put, delete, text with content-type and bom, list bodies, b
             bytes: [...new Uint8Array(await req.arrayBuffer())],
         });
         if (url.pathname === '/export') {
-            return new Response('﻿id,Ort\nc-1,Musterstadt\n', { headers: { 'content-type': 'text/csv; charset=utf-8' } });
+            return new Response('﻿id,Ort\nc-1,Musterstadt\n', {
+                headers: { 'content-type': 'text/csv; charset=utf-8' },
+            });
         }
         return Response.json({ id: `r-${seen.length}`, items: [{ id: 'x' }, { id: 'last' }] });
     });
