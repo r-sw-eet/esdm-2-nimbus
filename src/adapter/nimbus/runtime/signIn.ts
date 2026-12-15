@@ -2,6 +2,7 @@
 // shape; no password, token or hash goes into an event, a log line or an answer (R15-28).
 
 import { getLogger } from '@nimbus-cqrs/core';
+import { Exception } from '@nimbus-cqrs/core'; // @v05
 import { type Context, Hono } from 'hono';
 import { commandBody } from '../write/body.ts';
 import { passwordHash, setPassword } from '../eventstore/store.ts';
@@ -9,6 +10,11 @@ import { argonVerifyOrDummy } from './argon.ts';
 import { ANONYMOUS } from './caller.ts'; // @v05
 import { clockNow } from './clock.ts'; // @v05
 import { namedDoor } from './doorChecks.ts'; // @v05
+import { factorHeader, foldRecoveryCode, matchingSteps, newRecoveryCode, newTotpSecret } from './factor.ts'; // @v05
+import { otpauthUri, RECOVERY_CODES } from './factor.ts'; // @v05
+import { SIGN_IN_PASSWORD } from '../eventstore/classes.ts'; // @v05
+import { secret, storeSecret } from '../eventstore/personalStore.ts'; // @v05
+import { seal } from '../eventstore/secrets.ts'; // @v05
 import {
     actingAsRefused,
     invalidInput,
@@ -21,6 +27,7 @@ import {
 } from './errors.ts';
 import { describe } from './failure.ts';
 import { bearer, clientAddress, keySource, privateAnswer, setOwnTokenCheck } from './gate.ts';
+import { callerOfToken } from './gate.ts'; // @v05
 import * as store from './signInStore.ts';
 import { base64url, signJwt, TokenError } from './token.ts';
 
@@ -221,12 +228,18 @@ export const newSession = async (account: store.Account, amr: readonly string[] 
     // @v05 }
     const family = crypto.randomUUID();
     const refresh = randomToken();
-    await store.startSession(
-        await store.tokenHash(refresh),
-        family,
-        account.account,
-        new Date(Date.now() + refreshMs()),
-    );
+    // @v05 {
+    const expires = new Date(Date.now() + refreshMs());
+    await store.startSessionWith(await store.tokenHash(refresh), family, account.account, expires, amr);
+    // @v05 }
+    // @v04 {
+    // await store.startSession(
+    //     await store.tokenHash(refresh),
+    //     family,
+    //     account.account,
+    //     new Date(Date.now() + refreshMs()),
+    // );
+    // @v04 }
     return pair(account, family, refresh, amr); // @v05
     // @v04 {
     // return pair(account, family, refresh);
@@ -334,6 +347,13 @@ export const signInRouter = (): Hono => {
         // R15-22: an unknown name costs one Argon2id run too, and answers the same body.
         const passed = await busyAnswer(c, () => argonVerifyOrDummy(password.normalize('NFC'), hash));
         if (!passed || account!.locked) throw signInFailed();
+        // @v05 {
+        // R16-39: with TOTP on the right password gives its try back, but clears no count, and asks for the code.
+        if (await store.totpOn(account!.account)) {
+            await store.giveBack([nameKey, addressKey]);
+            throw await factorChallenge(account!.account);
+        }
+        // @v05 }
         await store.succeeded(nameKey, addressKey);
         return c.json(await newSession(account!));
     });
@@ -355,7 +375,10 @@ export const signInRouter = (): Hono => {
         }
         const account = await store.accountById(rotated.account);
         if (account === null || account.locked) throw tokenInvalid();
-        return c.json(await pair(account, rotated.family, next));
+        return c.json(await pair(account, rotated.family, next, await store.familyAmr(rotated.family))); // @v05
+        // @v04 {
+        // return c.json(await pair(account, rotated.family, next));
+        // @v04 }
     });
 
     router.post('/auth/sign-out', async (c) => {
@@ -425,6 +448,10 @@ export const signInRouter = (): Hono => {
         return c.json(DONE);
     });
 
+    // @v05 {
+    factorRoutes(router);
+
+    // @v05 }
     router.get('/.well-known/jwks.json', (c) => {
         c.header('Cache-Control', 'public, max-age=300');
         // R15-79: the previous key stays in the set while its tokens may still live.
@@ -433,3 +460,206 @@ export const signInRouter = (): Hono => {
 
     return router;
 };
+// @v05 {
+
+// ---- the second factor (R16-37 to R16-42) -----------------------------
+
+/** FACTOR_CHALLENGE_MS: how long the challenge of a two-step sign-in lives. */
+export const FACTOR_CHALLENGE_MS = 300_000;
+
+const conflict = (code: 'FACTOR_ON' | 'FACTOR_OFF', message: string): Exception =>
+    new Exception('CONFLICT', message, { errorCode: code }, 409);
+const factorOn = () => conflict('FACTOR_ON', 'TOTP is on already');
+const factorOff = () => conflict('FACTOR_OFF', 'TOTP is not on');
+/** 401 FACTOR_REQUIRED of an enrollment door (R16-42), as factorGate.ts answers it for a model door. */
+const factorRequired = (door: string): Exception =>
+    new Exception('UNAUTHORIZED', 'A second factor is required', { errorCode: 'FACTOR_REQUIRED', door }, 401);
+const wrongCode = () => invalidInput('The provided input is invalid', { issues: [{ path: ['code'], rule: 'code' }] });
+
+/** The `secrets` key of a TOTP secret of the account: `<aggregate>/<account>/totp` or `.../totp-pending`. */
+const totpKey = (account: string, field: 'totp' | 'totp-pending'): string =>
+    `${SIGN_IN_PASSWORD?.aggregate ?? 'account'}/${account}/${field}`;
+
+/** Whether an account has a passkey; the passkey doors set it (R16-42). */
+export type PasskeyCheck = (account: string) => Promise<boolean>;
+let passkeyCheck: PasskeyCheck = () => Promise.resolve(false);
+export const setPasskeyCheck = (check: PasskeyCheck): void => void (passkeyCheck = check);
+
+/** R16-42: an account with a factor (TOTP on or a passkey) enrolls only with a token whose `amr` holds `mfa`. */
+export const enrollmentNeedsMfa = async (account: string): Promise<boolean> =>
+    await store.totpOn(account) || await passkeyCheck(account);
+
+/** What a factor door knows of its caller: the account, the session family and the `amr` of the token. */
+export interface OwnCaller {
+    account: string;
+    family: string;
+    amr: readonly string[];
+}
+
+const jti = (token: string): unknown => {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return (JSON.parse(atob(part)) as Record<string, unknown>)['jti'];
+};
+
+/**
+ * The gate of a door that takes the app's own token (R16-1): the token (401), the rate check, the factor an
+ * enrollment needs (401 FACTOR_REQUIRED, R16-42, before any state check), then an acting token is refused (403).
+ */
+export const ownFactorGate = async (c: Context, door: string, enrollment: boolean): Promise<OwnCaller> => {
+    const token = bearer(c);
+    const caller = await callerOfToken(token);
+    if (caller === null) throw tokenMissing();
+    const family = familyOf({ jti: jti(token!) });
+    if (family === null) throw tokenInvalid();
+    const account = caller.subject!;
+    await namedDoor(c, door, { ...ANONYMOUS, subject: account, tenant: caller.tenant });
+    const amr = caller.factor?.amr ?? [];
+    if (enrollment && !amr.includes('mfa') && await enrollmentNeedsMfa(account)) {
+        c.header('WWW-Authenticate', factorHeader(keySource()!.settings.factor ?? null));
+        throw factorRequired(door);
+    }
+    if (caller.realSubject !== null) throw actingAsRefused(door);
+    return { account, family, amr };
+};
+
+/** The `code` of a factor door's body: a text, else 400. */
+const codeOf = (body: unknown, field = 'code'): string => {
+    const value = body !== null && typeof body === 'object' ? (body as Record<string, unknown>)[field] : undefined;
+    if (typeof value === 'string') return value;
+    throw invalidInput('The provided input is invalid', {
+        issues: [{ path: [field], rule: value === undefined ? 'required' : 'type' }],
+    });
+};
+
+/** A wrong code of a factor door counts as a failure of the account's name (R16-37). */
+const countName = async (account: string): Promise<void> => {
+    const name = await store.accountName(account);
+    if (name !== null) await store.attempt([`name:${name}`]);
+};
+
+/** R16-38: a current code of the account's TOTP secret, taken once. */
+const currentCode = async (account: string, field: 'totp' | 'totp-pending', code: string): Promise<boolean> => {
+    const value = await secret(totpKey(account, field));
+    if (value === null) return false;
+    const steps = await matchingSteps(value, code, clockNow());
+    return steps.length > 0 && await store.takeTotpStep(account, steps, field === 'totp-pending');
+};
+
+/** R16-40: RECOVERY_CODES new codes; only their hashes are kept, and the old set goes. */
+const newRecoveryCodes = async (account: string): Promise<string[]> => {
+    const codes = Array.from({ length: RECOVERY_CODES }, newRecoveryCode);
+    await store.replaceRecovery(
+        account,
+        await Promise.all(codes.map((code) => store.tokenHash(foldRecoveryCode(code)))),
+    );
+    return codes;
+};
+
+/** R16-39: the right password of an account with TOTP on: a single-use challenge for the second step. */
+const factorChallenge = async (account: string): Promise<Exception> => {
+    const challenge = randomToken();
+    await store.storeToken(
+        await store.tokenHash(challenge),
+        account,
+        'factor',
+        new Date(Date.now() + FACTOR_CHALLENGE_MS),
+    );
+    return new Exception('UNAUTHORIZED', 'A second factor is required', {
+        errorCode: 'FACTOR_REQUIRED',
+        challenge,
+        methods: ['totp', 'recovery'],
+    }, 401);
+};
+
+const objectBody = async (c: Context): Promise<Record<string, unknown>> => {
+    const body = await commandBody(c);
+    return body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
+};
+
+/** The second step of a sign-in and the TOTP and recovery doors; no event is written by any of them. */
+const factorRoutes = (router: Hono): void => {
+    router.post('/auth/sign-in/factor', async (c) => {
+        const body = await objectBody(c);
+        const challenge = codeOf(body, 'challenge');
+        const byCode = typeof body['code'] === 'string';
+        const given = byCode ? body['code'] as string : codeOf(body, 'recoveryCode');
+        await namedDoor(c, 'auth/sign-in/factor');
+        // The challenge is used up by any try; its account names the key the try counts under.
+        const used = await store.useFactorChallenge(await store.tokenHash(challenge));
+        const name = used === null ? null : await store.accountName(used.account);
+        const nameKey = name === null ? null : `name:${name}`;
+        const addressKey = `address:${clientAddress(c)}`;
+        const left = await store.attempt(nameKey === null ? [addressKey] : [nameKey, addressKey]);
+        if (left > 0) {
+            const seconds = Math.ceil(left / 1000);
+            c.header('Retry-After', String(seconds));
+            throw tooManyAttempts(seconds);
+        }
+        if (used === null || !used.live) throw signInFailed();
+        const account = await store.accountById(used.account);
+        if (account === null || account.locked) throw signInFailed();
+        const passed = byCode
+            ? await currentCode(account.account, 'totp', given)
+            : await store.useAccountToken(await store.tokenHash(foldRecoveryCode(given)), 'recovery', account.account);
+        if (!passed) throw signInFailed();
+        if (nameKey !== null) await store.succeeded(nameKey, addressKey);
+        return c.json(await newSession(account, byCode ? ['pwd', 'otp', 'mfa'] : ['pwd', 'mfa']));
+    });
+
+    router.post('/auth/factor/totp/start', async (c) => {
+        const own = await ownFactorGate(c, 'auth/factor/totp/start', true);
+        if (await store.totpOn(own.account)) throw factorOn();
+        const value = newTotpSecret();
+        await storeSecret(await seal({ key: totpKey(own.account, 'totp-pending'), kind: 'encrypt', value }));
+        const name = await store.accountName(own.account) ?? own.account;
+        return c.json({ uri: otpauthUri(keySource()!.settings.audience, name, value) });
+    });
+
+    router.post('/auth/factor/totp/confirm', async (c) => {
+        const body = await objectBody(c);
+        const own = await ownFactorGate(c, 'auth/factor/totp/confirm', false);
+        const code = codeOf(body);
+        const pending = await secret(totpKey(own.account, 'totp-pending'));
+        if (pending === null || await store.totpOn(own.account)) throw factorOff();
+        if ((await matchingSteps(pending, code, clockNow())).length === 0) {
+            await countName(own.account);
+            throw wrongCode();
+        }
+        await storeSecret(await seal({ key: totpKey(own.account, 'totp'), kind: 'encrypt', value: pending }));
+        if (!await currentCode(own.account, 'totp-pending', code)) {
+            await countName(own.account);
+            throw wrongCode();
+        }
+        await store.deleteSecrets([totpKey(own.account, 'totp-pending')]);
+        const recoveryCodes = await newRecoveryCodes(own.account);
+        await store.endAccountSessions(own.account, own.family);
+        return c.json({ recoveryCodes });
+    });
+
+    router.post('/auth/factor/totp/remove', async (c) => {
+        const body = await objectBody(c);
+        const own = await ownFactorGate(c, 'auth/factor/totp/remove', false);
+        const code = codeOf(body);
+        if (!await store.totpOn(own.account)) throw factorOff();
+        if (!await currentCode(own.account, 'totp', code)) {
+            await countName(own.account);
+            throw wrongCode();
+        }
+        await store.totpOff(own.account, [totpKey(own.account, 'totp'), totpKey(own.account, 'totp-pending')]);
+        await store.endAccountSessions(own.account, own.family);
+        return c.json(DONE);
+    });
+
+    router.post('/auth/factor/recovery/renew', async (c) => {
+        const body = await objectBody(c);
+        const own = await ownFactorGate(c, 'auth/factor/recovery/renew', true);
+        const code = codeOf(body);
+        if (!await store.totpOn(own.account)) throw factorOff();
+        if (!await currentCode(own.account, 'totp', code)) {
+            await countName(own.account);
+            throw wrongCode();
+        }
+        return c.json({ recoveryCodes: await newRecoveryCodes(own.account) });
+    });
+};
+// @v05 }

@@ -117,6 +117,10 @@ export const systemParts = (model: Model): { roles: boolean; acting: boolean; fi
     fields: customRecords(model).size > 0 && callerAware(model),
 });
 
+/** R16-45: the lock doors of the `access` context, with own sign-in and role admins, in an app of 0.5. */
+export const hasLockDoors = (model: Model): boolean =>
+    systemParts(model).roles && model.auth.config?.mode === 'issue' && v05On();
+
 /** Whether the app has a context of the generator's own: then main.ts boots it and http.ts mounts its doors. */
 export const needsSystem = (model: Model): boolean => Object.values(systemParts(model)).some((on) => on);
 
@@ -158,11 +162,12 @@ export const SYSTEM: SystemModel = {
 `;
 };
 
-const systemHttpTs = (parts: ReturnType<typeof systemParts>): string =>
+const systemHttpTs = (parts: ReturnType<typeof systemParts>, lock = false): string =>
     [
         "import { Hono } from 'hono';",
         "import { mount } from './systemCore.ts';",
         ...(parts.roles ? ["import { ROLE_DOORS } from './roles.ts';"] : []),
+        ...(lock ? ["import { LOCK_DOORS } from './accountLock.ts';"] : []),
         ...(parts.acting ? ["import { ACTING_DOORS } from './acting.ts';"] : []),
         ...(parts.fields ? ["import { FIELD_DOORS } from './customFieldDefs.ts';"] : []),
         '',
@@ -171,6 +176,7 @@ const systemHttpTs = (parts: ReturnType<typeof systemParts>): string =>
         '',
         // R15-20: the commands of the access context refuse an acting token.
         ...(parts.roles ? ["mount(httpSystemRouter, 'access', ROLE_DOORS, true);"] : []),
+        ...(lock ? ["mount(httpSystemRouter, 'access', LOCK_DOORS, true);"] : []),
         ...(parts.acting ? ["mount(httpSystemRouter, 'access', ACTING_DOORS, true);"] : []),
         ...(parts.fields ? ["mount(httpSystemRouter, 'custom-fields', FIELD_DOORS, false);"] : []),
         '',
@@ -227,6 +233,7 @@ export const systemFiles = (model: Model, source: string): Map<string, string> =
     files.set(SYSTEM_DIR + 'systemModel.ts', systemModelTs(model, source));
     files.set(SYSTEM_DIR + 'systemCore.ts', runtime('systemCore.ts'));
     if (parts.roles) files.set(SYSTEM_DIR + 'roles.ts', runtime('roles.ts'));
+    if (hasLockDoors(model)) files.set(SYSTEM_DIR + 'accountLock.ts', runtime('accountLock.ts'));
     if (parts.acting) files.set(SYSTEM_DIR + 'acting.ts', runtime('acting.ts'));
     if (parts.fields) {
         files.set(SYSTEM_DIR + 'customFieldDefs.ts', runtime('customFieldDefs.ts'));
@@ -236,7 +243,7 @@ export const systemFiles = (model: Model, source: string): Map<string, string> =
         files.set(SYSTEM_DIR + 'feel/lexer.ts', feelSource('lexer.ts'));
         files.set(SYSTEM_DIR + 'feel/parser.ts', feelSource('parser.ts'));
     }
-    files.set(SYSTEM_HTTP_PATH, systemHttpTs(parts));
+    files.set(SYSTEM_HTTP_PATH, systemHttpTs(parts, hasLockDoors(model)));
     files.set(SYSTEM_BOOT_PATH, systemBootTs(parts));
     return files;
 };

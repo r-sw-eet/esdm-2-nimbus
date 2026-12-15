@@ -1,0 +1,97 @@
+{
+  "about": "RFC 6238 appendix B SHA-1 vectors (secret ASCII 12345678901234567890), 6-digit codes, 30 s step from the Unix epoch, drift one step either way (TOTP_PARAMS). Computed with Python hmac/hashlib, independent of the code under test.",
+  "secretAscii": "12345678901234567890",
+  "secretBase32": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+  "rfc6238": [
+    {
+      "unixTime": 59,
+      "step": 1,
+      "code8": "94287082",
+      "code": "287082"
+    },
+    {
+      "unixTime": 1111111109,
+      "step": 37037036,
+      "code8": "07081804",
+      "code": "081804"
+    },
+    {
+      "unixTime": 1111111111,
+      "step": 37037037,
+      "code8": "14050471",
+      "code": "050471"
+    },
+    {
+      "unixTime": 1234567890,
+      "step": 41152263,
+      "code8": "89005924",
+      "code": "005924"
+    },
+    {
+      "unixTime": 2000000000,
+      "step": 66666666,
+      "code8": "69279037",
+      "code": "279037"
+    },
+    {
+      "unixTime": 20000000000,
+      "step": 666666666,
+      "code8": "65353130",
+      "code": "353130"
+    }
+  ],
+  "drift": {
+    "unixTime": 1234567890,
+    "window": [
+      {
+        "step": 41152261,
+        "code": "186057",
+        "accepted": false
+      },
+      {
+        "step": 41152262,
+        "code": "980357",
+        "accepted": true
+      },
+      {
+        "step": 41152263,
+        "code": "005924",
+        "accepted": true
+      },
+      {
+        "step": 41152264,
+        "code": "590587",
+        "accepted": true
+      },
+      {
+        "step": 41152265,
+        "code": "240500",
+        "accepted": false
+      }
+    ]
+  },
+  "base32": [
+    {
+      "hex": "",
+      "text": ""
+    },
+    {
+      "hex": "66",
+      "text": "MY"
+    },
+    {
+      "hex": "666f6f626172",
+      "text": "MZXW6YTBOI"
+    },
+    {
+      "hex": "3132333435363738393031323334353637383930",
+      "text": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    }
+  ],
+  "recovery": {
+    "about": "R16-40: a recovery code is compared and stored as SHA-256 hex of the code without '-', spaces and case",
+    "code": " ABCD-efgh-2345-67AB ",
+    "folded": "abcdefgh234567ab",
+    "sha256": "30e0731088fbe56bab350f28ea320d37c7498e39eb0c30a42a0a7310695c9575"
+  }
+}

@@ -56,6 +56,10 @@ export const SIGN_IN_SCHEMA = [
     // A locked account signs in no more, and its live tokens end at their next request.
     'ALTER TABLE sign_in_accounts ADD COLUMN IF NOT EXISTS locked_at timestamptz',
     'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS family_started_at timestamptz',
+    // R16-38: the step of the last accepted TOTP code; null while TOTP is off. // @v05
+    'ALTER TABLE sign_in_accounts ADD COLUMN IF NOT EXISTS totp_step bigint', // @v05
+    // R16-41: the `amr` of the sign-in that started the family, on its first row. // @v05
+    'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS amr jsonb', // @v05
     `CREATE TABLE IF NOT EXISTS sign_in_mails (
         key text PRIMARY KEY,
         count integer NOT NULL,
@@ -305,7 +309,13 @@ export const tokenState = async (family: string, account: string): Promise<Token
 
 // ---- reset and confirmation tokens ------------------------------------
 
-export type Purpose = 'reset' | 'confirm';
+// @v04 {
+// export type Purpose = 'reset' | 'confirm';
+// @v04 }
+// @v05 {
+/** R16-39, R16-40, R16-43: the factor challenge, the recovery codes and the passkey ceremony are tokens too. */
+export type Purpose = 'reset' | 'confirm' | 'factor' | 'recovery' | 'passkey';
+// @v05 }
 
 export const storeToken = async (hash: string, account: string, purpose: Purpose, expiresAt: Date): Promise<void> => {
     await (await db()).sql`
@@ -418,3 +428,120 @@ export const waitLeft = async (keys: string[]): Promise<number> => {
 export const clearFailures = async (key: string): Promise<void> => {
     await (await db()).sql`DELETE FROM sign_in_failures WHERE key = ${key}`;
 };
+// @v05 {
+
+// ---- the second factor (R16-37 to R16-41) -----------------------------
+
+/** A new session family that keeps the `amr` of its sign-in (R16-41). */
+export const startSessionWith = async (
+    hash: string,
+    family: string,
+    account: string,
+    expiresAt: Date,
+    amr: readonly string[],
+): Promise<void> => {
+    const s = (await db()).sql;
+    await s`
+        INSERT INTO sessions (hash, family, account, created_at, expires_at, ended_at, family_started_at, amr)
+        VALUES (${hash}, ${family}, ${account}, now(), least(${expiresAt}::timestamptz, now() + ${sessionMax}::interval),
+                NULL, now(), ${s.json([...amr])})`;
+};
+
+/** The `amr` of a family; a family started before 0.5 counts as a password sign-in. */
+export const familyAmr = async (family: string): Promise<string[]> => {
+    const rows = await (await db()).sql`
+        SELECT amr FROM sessions WHERE family = ${family} AND amr IS NOT NULL ORDER BY created_at LIMIT 1`;
+    const amr = rows[0]?.['amr'];
+    return Array.isArray(amr) ? amr.map(String) : ['pwd'];
+};
+
+/** The folded sign-in name of an account; null when it has none. */
+export const accountName = async (account: string): Promise<string | null> => {
+    const rows = await (await db()).sql`SELECT name FROM sign_in_accounts WHERE account = ${account}`;
+    return rows.length === 0 ? null : String(rows[0]['name']);
+};
+
+/** Whether TOTP is on for the account: it has the step of an accepted code. */
+export const totpOn = async (account: string): Promise<boolean> =>
+    (await (await db()).sql`
+        SELECT 1 FROM sign_in_accounts WHERE account = ${account} AND totp_step IS NOT NULL`).length > 0;
+
+/**
+ * R16-38: takes the first of the steps (newest first) that lies above the account's `totp_step` and sets it, in one
+ * compare-and-set statement, so a code passes once, also in parallel. `confirm` takes a step only while TOTP is off.
+ */
+export const takeTotpStep = async (account: string, steps: readonly number[], confirm: boolean): Promise<boolean> => {
+    const s = (await db()).sql;
+    for (const step of steps) {
+        const rows = confirm
+            ? await s`
+                UPDATE sign_in_accounts SET totp_step = ${step}
+                WHERE account = ${account} AND totp_step IS NULL RETURNING account`
+            : await s`
+                UPDATE sign_in_accounts SET totp_step = ${step}
+                WHERE account = ${account} AND totp_step < ${step} RETURNING account`;
+        if (rows.length === 1) return true;
+    }
+    return false;
+};
+
+/** TOTP off: the step, the recovery codes and the TOTP secrets of the account go (R16-37). */
+export const totpOff = async (account: string, secretKeys: readonly string[]): Promise<void> => {
+    await (await db()).sql.begin(async (tx) => {
+        await tx`UPDATE sign_in_accounts SET totp_step = NULL WHERE account = ${account}`;
+        await tx`DELETE FROM sign_in_tokens WHERE account = ${account} AND purpose = 'recovery'`;
+        await tx`DELETE FROM secrets WHERE key IN ${tx(secretKeys)}`;
+    });
+};
+
+/** Deletes secrets of the sign-in (a TOTP secret that is not pending any more). */
+export const deleteSecrets = async (keys: readonly string[]): Promise<void> => {
+    const s = (await db()).sql;
+    await s`DELETE FROM secrets WHERE key IN ${s(keys)}`;
+};
+
+/** R16-40: a new set of recovery codes (their hashes) replaces the old one; they never expire. */
+export const replaceRecovery = async (account: string, hashes: readonly string[]): Promise<void> => {
+    await (await db()).sql.begin(async (tx) => {
+        await tx`DELETE FROM sign_in_tokens WHERE account = ${account} AND purpose = 'recovery'`;
+        for (const hash of hashes) {
+            await tx`
+                INSERT INTO sign_in_tokens (hash, account, purpose, expires_at, used_at)
+                VALUES (${hash}, ${account}, 'recovery', 'infinity', NULL)`;
+        }
+    });
+};
+
+/** Uses up a live token of this purpose that belongs to the account; false when there is none. */
+export const useAccountToken = async (hash: string, purpose: Purpose, account: string): Promise<boolean> =>
+    (await (await db()).sql`
+        UPDATE sign_in_tokens SET used_at = now()
+        WHERE hash = ${hash} AND purpose = ${purpose} AND account = ${account} AND used_at IS NULL
+          AND expires_at > now()
+        RETURNING account`).length === 1;
+
+/**
+ * R16-39: uses a factor challenge up on any try. Answers its account and whether it was live (not used, not expired);
+ * null for an unknown challenge.
+ */
+export const useFactorChallenge = async (hash: string): Promise<{ account: string; live: boolean } | null> => {
+    const rows = await (await db()).sql`
+        WITH old AS (
+            SELECT hash, account, used_at, expires_at FROM sign_in_tokens
+            WHERE hash = ${hash} AND purpose = 'factor' FOR UPDATE
+        )
+        UPDATE sign_in_tokens t SET used_at = coalesce(t.used_at, now()) FROM old WHERE t.hash = old.hash
+        RETURNING old.account, old.used_at IS NULL AND old.expires_at > now() AS live`;
+    return rows.length === 0 ? null : { account: String(rows[0]['account']), live: rows[0]['live'] === true };
+};
+
+/** Gives back the try {@linkcode attempt} counted under each key, without clearing the count (R16-39). */
+export const giveBack = async (keys: readonly string[]): Promise<void> => {
+    const s = (await db()).sql;
+    await s`
+        UPDATE sign_in_failures SET
+            count = greatest(count - 1, 0),
+            wait_until = CASE WHEN count - 1 < ${SIGN_IN_MAX_FAILURES} THEN NULL ELSE wait_until END
+        WHERE key IN ${s(keys)}`;
+};
+// @v05 }
