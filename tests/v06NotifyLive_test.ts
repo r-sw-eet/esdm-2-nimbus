@@ -12,6 +12,12 @@ import { MODEL_FILE, notifyApp, until, withoutHost } from './v06NotifyKit.ts';
 
 const key = await signer('EdDSA');
 const HOUR_S = 3_600;
+/** The push channel needs its VAPID key (R17-40) and SECRETS_KEY for the sealed endpoints (R17-46). */
+const PUSH_ENV = {
+    PUSH_VAPID_PRIVATE_KEY: 'yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw',
+    PUSH_VAPID_SUBJECT: 'mailto:push@localhost.test',
+    SECRETS_KEY: '01'.repeat(32),
+};
 
 const generatorTarget = (target: TargetName) => target === 'nimbus-esdb' ? 'nimbus-eventsourcingdb' : 'nimbus-postgres';
 
@@ -56,6 +62,7 @@ const notifyLive = (name: string, test: (app: App, pgUrl: string) => Promise<voi
                         AUTH_PUBLIC_KEY: key.publicPem,
                         DEV_CONSOLE: 'true',
                         APP_BASE_URL: 'https://app.example',
+                        ...PUSH_ENV,
                         ...(pg === null ? {} : { PG_URL: pg }),
                     },
                 }, (app) => test(app, pg ?? app.env.POSTGRES_URL));

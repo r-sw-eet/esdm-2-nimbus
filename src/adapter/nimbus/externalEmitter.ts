@@ -19,7 +19,7 @@ export const externalRuntimeSource = (): string =>
     hooked(Deno.readTextFileSync(new URL('./runtime/external.ts', import.meta.url)), v05On(), v06On());
 
 /** The function of a call: the name of its capability, with the system in front when two systems share it. */
-const callFn = (plan: WiringPlan, system: string, capability: string): string =>
+export const callFn = (plan: WiringPlan, system: string, capability: string): string =>
     camel(
         plan.systems.some((s) =>
                 s.name !== system && [...s.calls.map((c) => c.capability), ...s.stubs].includes(capability)

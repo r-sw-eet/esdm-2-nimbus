@@ -26,10 +26,13 @@ export const webhookActors = (model: Model): string[] | null => {
 const findings = (model: Model): Findings => {
     const out: Findings = { errors: [], warnings: [] };
     const at = `domain "${model.domain}"`;
+    const notifications = new Set(model.v06.notifications.map((doc) => String(doc['name'] ?? '')));
     for (const name of list(model.annotations[ANNOTATION.delivers])) {
         const [aggregate, event, ...rest] = name.split('.');
         const found = rest.length === 0 && event !== undefined &&
-            model.aggregates().some((a) => a.name === aggregate && a.events.some((e) => e.name === event));
+            (model.aggregates().some((a) => a.name === aggregate && a.events.some((e) => e.name === event)) ||
+                // R17-44: a notification with a webhook channel is delivered as `notification.<name>`.
+                (aggregate === 'notification' && notifications.has(event)));
         if (!found) out.errors.push(`0015-E1: ${at}: delivers names "${name}", which is no <aggregate>.<event>`);
     }
     const actors = webhookActors(model);
