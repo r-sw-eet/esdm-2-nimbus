@@ -1,0 +1,82 @@
+{
+  "api": {
+    "2": {
+      "list-notes": {
+        "parameters": {
+          "properties": {},
+          "type": "object"
+        },
+        "row": {
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "words": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "words"
+          ],
+          "type": "object"
+        }
+      },
+      "write": {
+        "body": {
+          "properties": {
+            "id": {
+              "type": "string",
+              "x-data-class": "none"
+            },
+            "title": {
+              "type": "string",
+              "x-data-class": "none"
+            },
+            "words": {
+              "type": "integer",
+              "x-data-class": "none"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "words"
+          ],
+          "type": "object"
+        }
+      }
+    }
+  },
+  "events": {
+    "written": {
+      "1": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-data-class": "none"
+          },
+          "title": {
+            "type": "string",
+            "x-data-class": "none"
+          },
+          "words": {
+            "type": "integer",
+            "x-data-class": "none"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "words"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "format": 1
+}

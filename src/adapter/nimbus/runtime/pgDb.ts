@@ -290,9 +290,20 @@ export const HASH_V2 = 'event_hash_v2';
 /** The data of an `eventstore` row as EventSourcingDB holds it: the payload in the `nimbusMeta` envelope. */
 export const DATA_V2 = 'eventstore_data_v2';
 
+// @v06 {
+/** R17-92: the envelope with the stored version beside the other parts; version 1 leaves it out, as DATA_V2 does. */
+export const DATA_V3 = 'eventstore_data_v3';
+
+// @v06 }
 /** The data text of a row, the one the hash of version 2 covers and the official client is handed. */
+// @v05only {
+// export const dataV2Of = (row: string): string =>
+//     `${DATA_V2}(${row}.payload, ${row}.correlation_id, ${row}.causation_id, ${row}.caller)`;
+// @v05only }
+// @v06 {
 export const dataV2Of = (row: string): string =>
-    `${DATA_V2}(${row}.payload, ${row}.correlation_id, ${row}.causation_id, ${row}.caller)`;
+    `${DATA_V3}(${row}.payload, ${row}.correlation_id, ${row}.causation_id, ${row}.caller, ${row}.event_version)`;
+// @v06 }
 
 /** Version 2 over an `eventstore` row in the EventSourcingDB shape (0003 section 4). */
 const hashV2Of = (row: string): string =>
@@ -310,8 +321,14 @@ export const ZERO_HASH = '0'.repeat(64);
 
 // The triggers of a table fire in the order of their names. The one of an older release, made again when that
 // release boots, sorts before this one, so this one writes last.
-const TRIGGER = 'eventstore_hash_chain_v2';
-const OLDER_TRIGGERS = ['eventstore_hash_chain', 'eventstore_hash_chain_v1'];
+// @v05only {
+// const TRIGGER = 'eventstore_hash_chain_v2';
+// const OLDER_TRIGGERS = ['eventstore_hash_chain', 'eventstore_hash_chain_v1'];
+// @v05only }
+// @v06 {
+const TRIGGER = 'eventstore_hash_chain_v3';
+const OLDER_TRIGGERS = ['eventstore_hash_chain', 'eventstore_hash_chain_v1', 'eventstore_hash_chain_v2'];
+// @v06 }
 
 const HASH_FUNCTION = {
     name: HASH_V2,
@@ -509,6 +526,36 @@ FUNCTIONS.push(
     ]),
 );
 // @v05 }
+// @v06 {
+// R17-92: 0.6 stores the version of an event of version 2 or more, and hashes it with the envelope.
+FUNCTIONS.push(
+    {
+        name: DATA_V3,
+        head: '(p_payload JSONB, p_correlation TEXT, p_causation TEXT, p_caller JSONB, p_version INTEGER) RETURNS TEXT',
+        body: `
+        BEGIN
+            RETURN jsonb_build_object('payload', p_payload, 'nimbusMeta',
+                CASE WHEN p_correlation IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('correlationid', p_correlation) END
+                || CASE WHEN p_causation IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('causationid', p_causation) END
+                || CASE WHEN p_caller IS NULL OR p_caller = 'null'::jsonb THEN '{}'::jsonb
+                    ELSE jsonb_build_object('caller', p_caller) END
+                || CASE WHEN p_version IS NULL OR p_version <= 1 THEN '{}'::jsonb
+                    ELSE jsonb_build_object('version', p_version) END
+            )::text;
+        END `,
+    },
+    derived(FUNCTIONS, 'eventstore_append_v3', 'eventstore_append_v4', [
+        [
+            'causation_id, caller, traceparent, tracestate\n',
+            'causation_id, caller, traceparent, tracestate, event_version\n',
+        ],
+        ["e->>'traceparent', e->>'tracestate'\n", "e->>'traceparent', e->>'tracestate', (e->>'version')::INTEGER\n"],
+    ]),
+    derived(FUNCTIONS, 'eventstore_append_batch_v3', 'eventstore_append_batch_v4', [
+        ['eventstore_append_v3(item, lock_key)', 'eventstore_append_v4(item, lock_key)'],
+    ]),
+);
+// @v06 }
 
 type Catalog = {
     present: boolean;
@@ -551,6 +598,11 @@ const readCatalog = async (): Promise<Catalog> => {
 
 const OWN_COLUMNS = [...COLUMNS.matchAll(/^ *(\w+) /gm)].map((m) => m[1]).filter((name) => !(name in ADDED));
 
+// @v06 {
+/** R17-92: the stored version, null for version 1; a fresh table gets it right after it is made. */
+const EVENT_VERSION_COLUMN = 'ALTER TABLE eventstore ADD COLUMN IF NOT EXISTS event_version INTEGER';
+
+// @v06 }
 /** What no schema statement mends: a table or an index of the name that is not the event store's. */
 export const schemaProblems = (have: Pick<Catalog, 'present' | 'columns' | 'indexes'>): string[] => {
     const problems = INDEXES.flatMap(({ name, shape }) => {
@@ -580,6 +632,7 @@ const missing = (have: Catalog): string[] => {
         if (have.needed.includes('correlation_id')) changes.push('ALTER COLUMN correlation_id DROP NOT NULL');
         if (changes.length > 0) statements.push(`ALTER TABLE eventstore ${changes.join(', ')}`);
     }
+    if (!have.columns.includes('event_version')) statements.push(EVENT_VERSION_COLUMN); // @v06
     // 0007 boundary reads select events by type and payload values.
     if (!have.indexes.some((i) => i.indexname === 'eventstore_payload')) {
         statements.push(

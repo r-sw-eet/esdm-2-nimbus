@@ -1,6 +1,7 @@
 // The PostgreSQL event store's envelope: one row of the `eventstore` table.
 
 import { Event } from '@nimbus-cqrs/core';
+import { upcast } from '../shared/upcast.ts'; // @v06
 
 /** One row of the `eventstore` table - the store-level event envelope. */
 export type StoreEvent = {
@@ -21,6 +22,7 @@ export type StoreEvent = {
     recordedOn: Date;
     /** Who wrote it (R15-12): `{subject, tenant}`, plus `realSubject` and `system` when set; null before 0.4. */
     caller: Record<string, unknown> | null;
+    version: number; // @v06
 };
 
 // Named, never `*`: a later release adds a column under this one's prepared statements.
@@ -36,6 +38,7 @@ export const EVENT_COLUMNS = [
     'payload',
     'recorded_on',
     'caller',
+    'event_version', // @v06
 ];
 
 export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
@@ -53,6 +56,7 @@ export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
         payload: row.payload as Record<string, unknown>,
         recordedOn: row.recorded_on as Date,
         caller: row.caller !== null && typeof row.caller === 'object' ? row.caller as Record<string, unknown> : null,
+        version: Number(row.event_version ?? 1), // @v06
     };
 };
 
@@ -70,15 +74,22 @@ export const subjectToStream = (
 export const storeEventToNimbusEvent = <TEvent extends Event>(
     storeEvent: StoreEvent,
 ): TEvent => {
+    const shape = upcast(storeEvent.event, storeEvent.version, storeEvent.payload, storeEvent.id); // @v06
     return {
         specversion: '1.0',
         id: storeEvent.id,
         ...(storeEvent.correlationId === null ? {} : { correlationid: storeEvent.correlationId }),
         time: storeEvent.recordedOn.toISOString(),
         source: storeEvent.source,
-        type: storeEvent.event,
+        // @v05only {
+        // type: storeEvent.event,
+        // @v05only }
+        type: shape.type, // @v06
         subject: `/${storeEvent.aggregate}/${storeEvent.aggregateId}`,
-        data: storeEvent.payload,
+        // @v05only {
+        // data: storeEvent.payload,
+        // @v05only }
+        data: shape.data, // @v06
         ...(storeEvent.caller === null ? {} : { caller: storeEvent.caller }),
     } as TEvent;
 };

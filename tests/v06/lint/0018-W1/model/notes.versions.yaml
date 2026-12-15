@@ -1,0 +1,9 @@
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: notes-api
+scope:
+  domain: notes
+api:
+  current: 2
+  versions:
+    1: { sunset: 2099-01-01 }

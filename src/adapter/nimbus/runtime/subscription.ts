@@ -8,6 +8,7 @@ import { Misconfigured, OTHER_STORE } from './errors.ts';
 import { classify, delay, handleOrHalt, readOrHalt, sleep, valueOrHalt } from './failure.ts';
 import * as registry from './registry.ts';
 import { span } from './telemetry.ts'; // @v06
+import { storedTypes } from './upcast.ts'; // @v06
 
 /** Events in flight at once across the keys of one subscription (1002 section 9). */
 export const IN_FLIGHT = 16;
@@ -193,6 +194,7 @@ export const stopFeeds = async (): Promise<void> => {
 /** Follows the feed from the cursor until an event or a read halts the subscription, or the worker stops. */
 const follow = async <E extends { id: string; type: string }>(subscription: Subscription<E>): Promise<void> => {
     const { id } = subscription;
+    const types = storedTypes(subscription.types); // @v06
     const start = await durably(() => cursor.resume(id));
     const skipped = new Set(start.skipped);
     const window = new Window(start.position, start.last);
@@ -258,7 +260,10 @@ const follow = async <E extends { id: string; type: string }>(subscription: Subs
             if (iterator === null) {
                 await sameStore(id, after, window.last);
                 abort = new AbortController();
-                iterator = (observe(after, subscription, abort.signal) as AsyncIterable<FeedItem<E>>)
+                // @v05only {
+                // iterator = (observe(after, subscription, abort.signal) as AsyncIterable<FeedItem<E>>)
+                // @v05only }
+                iterator = (observe(after, { ...subscription, types }, abort.signal) as AsyncIterable<FeedItem<E>>) // @v06
                     [Symbol.asyncIterator]();
             }
             const reading = iterator.next();
@@ -295,7 +300,10 @@ const follow = async <E extends { id: string; type: string }>(subscription: Subs
             await room();
             if (signal.aborted) break;
             const event = item.event;
-            const taken = event !== null && subscription.types.includes(event.type);
+            // @v05only {
+            // const taken = event !== null && subscription.types.includes(event.type);
+            // @v05only }
+            const taken = event !== null && types.includes(event.type); // @v06
             const ticket = window.admit(item.position, item.hash, taken ? item.bytes : 0);
             after = item.position;
             if (skipped.has(String(item.position))) {

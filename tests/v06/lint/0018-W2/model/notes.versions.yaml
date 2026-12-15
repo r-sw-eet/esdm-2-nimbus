@@ -1,0 +1,13 @@
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: notes-api
+scope:
+  domain: notes
+api:
+  current: 2
+  versions:
+    1: { deprecated: 2019-01-01, sunset: 2020-01-01 }
+  doors:
+    write:
+      2:
+        - rename: { from: name, to: title }

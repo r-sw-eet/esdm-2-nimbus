@@ -3,6 +3,7 @@
 export const RUNTIME: readonly [string, string][] = [
     ['telemetry.ts', 'src/shared/telemetry.ts'],
     ['upcast.ts', 'src/shared/upcast.ts'],
+    ['versionTable.ts', 'src/versions.ts'],
     ['apiVersion.ts', 'src/shared/apiVersion.ts'],
     ['hostTokens.ts', 'src/shared/hostTokens.ts'],
     ['notifyHooks.ts', 'src/shared/notifyHooks.ts'],

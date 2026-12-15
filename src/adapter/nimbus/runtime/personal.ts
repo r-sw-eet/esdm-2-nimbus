@@ -3,6 +3,7 @@
 
 import postgres from 'postgres';
 import type { Doc } from './rows.ts';
+import { fieldNamesOf } from './upcast.ts'; // @v06
 
 export type Sql = ReturnType<typeof postgres>;
 
@@ -196,6 +197,18 @@ export interface PersonalSpec {
     readonly key: string;
 }
 
+// @v06 {
+/** The newest value of a column: per name it was stored under, the record's own value before the subject's. */
+const newestOf = (newest: Map<string, unknown>, subject: string, column: string, record: string): unknown => {
+    for (const field of fieldNamesOf(column)) {
+        for (const key of [record, ''].map((r) => newestKey({ subject, field, record: r }))) {
+            if (newest.has(key)) return newest.get(key) ?? null;
+        }
+    }
+    return null;
+};
+
+// @v06 }
 /** Puts the newest personal values into the rows; an erased or forgotten chain answers null (R15-32). */
 export const joinPersonal = async (rows: Doc[], spec: PersonalSpec, sql: Sql = personalSql()): Promise<Doc[]> => {
     if (rows.length === 0) return rows;
@@ -210,7 +223,14 @@ export const joinPersonal = async (rows: Doc[], spec: PersonalSpec, sql: Sql = p
             ]
         )
     );
-    const unique = [...new Map(wanted.map((w) => [newestKey(w), w])).values()];
+    // @v05only {
+    // const unique = [...new Map(wanted.map((w) => [newestKey(w), w])).values()];
+    // @v05only }
+    // @v06 {
+    // R17-95: a renamed field also joins the values stored under its older names.
+    const named = wanted.flatMap((w) => fieldNamesOf(w.field).map((field) => ({ ...w, field })));
+    const unique = [...new Map(named.map((w) => [newestKey(w), w])).values()];
+    // @v06 }
     const newest = spec.columns.length === 0 || subjects.length === 0 ? new Map() : await readNewest(sql, unique);
     const records = spec.customFields === null ? [] : [...new Set(rows.map((row) => String(row[spec.key])))];
     const custom = spec.customFields === null ? new Map() : await customValues(sql, records);
@@ -221,10 +241,13 @@ export const joinPersonal = async (rows: Doc[], spec: PersonalSpec, sql: Sql = p
                 out[column] = null;
                 continue;
             }
-            const [own, any] = [String(row[spec.key] ?? ''), ''].map((record) =>
-                newestKey({ subject: String(row[subject]), field: column, record })
-            );
-            out[column] = (newest.has(own) ? newest.get(own) : newest.get(any)) ?? null;
+            // @v05only {
+            // const [own, any] = [String(row[spec.key] ?? ''), ''].map((record) =>
+            //     newestKey({ subject: String(row[subject]), field: column, record })
+            // );
+            // out[column] = (newest.has(own) ? newest.get(own) : newest.get(any)) ?? null;
+            // @v05only }
+            out[column] = newestOf(newest, String(row[subject]), column, String(row[spec.key] ?? '')); // @v06
         }
         if (spec.customFields !== null) out[spec.customFields] = custom.get(String(row[spec.key])) ?? {};
         return out;

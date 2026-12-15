@@ -3,6 +3,7 @@
 import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
+import { VERSIONS } from '../versions.ts'; // @v06
 
 export type SubscriptionState = 'running' | 'retrying' | 'halted';
 
@@ -84,6 +85,7 @@ export const ensure = async (
     head: () => Promise<number | null>,
 ): Promise<void> => {
     const docs = await subscriptionDocs();
+    await replayOnNewVersions(subscriptions); // @v06
     let end: number | null | undefined;
     for (const subscription of subscriptions) {
         if ((await docs.findOne({ _id: subscription.id })) !== null) continue;
@@ -96,6 +98,32 @@ export const ensure = async (
     }
 };
 
+// @v06 {
+const versionsText = (): string =>
+    JSON.stringify(VERSIONS, (_key, value) => typeof value === 'function' ? String(value) : value);
+
+/**
+ * R17-93: read models built under other versions replay through the upcast. Each projection (`<name>_1`, from the
+ * beginning) loses its rows `rm_<name>` and its cursor before any feed runs; an app without versions never does.
+ */
+const replayOnNewVersions = async (subscriptions: readonly { id: string; start: Start }[]): Promise<void> => {
+    const env = getEnv({ variables: ['MONGO_DB'] });
+    const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
+    const marks = db.collection<{ _id: string; text: string }>('versions');
+    const text = versionsText();
+    const stored = (await marks.findOne({ _id: 'read-models' }))?.text ?? JSON.stringify({ events: {}, api: null });
+    if (stored === text) return;
+    for (const { id, start } of subscriptions) {
+        const name = /^(.+)_1$/.exec(id)?.[1];
+        if (start !== 'beginning' || name === undefined) continue;
+        await db.collection('rm_' + name).deleteMany({});
+        await (await subscriptionDocs()).deleteOne({ _id: id });
+        getLogger().info({ category: 'Versions', message: `${id} replays: the versions of the model changed` });
+    }
+    await marks.updateOne({ _id: 'read-models' }, { $set: { text } }, { upsert: true });
+};
+
+// @v06 }
 /** How long a delete is remembered at least, and how often the worker looks for older ones. */
 export const DELETED_KEEP_MS = 86_400_000;
 export const DELETED_SWEEP_MS = 3_600_000;

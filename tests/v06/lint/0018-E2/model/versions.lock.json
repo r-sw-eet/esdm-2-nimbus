@@ -1,0 +1,25 @@
+{
+  "api": {},
+  "events": {
+    "written": {
+      "1": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-data-class": "none"
+          },
+          "title": {
+            "type": "string",
+            "x-data-class": "none"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "format": 1
+}

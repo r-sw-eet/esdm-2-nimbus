@@ -22,6 +22,7 @@ import {
 } from './db.ts';
 import { EVENT_COLUMNS, rowToStoreEvent, StoreEvent, subjectToStream } from './events.ts';
 import { doesNotResolve, Misconfigured, OTHER_STORE } from '../shared/errors.ts';
+import { currentVersion } from '../shared/upcast.ts'; // @v06
 
 export { type StoreEvent, storeEventToNimbusEvent } from './events.ts';
 export { READ_DEADLINE_MS, ReadTimeout, WRITE_DEADLINE_MS };
@@ -97,6 +98,7 @@ const appendRows = (events: Event[], trace: Trace = {}) =>
         caller: callerOf(event),
         traceparent: trace.traceparent ?? null,
         tracestate: trace.tracestate ?? null,
+        version: currentVersion(event.type) > 1 ? currentVersion(event.type) : null, // @v06
     }));
 
 /** The trace context of a write, stored with its events and personal rows (0003 section 4). */
@@ -166,7 +168,10 @@ const appendBatch = async (batch: QueuedAppend[]): Promise<void> => {
 // @v04 {
 //             SELECT eventstore_append_batch_v2(
 // @v04 }
-            SELECT eventstore_append_batch_v3( // @v05
+// @v05only {
+//             SELECT eventstore_append_batch_v3( // @v05
+// @v05only }
+            SELECT eventstore_append_batch_v4( // @v06
                 ${jsonb(sql, batch.map(appendItem))}::jsonb,
                 ${APPEND_LOCK}::bigint
             ) AS results
@@ -640,7 +645,10 @@ const metadataOf = (parts: Record<string, unknown>): { metadata?: Record<string,
 export const recent = async (count: number): Promise<DevEventRow[]> => {
     const rows = await read((sql) =>
         sql`
-        SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on, correlation_id, causation_id, caller
+// @v05only {
+//         SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on, correlation_id, causation_id, caller
+// @v05only }
+        SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on, correlation_id, causation_id, caller, event_version // @v06
         FROM eventstore
         ORDER BY id DESC
         LIMIT ${count}
@@ -654,6 +662,28 @@ export const recent = async (count: number): Promise<DevEventRow[]> => {
         event: String(row.event),
         payload: row.payload,
         recorded_on: new Date(row.recorded_on as Date).toISOString(),
-        ...metadataOf({ correlationid: row.correlation_id, causationid: row.causation_id, caller: row.caller }),
+        // @v05only {
+        // ...metadataOf({ correlationid: row.correlation_id, causationid: row.causation_id, caller: row.caller }),
+        // @v05only }
+        ...metadataOf({ ...metaOf(row), version: row.event_version }), // @v06
     }));
 };
+// @v06 {
+
+const metaOf = (row: Record<string, unknown>) => ({
+    correlationid: row.correlation_id,
+    causationid: row.causation_id,
+    caller: row.caller,
+});
+
+/** R17-98: `ops versions`, every stored event counted per stored type and version. */
+export const versionCounts = async (): Promise<Record<string, Record<string, number>>> => {
+    const rows = await read((sql) =>
+        sql`SELECT event, COALESCE(event_version, 1) AS version, count(*)::int AS n FROM eventstore
+            GROUP BY event, COALESCE(event_version, 1) ORDER BY event, 2`
+    );
+    const counts: Record<string, Record<string, number>> = {};
+    for (const row of rows) (counts[String(row.event)] ??= {})[String(row.version)] = Number(row.n);
+    return counts;
+};
+// @v06 }

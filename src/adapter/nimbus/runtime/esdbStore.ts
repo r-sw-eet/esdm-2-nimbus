@@ -7,6 +7,7 @@ import { Buffer } from 'node:buffer';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
 import { CAUSE_DEPTH, doesNotResolve } from '../shared/errors.ts';
+import { currentVersion, upcast } from '../shared/upcast.ts'; // @v06
 
 /** An event as the store holds it; Nimbus keeps the payload beside its own metadata in `data`. */
 export type StoreEvent = {
@@ -366,6 +367,7 @@ export const append = (events: Event[], preconditions: Precondition[] = [], extr
                                 ...(event.correlationid == null ? {} : { correlationid: event.correlationid }),
                                 ...(causation === null ? {} : { causationid: causation }),
                                 ...(caller == null ? {} : { caller }),
+                                ...versionPart(event.type), // @v06
                                 ...(extra.outbox === undefined ? {} : { outbox: extra.outbox }),
                             },
                         },
@@ -392,6 +394,14 @@ export const append = (events: Event[], preconditions: Precondition[] = [], extr
         },
     );
 
+// @v06 {
+/** R17-92: the version part of the envelope; version 1 is left out, so every older event keeps its bytes. */
+const versionPart = (type: string): { version?: number } => {
+    const version = currentVersion(type);
+    return version > 1 ? { version } : {};
+};
+
+// @v06 }
 /** M1 observe: every event under the subject after the position, then new ones as they are written; never ends. */
 export async function* observe(
     after: number | null,
@@ -568,21 +578,51 @@ export const outboxOf = (event: StoreEvent): string | null => {
     return typeof outbox === 'string' ? outbox : null;
 };
 
+// @v06 {
+/** R17-92: the version an event was stored at; one without a version part is version 1. */
+export const storedVersion = (event: StoreEvent): number => {
+    const version = nimbusData(event.data)?.nimbusMeta.version;
+    return typeof version === 'number' && Number.isInteger(version) && version > 1 ? version : 1;
+};
+
+/** R17-98: `ops versions`, every stored event counted per stored type and version (a scan of the store). */
+export const versionCounts = async (): Promise<Record<string, Record<string, number>>> => {
+    const counts: Record<string, Record<string, number>> = {};
+    const response = await call('/api/v2/data/read-events', { subject: '/', options: { recursive: true } });
+    for await (const event of events(response)) {
+        const byVersion = counts[event.type] ??= {};
+        const version = String(storedVersion(event));
+        byVersion[version] = (byVersion[version] ?? 0) + 1;
+    }
+    return counts;
+};
+
+// @v06 }
 /** A stored event as a Nimbus event; data written by another writer is taken as the payload itself. */
 export const storeEventToNimbusEvent = <TEvent extends Event>(event: StoreEvent): TEvent => {
     const wrapped = nimbusData(event.data);
     const dataschema = wrapped?.nimbusMeta.dataschema;
     const caller = calledBy(event);
+    // @v06 {
+    const payload = (wrapped === null ? event.data : wrapped.payload) as Record<string, unknown>;
+    const shape = upcast(event.type, storedVersion(event), payload, event.id);
+    // @v06 }
     const created = createEvent({
         id: event.id,
         time: new Date(event.time).toISOString(),
         source: event.source,
         subject: event.subject,
-        type: event.type,
+        // @v05only {
+        // type: event.type,
+        // @v05only }
+        type: shape.type, // @v06
         correlationid: typeof wrapped?.nimbusMeta.correlationid === 'string'
             ? wrapped.nimbusMeta.correlationid
             : ulid(),
-        data: wrapped === null ? event.data : wrapped.payload,
+        // @v05only {
+        // data: wrapped === null ? event.data : wrapped.payload,
+        // @v05only }
+        data: shape.data, // @v06
         ...(typeof dataschema === 'string' ? { dataschema } : {}),
     } as CreateEventInput<TEvent>);
     return caller === null ? created : { ...created, caller };
