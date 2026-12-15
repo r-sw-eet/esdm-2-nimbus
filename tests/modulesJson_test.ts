@@ -5,6 +5,9 @@ import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapt
 import type { RawDocument } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { v04App } from './v04DoorsKit.ts';
+import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { MODULES_06 } from '../src/adapter/nimbus/modulesJson.ts';
+import { BLUEPRINT_VERSION } from '../src/version.ts';
 
 const documents: RawDocument[] = [
     { kind: 'domain', name: 'todo' },
@@ -51,9 +54,9 @@ for (const target of TARGETS) {
         )!;
         const json = JSON.parse(text);
 
-        assertEquals(denoJson.version, '0.5.0');
+        assertEquals(denoJson.version, '0.6.0');
         assertEquals(json.generatorVersion, denoJson.version);
-        assertEquals(json.blueprint, '0.5.0');
+        assertEquals(json.blueprint, '0.6.0');
         assertEquals(Object.keys(json).slice(1, 4), ['generator', 'generatorVersion', 'blueprint']);
     });
 }
@@ -69,12 +72,12 @@ const exported = (files: Map<string, string>, module: { files: string[]; functio
     );
 
 // blueprint-test: R15-55.modules-json
-Deno.test('R15-55.modules-json: modules.json names blueprint 0.5.0 and keeps the modules of 0.4', async () => {
+Deno.test('R15-55.modules-json: modules.json names the blueprint and keeps the modules of 0.4', async () => {
     for (const target of TARGETS) {
         const json = JSON.parse(
             target.adapter().generate(createModel(documents), { appName: 'todo' }).files().get('modules.json')!,
         );
-        assertEquals(json.blueprint, '0.5.0');
+        assertEquals(json.blueprint, BLUEPRINT_VERSION);
         for (const id of NEW_MODULES) assert(id in json.modules, `${target.name} lists ${id}`);
         // A model without 0.4 has their files only where 0.4 has none to add: the contract.
         assertEquals(NEW_MODULES.filter((id) => json.modules[id].files.length > 0), ['openapi']);
@@ -96,3 +99,52 @@ Deno.test('R15-55.modules-json: modules.json names blueprint 0.5.0 and keeps the
         }
     }
 });
+
+/** The modules of 0.6 each private example uses; every other id of M35 to M51 is listed with `false`. */
+const USED_06: Record<string, string[]> = {
+    '0008-export-import': ['jobs', 'cells', 'exports', 'imports'],
+    '0011-host-platforms': ['hostAuth'],
+    '0013-recurring-jobs': ['schedule'],
+    '0014-mail-content': ['mailTemplate'],
+    '0015-outbound-webhooks': ['webhooks'],
+    '0016-live-app-events': ['stream'],
+    '0018-model-versioning': ['versions'],
+    '0019-personal-data-export': ['jobs', 'personalExport'],
+    '0020-notifications': ['notifications', 'webPush', 'chatTargets', 'stream', 'hostAuth'],
+    '1005-custom-code': ['customStubs'],
+    '1006-runtime-telemetry': ['telemetry'],
+    '1007-agent-mcp-server': ['mcp'],
+};
+
+// blueprint-test: R17-2.modules-json
+privateTest(
+    'R17-2.modules-json: each 0.6 module an example uses lists the files it ships, false where unused',
+    async () => {
+        for (const [example, used] of Object.entries(USED_06)) {
+            const app = await privateApp(example);
+            try {
+                for (const target of TARGETS) {
+                    const out = await generateApp(app, target.name);
+                    assertEquals(out.code, 0, `${example} ${target.name}: ${out.log.join('\n')}`);
+                    const json = JSON.parse(out.files.get('modules.json')!);
+                    assertEquals(json.blueprint, '0.6.0');
+                    assertEquals(json.generatorVersion, '0.6.0');
+                    for (const id of MODULES_06) {
+                        const module = json.modules[id];
+                        if (!used.includes(id)) {
+                            assertEquals(module, false, `${example} ${target.name}: ${id}`);
+                            continue;
+                        }
+                        assert(module !== false, `${example} ${target.name}: ${id} is listed as unused`);
+                        assert(module.files.length > 0, `${example} ${target.name}: ${id} lists no file`);
+                        for (const file of module.files) {
+                            assert(out.files.has(file), `${example} ${target.name}: ${id} lists ${file}, not written`);
+                        }
+                    }
+                }
+            } finally {
+                await Deno.remove(app, { recursive: true });
+            }
+        }
+    },
+);

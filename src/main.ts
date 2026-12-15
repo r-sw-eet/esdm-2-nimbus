@@ -7,6 +7,8 @@ const usage = `esdm-2-nimbus ${denoJson.version}: generates Nimbus apps from ESD
 
 Usage:
   deno task gen <app-dir> [--target <name>] [--model <dir>] [--out <dir>] [--skip-lint] [--strict] [--check]
+  deno task custom status <app-dir> [<name>] [--target <name>] [--model <dir>] [--out <dir>]
+  deno task custom adopt <app-dir> <name> [--target <name>] [--model <dir>] [--out <dir>]
   deno task targets [--json]
 
 Authoring from BPMN (proposal 2001) is bpmn-2-esdm, a separate tool: it writes the

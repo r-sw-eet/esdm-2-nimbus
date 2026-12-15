@@ -10,8 +10,8 @@ import { readConfig } from './config.ts';
 import { bodyState, LEDGER_PATH, ledgerText, readBody, readLedger, sha256 } from './stubLedger.ts';
 
 export const CUSTOM_USAGE = `Usage:
-  deno run -A src/main.ts custom status <app-dir> [<name>] [--target <name>] [--model <dir>] [--out <dir>]
-  deno run -A src/main.ts custom adopt <app-dir> <name> [--target <name>] [--model <dir>] [--out <dir>]
+  deno task custom status <app-dir> [<name>] [--target <name>] [--model <dir>] [--out <dir>]
+  deno task custom adopt <app-dir> <name> [--target <name>] [--model <dir>] [--out <dir>]
 
 status prints one JSON line with the state of every stub (fresh, owned, drifted, missing), or of the one named;
 adopt overwrites the body of the named stub with the fresh one for the current model.
