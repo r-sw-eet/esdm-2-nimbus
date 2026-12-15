@@ -111,13 +111,28 @@ export async function* load(subject: string): ReturnType<typeof loadNow> {
     );
 };
 
+/** App settings with a checked format: empty means their default, a filler value would stop the boot. */
+const APP_SETTINGS = new Set([
+    'UPLOAD_SCAN',
+    'UPLOAD_SCAN_FAIL',
+    'FILES_CORP',
+    'FRAME_ANCESTORS',
+    'CHALLENGE_COST',
+    'USED_CHALLENGES_MAX',
+    'RATE_LIMIT_STORE',
+    'SECRETS_KEYS_OLD',
+    'OPS_FILES_DIR',
+]);
+
 /** The settings of the external systems of an app: no address outside this machine, and keys that open nothing. */
 export const closedSystems = (files: Map<string, string>): Record<string, string> =>
     Object.fromEntries(
-        [...files.get('compose.yaml')!.matchAll(/^ {6}(\w+): "\$\{\1:-\}"$/gm)].map(([, name]) => [
-            name,
-            name.endsWith('_BASE_URL') ? 'http://127.0.0.1:9' : 'it-' + name.toLowerCase(),
-        ]),
+        [...files.get('compose.yaml')!.matchAll(/^ {6}(\w+): "\$\{\1:-\}"$/gm)]
+            .filter(([, name]) => !APP_SETTINGS.has(name))
+            .map(([, name]) => [
+                name,
+                name.endsWith('_BASE_URL') ? 'http://127.0.0.1:9' : 'it-' + name.toLowerCase(),
+            ]),
     );
 
 /** An app with an empty event store and an empty read store of its own. */
