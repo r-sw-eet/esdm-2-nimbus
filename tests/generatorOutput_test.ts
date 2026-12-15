@@ -150,8 +150,8 @@ for (const target of BOTH) {
     Deno.test(`${target}: modules.json names the versions of the generator and the blueprint`, async () => {
         const { version } = JSON.parse(await Deno.readTextFile(ROOT + 'deno.json'));
         const json = JSON.parse((await familyApp('todo', target, [])).get('modules.json')!);
-        // The 0.4 blueprint is not in the published catalog yet: this generator is ahead of it.
-        assertEquals([json.generatorVersion, json.blueprint], [version, '0.4.0']);
+        // The 0.5 blueprint is not in the published catalog yet: this generator is ahead of it.
+        assertEquals([json.generatorVersion, json.blueprint], [version, '0.5.0']);
         const line = (v: string) => /^(\d+\.\d+)\.\d+$/.exec(v)![1];
         assertEquals(line(json.generatorVersion), line(json.blueprint));
     });

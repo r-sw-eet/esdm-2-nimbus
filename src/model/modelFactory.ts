@@ -1,4 +1,5 @@
 import { hasFeelPrefix, withoutFeelPrefix } from '../feel/feel.ts';
+import { placementFindings05 } from '../lint/v05Placement.ts';
 import type { RawDocument } from './documentLoader.ts';
 import { FIELD_TYPES_API, FIELD_TYPES_KIND, parseFieldTypes, resolveFieldType } from './fieldTypes.ts';
 import { ANNOTATION, ANONYMOUS_ACTOR, flag, names, UPLOAD_STORES, type UploadStore } from './marks.ts';
@@ -214,6 +215,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
         if (annotation(document, ANNOTATION.when) !== null && !GATED.includes(kind)) {
             findings.errors.push(`0002-flags-E4: ${at}: when gates a door or a reaction, and a ${kind} is neither`);
         }
+        findings.errors.push(...placementFindings05(kind, at, annotations(document)));
         if (!COMPILED.includes(kind)) {
             if (String(document['apiVersion'] ?? '').includes('/state-machine/')) {
                 findings.errors.push(`0001 E10: ${at}: the kind is not state-machine`);

@@ -4,6 +4,7 @@ import { fieldTypeFindings } from '../lint/fieldTypeRules.ts';
 import { flagFindings } from '../lint/flagRules.ts';
 import { stateMachineFindings } from '../lint/stateMachineRules.ts';
 import { uploadFindings } from '../lint/uploadRules.ts';
+import { v05Findings } from '../lint/v05Rules.ts';
 import { allowanceFindings } from './allowances.ts';
 import { aggregateInvariants, eventFindings, guardFindings } from './aggregateRules.ts';
 import { boundCommandErrors, planBoundary } from './boundaryPlan.ts';
@@ -56,6 +57,8 @@ export const gateFindings = (model: Model): Findings => {
         uploadFindings(model),
         fieldTypeFindings(model),
         flagFindings(model),
+        // R16-4: the lints of the 0.5 drafts.
+        v05Findings(model),
     ];
 
     return {

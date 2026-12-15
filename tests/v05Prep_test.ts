@@ -84,9 +84,40 @@ const generated = async (generate: Generate, app: string, target: string | null)
     return files;
 };
 
+/** The modules modules.json lists since 0.5 (R16-63), in every app. */
+const MODULES_05 = [
+    'rateLimit',
+    'framing',
+    'challenge',
+    'keyRing',
+    'audit',
+    'factor',
+    'passkeys',
+    'tokenEnd',
+    'fileScan',
+    'sbom',
+    'prodSetup',
+];
+
+/** The version 0.5.0 names in the contract and the module map are the only bytes a release may change in a 0.4 app. */
+const asReference = (path: string, text: string | undefined, version: string): string | undefined => {
+    if (text === undefined) return undefined;
+    if (path === 'openapi.json' || path === 'src/openapi.ts') {
+        return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
+    }
+    if (path !== 'modules.json') return text;
+    const json = JSON.parse(text);
+    for (const id of MODULES_05) delete json.modules[id];
+    return JSON.stringify({ ...json, generatorVersion: version, blueprint: version }, null, 2) + '\n';
+};
+
 /** The paths whose bytes differ, and the paths only one side has. */
-const differences = (want: Map<string, string>, got: Map<string, string>): string[] =>
-    [...new Set([...want.keys(), ...got.keys()])].filter((path) => want.get(path) !== got.get(path)).sort();
+const differences = (want: Map<string, string>, got: Map<string, string>): string[] => {
+    const version = JSON.parse(want.get('modules.json') ?? '{}').generatorVersion ?? '';
+    return [...new Set([...want.keys(), ...got.keys()])].filter((path) =>
+        asReference(path, want.get(path), version) !== asReference(path, got.get(path), version)
+    ).sort();
+};
 
 Deno.test(`every example generates the bytes of ${REFERENCE} while no part is used, on both targets`, async () => {
     const reference = await referenceGenerator();

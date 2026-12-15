@@ -4,6 +4,7 @@ import type { Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
 import { BLUEPRINT_VERSION, GENERATOR_VERSION } from '../../version.ts';
 import type { SubscriptionSpec } from './nimbusAdapter.ts';
+import { activeParts, v05On } from './parts.ts';
 
 type Concern =
     | 'always'
@@ -263,6 +264,92 @@ const MAP: { id: string; functions: Record<string, Concern> }[] = [
     { id: 'openapi', functions: {} },
 ];
 
+/** R16-63: the modules of 0.5, each with the files that may hold it and its neutral function names. */
+const MODULES_05: { id: string; files: string[]; functions: string[] }[] = [
+    {
+        id: 'rateLimit',
+        files: ['src/limits.ts', 'src/shared/rateLimit.ts', 'src/shared/rateSettings.ts'],
+        functions: ['install_limits', 'check_limits', 'rate_check', 'take_tokens', 'limit_of', 'parse_rate_settings'],
+    },
+    {
+        id: 'framing',
+        files: ['src/shared/framing.ts'],
+        functions: ['apply_framing', 'frame_ancestors', 'api_csp', 'file_csp'],
+    },
+    {
+        id: 'challenge',
+        files: ['src/shared/challenge.ts'],
+        functions: [
+            'make_challenge',
+            'check_solution',
+            'challenge_check',
+            'challenge_route',
+            'check_challenge_settings',
+        ],
+    },
+    {
+        id: 'keyRing',
+        files: ['src/eventstore/secrets.ts', 'src/eventstore/opsKeyRing.ts'],
+        functions: [
+            'ring',
+            'key_id_of',
+            'current_key_id',
+            'check_secrets_key',
+            'rekey',
+            'export_forgotten',
+            'import_forgotten',
+        ],
+    },
+    {
+        id: 'audit',
+        files: [
+            'src/auditModel.ts',
+            'src/shared/audit.ts',
+            'src/eventstore/auditIndex.ts',
+            'src/eventstore/opsAudit.ts',
+        ],
+        functions: ['audit_routes', 'record_door', 'caller_door', 'prepare_audit_index', 'rebuild_audit_index'],
+    },
+    {
+        id: 'factor',
+        files: ['src/shared/factor.ts', 'src/shared/factorGate.ts', 'src/system/accountLock.ts'],
+        functions: ['token_factor', 'factor_passes', 'factor_check', 'totp_code', 'matching_steps', 'otpauth_uri'],
+    },
+    {
+        id: 'passkeys',
+        files: ['src/shared/passkeys.ts', 'src/shared/webauthn.ts'],
+        functions: ['passkey_router', 'check_passkey_origins', 'verify_registration', 'verify_assertion'],
+    },
+    {
+        id: 'tokenEnd',
+        files: ['src/eventstore/tokenEnd.ts', 'src/eventstore/opsTokenEnd.ts'],
+        functions: ['prepare_token_end', 'not_before_check', 'end_tokens', 'back_channel_logout', 'ops_token_end'],
+    },
+    {
+        id: 'fileScan',
+        files: ['src/shared/fileScan.ts'],
+        functions: ['setup_uploads', 'scan_parts', 'file_headers', 'uploads_health'],
+    },
+    { id: 'sbom', files: ['sbom.cdx.json'], functions: [] },
+    {
+        id: 'prodSetup',
+        files: [
+            'compose.prod.yaml',
+            'Caddyfile',
+            'ops/backup.sh',
+            'ops/restore-test.sh',
+            'ops/mongo-init.js',
+            'ops/clamd.conf',
+            'ops/caddy.Dockerfile',
+        ],
+        functions: [],
+    },
+];
+
+/** Whether the app uses a module of 0.5: its part is on; framing is in every app with a 0.5 part (A6). */
+const usesModule05 = (id: string): boolean =>
+    id === 'framing' ? v05On() : activeParts().some((part) => part.moduleNames.includes(id));
+
 /** Byte order: the file never depends on the locale or on the order things were added in. */
 const byBytes = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const sorted = (values: Iterable<string>): string[] => [...new Set(values)].sort(byBytes);
@@ -408,6 +495,24 @@ export const modulesJson = (input: ModulesInput): string => {
         }
     }
 
+    // R16-63: a module of 0.5 the app does not use has no files and no functions, the shape of 1001 (decision G1); a
+    // function is listed only where one of the module's files exports it.
+    const modules05: Record<string, { files: string[]; functions: Record<string, string> }> = {};
+    for (const { id, files, functions } of MODULES_05) {
+        const held = present(...files);
+        if (!usesModule05(id) || held.length === 0) {
+            modules05[id] = { files: [], functions: {} };
+            continue;
+        }
+        const listed: Record<string, string> = {};
+        for (const neutral of functions) {
+            const symbol = symbolOf(neutral);
+            const exported = new RegExp(`export (const|async function|function|class) ${symbol}\\b`);
+            if (held.some((file) => exported.test(input.files.get(file) ?? ''))) listed[neutral] = symbol;
+        }
+        modules05[id] = { files: held, functions: listed };
+    }
+
     const perItem = (items: string[], template: (s: string) => string) =>
         Object.fromEntries(items.map((item) => [item, template(snake(item))]));
     const names: Record<string, unknown> = {
@@ -440,7 +545,7 @@ export const modulesJson = (input: ModulesInput): string => {
             readStore: 'mongodb',
             app: input.appName,
             model,
-            modules,
+            modules: { ...modules, ...modules05 },
             names,
         },
         null,

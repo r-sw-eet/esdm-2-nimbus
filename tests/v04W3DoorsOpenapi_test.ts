@@ -62,7 +62,8 @@ Deno.test('R15-53.openapi-answers: each operation lists exactly the answers its 
 
     const uploads = documentOf(await v04App('v04-uploads', 'nimbus-esdb'));
     const logo = uploads.paths['/listing/set-company-logo'].post;
-    assertEquals(Object.keys(logo.responses), ['200', '400', '409', '413', '415', '503']);
+    // 0.5 adds 422 FILE_INFECTED to every upload door (R16-2).
+    assertEquals(Object.keys(logo.responses), ['200', '400', '409', '413', '415', '422', '503']);
     assertEquals(Object.keys(logo.requestBody.content), ['multipart/form-data']);
     assertEquals(uploads.components.schemas.SetCompanyLogoCommand.properties.logo.format, 'binary');
     assertEquals(logo.security, undefined);

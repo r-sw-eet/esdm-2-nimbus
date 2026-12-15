@@ -1,15 +1,16 @@
 # esdm-2-nimbus
 
-Version: v0.3.1 (blueprint 0.3: targeted process-manager lane writes, lanes that never die silently, versions in
-modules.json)
+Version: v0.5.0 (blueprint 0.5: rate limits, framing and proof of work, a key ring for secrets, the audit log, a
+second factor with passkeys and account locks, early token end, safe downloads with an upload scan, and a production
+setup)
 
-Implements blueprint 0.3
+Implements blueprint 0.5
 ([esdm-extensions/blueprint](https://github.com/r-sw-eet/esdm-extensions/blob/main/blueprint/BLUEPRINT.md)).
 
 ## The ESDM generator family
 
 | Generator | Language / framework                                                     | Repository                                                     |
-| --------- | ------------------------------------------------------------------------ | -------------------------------------------------------------- |
+|-----------|--------------------------------------------------------------------------|----------------------------------------------------------------|
 | symfony   | PHP / Symfony 7                                                          | [esdm-2-symfony](https://github.com/r-sw-eet/esdm-2-symfony)   |
 | nimbus    | TypeScript / NestJS                                                      | [esdm-2-nimbus](https://github.com/r-sw-eet/esdm-2-nimbus)     |
 | python    | Python / Django                                                          | [esdm-2-python](https://github.com/r-sw-eet/esdm-2-python)     |
@@ -35,8 +36,8 @@ The generator itself runs on Deno; the **emitted** apps run on this stack (linke
 is kept):
 
 | Layer                | Technology                                                                                                                                     |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model / input format | [ESDM](https://www.esdm.io/) + [esdm-extensions](https://github.com/r-sw-eet/esdm-extensions) proposals 0001-0010, 1001-1003                              |
+|----------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
+| Model / input format | [ESDM](https://www.esdm.io/) + [esdm-extensions](https://github.com/r-sw-eet/esdm-extensions) proposals 0001-0010, 1001-1003                   |
 | Generator runtime    | [Deno](https://deno.com/) · [TypeScript](https://www.typescriptlang.org/)                                                                      |
 | Generated app        | [Nimbus](https://nimbus.overlap.at/) (`@nimbus-cqrs`) · [Hono](https://hono.dev/) HTTP                                                         |
 | Event store          | [EventSourcingDB](https://www.eventsourcingdb.io/) (`nimbus-eventsourcingdb`) or [PostgreSQL](https://www.postgresql.org/) (`nimbus-postgres`) |
@@ -77,7 +78,7 @@ Proposals 0002, 0006, 0007, 0009 and 0010 are compiled only when a model opts in
 answers `{ items, total }`, and lists page at 50 by default.
 
 | Proposal | Opt-in                                                 | Emits                                                                         |
-| -------- | ------------------------------------------------------ | ----------------------------------------------------------------------------- |
+|----------|--------------------------------------------------------|-------------------------------------------------------------------------------|
 | 0002     | `lang: feel` on an aggregate, policy or event handler  | invariants judged in the write, constraints before a command or a call        |
 | 0006     | `process-manager` with `esdm-extensions.io/lang: feel` | `src/process/`: instance documents in MongoDB, timers, outbox, store feed     |
 | 0007     | `dynamic-consistency-boundary` with FEEL criteria      | `src/write/boundaries.ts` + `boundaryStore.ts`: read position, bounded append |
@@ -269,7 +270,7 @@ indexes, odd inputs. Every target must pass both. Exit code 0 on a pass, 1 on a 
 ## Layout
 
 | Path                       | Role                                                              |
-| -------------------------- | ----------------------------------------------------------------- |
+|----------------------------|-------------------------------------------------------------------|
 | `src/model/`               | documentLoader, modelFactory, types — parse ESDM → resolved model |
 | `src/feel/`                | FEEL lexer, parser, validator (proposal 0002)                     |
 | `src/lint/esdmLinter.ts`   | the `esdm lint` gate                                              |

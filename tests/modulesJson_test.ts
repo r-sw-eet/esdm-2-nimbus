@@ -51,9 +51,9 @@ for (const target of TARGETS) {
         )!;
         const json = JSON.parse(text);
 
-        assertEquals(denoJson.version, '0.4.0');
+        assertEquals(denoJson.version, '0.5.0');
         assertEquals(json.generatorVersion, denoJson.version);
-        assertEquals(json.blueprint, '0.4.0');
+        assertEquals(json.blueprint, '0.5.0');
         assertEquals(Object.keys(json).slice(1, 4), ['generator', 'generatorVersion', 'blueprint']);
     });
 }
@@ -69,12 +69,12 @@ const exported = (files: Map<string, string>, module: { files: string[]; functio
     );
 
 // blueprint-test: R15-55.modules-json
-Deno.test('R15-55.modules-json: modules.json names blueprint 0.4.0 and the modules of 0.4', async () => {
+Deno.test('R15-55.modules-json: modules.json names blueprint 0.5.0 and keeps the modules of 0.4', async () => {
     for (const target of TARGETS) {
         const json = JSON.parse(
             target.adapter().generate(createModel(documents), { appName: 'todo' }).files().get('modules.json')!,
         );
-        assertEquals(json.blueprint, '0.4.0');
+        assertEquals(json.blueprint, '0.5.0');
         for (const id of NEW_MODULES) assert(id in json.modules, `${target.name} lists ${id}`);
         // A model without 0.4 has their files only where 0.4 has none to add: the contract.
         assertEquals(NEW_MODULES.filter((id) => json.modules[id].files.length > 0), ['openapi']);

@@ -7,7 +7,7 @@ import { planWiring } from '../../../model/wiring.ts';
 import { hasSignIn, hasUploads } from '../doorEmitter.ts';
 import type { Part05 } from '../parts.ts';
 import { q } from '../quote.ts';
-import { systemParts } from '../systemEmitter.ts';
+import { hasLockDoors, systemParts } from '../systemEmitter.ts';
 
 /** Where the generated door table lands. */
 export const LIMITS_PATH = 'src/limits.ts';
@@ -39,6 +39,7 @@ export const AUTH_DOORS: readonly [string, boolean][] = [
 export const SYSTEM_DOORS = {
     roles: ['define-role', 'change-role', 'remove-role', 'grant-role', 'revoke-role'],
     acting: ['start-acting', 'end-acting'],
+    lock: ['lock-account', 'unlock-account'],
     fields: [
         'define-field',
         'change-field',
@@ -101,6 +102,7 @@ export const limitsTs = (model: Model): string => {
     const system = [
         ...(parts.roles ? SYSTEM_DOORS.roles.map((name) => `access/${name}`) : []),
         ...(parts.acting ? SYSTEM_DOORS.acting.map((name) => `access/${name}`) : []),
+        ...(hasLockDoors(model) ? SYSTEM_DOORS.lock.map((name) => `access/${name}`) : []),
         ...(parts.fields ? SYSTEM_DOORS.fields.map((name) => `custom-fields/${name}`) : []),
     ];
     for (const path of system) add(path, []);
