@@ -4,7 +4,7 @@
 import { assert, assertEquals } from '@std/assert';
 import { V06_CODES } from '../src/lint/v06Codes.ts';
 import { askApp } from './family.ts';
-import { findingsOf, generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, findingsOf, generateApp } from './v06Kit.ts';
 import { notifyApp, withoutHost } from './v06NotifyKit.ts';
 
 const FIXTURES = new URL('./v06/lint/', import.meta.url).pathname;
@@ -56,8 +56,8 @@ Deno.test('each 0020 code has a fixture that raises it, and only codes of its ow
 });
 
 // blueprint-test: R17-23.notify-lint
-privateTest('the example passes with the warnings its outside channels earn', async () => {
-    const dir = await privateApp('0020-notifications');
+Deno.test('the example passes with the warnings its outside channels earn', async () => {
+    const dir = await exampleApp('0020-notifications');
     let fresh;
     try {
         fresh = await generateApp(dir, ESDB, { skipLint: false });
@@ -117,7 +117,7 @@ const SPEC = `{
 }`;
 
 // blueprint-test: R17-24.tenant
-privateTest('tenant wins over the record tenant; without both, actors reaches nobody', async () => {
+Deno.test('tenant wins over the record tenant; without both, actors reaches nobody', async () => {
     const app = await notifyApp(ESDB);
     assertEquals(app.code, 0, app.log.join('\n'));
     const answer = await askApp(
@@ -157,7 +157,7 @@ return {
 });
 
 // blueprint-test: R17-47.openapi-doors
-privateTest(
+Deno.test(
     'the client contract lists the doors, their answers and the schemas; the catalog the notification',
     async () => {
         for (const target of [ESDB, 'nimbus-postgres'] as const) {

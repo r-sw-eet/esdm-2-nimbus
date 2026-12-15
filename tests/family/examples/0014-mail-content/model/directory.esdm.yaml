@@ -1,0 +1,93 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: directory
+description: >-
+  A company directory that welcomes each listed company with a mail in the company's locale. The
+  words live in a template file next to the wiring; the handler renders them and the provider sends.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: listing
+scope:
+  domain: directory
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: postbox
+description: Transactional mail provider.
+scope:
+  domain: directory
+direction: outbound
+category: mail
+capabilities:
+  - send-welcome-mail
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: company
+scope:
+  domain: directory
+  boundedContext: listing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: listed
+scope:
+  domain: directory
+  boundedContext: listing
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    email: { type: string }
+    locale: { type: string }
+  required: [id, name, email]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: list-company
+scope:
+  domain: directory
+  boundedContext: listing
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    email: { type: string }
+    locale: { type: string }
+  required: [id, name, email]
+publishes: [listed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: send-welcome-mail
+scope:
+  domain: directory
+deliveryGuarantee: at-most-once
+idempotency:
+  owner: downstream
+  strategy: 'Every attempt sends the same Idempotency-Key, so the provider drops a repeat.'
+handles:
+  - boundedContext: listing
+    aggregate: company
+    event: listed
+sideEffects:
+  - type: external-call
+    externalSystem: postbox
+    rule: send the welcome mail rendered from welcome.mail.yaml

@@ -1,7 +1,7 @@
 // Mail content (0014): the template files, the holes and their text, the locale pick and the personal join.
 
 import { assert, assertEquals } from '@std/assert';
-import { findingsOf, generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, findingsOf, generateApp } from './v06Kit.ts';
 import {
     joinPersonal,
     type MailPiece,
@@ -120,7 +120,7 @@ data:
 
 /** A copy of the 0014 example with text edits, `[file, from, to]`; a `to` of null writes `from` as a new file. */
 const mailApp = async (edits: [string, string, string | null][] = []): Promise<string> => {
-    const dir = await privateApp('0014-mail-content');
+    const dir = await exampleApp('0014-mail-content');
     for (const [file, from, to] of edits) {
         const path = `${dir}/${file}`;
         if (to === null) {
@@ -143,7 +143,7 @@ const generated = async (edits: [string, string, string | null][] = [], target =
     }
 };
 
-privateTest('R17-22: a templated call of an app with personal data joins the values before it renders', async () => {
+Deno.test('R17-22: a templated call of an app with personal data joins the values before it renders', async () => {
     for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
         const out = await generated([PERSONAL_EDIT], target);
         assertEquals(out.code, 0, out.log.join('\n'));
@@ -155,7 +155,7 @@ privateTest('R17-22: a templated call of an app with personal data joins the val
 });
 
 // blueprint-test: R17-16.template-file
-privateTest('a *.mail.yaml file no call names is 0014-E1; a named one is not read as wiring', async () => {
+Deno.test('a *.mail.yaml file no call names is 0014-E1; a named one is not read as wiring', async () => {
     const named = await generated();
     assertEquals(named.code, 0, named.log.join('\n'));
     assertEquals(findingsOf(named.log).filter((f) => /0014-|0010 W6/.test(f)), []);
@@ -179,7 +179,7 @@ privateTest('a *.mail.yaml file no call names is 0014-E1; a named one is not rea
     ]);
 });
 
-privateTest(
+Deno.test(
     'the lints of 0014 refuse a provider id, a bad hole, a bad default, a missing text and an unread mail',
     async () => {
         const outbound = 'external-systems/outbound/';
@@ -242,7 +242,7 @@ privateTest(
     },
 );
 
-privateTest('a call without a template that reads mail is 0014-E6', async () => {
+Deno.test('a call without a template that reads mail is 0014-E6', async () => {
     const out = await generated([
         ['external-systems/outbound/postbox.yaml', '    template: welcome.mail.yaml\n', ''],
     ]);

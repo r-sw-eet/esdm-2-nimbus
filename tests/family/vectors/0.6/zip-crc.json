@@ -1,0 +1,43 @@
+{
+  "comment": "CRC-32 by Python zlib, the archive by Python zipfile (stored, UTF-8 names, 2026-12-15 08:30:10 UTC)",
+  "crc32": [
+    {
+      "text": "",
+      "crc": 0
+    },
+    {
+      "text": "a",
+      "crc": 3904355907
+    },
+    {
+      "text": "123456789",
+      "crc": 3421780262
+    },
+    {
+      "text": "personal-data",
+      "crc": 535513073
+    },
+    {
+      "text": "Grüße, Ada",
+      "crc": 4283914304
+    },
+    {
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "crc": 994167270
+    }
+  ],
+  "archive": {
+    "at": "2026-12-15T08:30:10.000Z",
+    "entries": [
+      {
+        "name": "personal-data.json",
+        "text": "{\"subject\":\"c-42\"}"
+      },
+      {
+        "name": "files/file_01",
+        "text": "PNG bytes"
+      }
+    ],
+    "hex": "504b0304140000000000c5438f5d689e8d33120000001200000012000000706572736f6e616c2d646174612e6a736f6e7b227375626a656374223a22632d3432227d504b0304140000000000c5438f5d157ff75909000000090000000d00000066696c65732f66696c655f3031504e47206279746573504b01021403140000000000c5438f5d689e8d331200000012000000120000000000000000000000a48100000000706572736f6e616c2d646174612e6a736f6e504b01021403140000000000c5438f5d157ff75909000000090000000d0000000000000000000000a4814200000066696c65732f66696c655f3031504b050600000000020002007b000000760000000000"
+  }
+}

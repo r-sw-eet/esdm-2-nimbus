@@ -6,13 +6,13 @@ import { assert, assertEquals } from '@std/assert';
 import { runGenerate } from '../src/cli/generate.ts';
 import { hostAuthLint } from '../src/lint/v06/hostAuth.ts';
 import { codeHash, codeOf, readCode, shownCode } from '../src/adapter/nimbus/runtime/linkCodes.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const EXAMPLE = '0011-host-platforms';
 
 /** The example generated on one target and written to a folder, so a probe can import its modules. */
 const writtenApp = async (target = 'nimbus-eventsourcingdb'): Promise<{ dir: string; files: Map<string, string> }> => {
-    const app = await privateApp(EXAMPLE);
+    const app = await exampleApp(EXAMPLE);
     try {
         const generated = await generateApp(app, target);
         assertEquals(generated.code, 0, generated.log.join('\n'));
@@ -103,7 +103,7 @@ Deno.test('R17-147 link codes: fixed random bytes give the listed code, its show
     for (const bad of vector.notCodes) assertEquals(readCode(bad), null, bad);
 });
 
-privateTest(
+Deno.test(
     'R17-140 hosts of auth.yaml: an empty variable, HTTP outside dev mode, a doubled {tenant} stop the boot naming the host',
     async () => {
         // blueprint-test: R17-140.host-config
@@ -139,7 +139,7 @@ console.log(JSON.stringify({
     },
 );
 
-privateTest('R17-141 to R17-145 the token source, the host checks, the caller, the keys and the factor', async () => {
+Deno.test('R17-141 to R17-145 the token source, the host checks, the caller, the keys and the factor', async () => {
     // blueprint-test: R17-141.source-by-iss
     // blueprint-test: R17-143.host-token-checks
     // blueprint-test: R17-142.host-key-rotation
@@ -211,7 +211,7 @@ console.log(JSON.stringify({ readyBefore, own, linked, unlinked, otherOrg, unlis
     }
 });
 
-privateTest('R17-146 the six link doors, their answers and events; no event field holds a code or a hash', async () => {
+Deno.test('R17-146 the six link doors, their answers and events; no event field holds a code or a hash', async () => {
     // blueprint-test: R17-146.link-doors
     const { dir, files } = await writtenApp();
     try {
@@ -251,7 +251,7 @@ privateTest('R17-146 the six link doors, their answers and events; no event fiel
     }
 });
 
-privateTest('R17-152 and R17-155 health lines, the client contract and the catalog with hosts', async () => {
+Deno.test('R17-152 and R17-155 health lines, the client contract and the catalog with hosts', async () => {
     // blueprint-test: R17-152.health-lines
     // blueprint-test: R17-155.openapi-hosts
     for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
@@ -292,7 +292,7 @@ privateTest('R17-152 and R17-155 health lines, the client contract and the catal
     if (plain !== null && plain.code === 0) assert(!plain.files.get('src/http.ts')!.includes('hostsHealth'));
 });
 
-privateTest(
+Deno.test(
     'R17-157 the host lints: each of 0011-E3 to E7 and W1 is raised; a model without hosts raises none',
     async () => {
         // blueprint-test: R17-157.lint-codes-hosts
@@ -303,7 +303,7 @@ privateTest(
             assert(result.log.join('\n').includes(`${kind} ${code}: `), `${code}: ${result.log.join('\n')}`);
             assertEquals(result.code, kind === 'error' ? 1 : 0, code);
         }
-        const app = await privateApp(EXAMPLE);
+        const app = await exampleApp(EXAMPLE);
         try {
             const result = await generateApp(app, 'nimbus-eventsourcingdb', { skipLint: false });
             assert(!/(error|warning) 0011-/.test(result.log.join('\n')), result.log.join('\n'));

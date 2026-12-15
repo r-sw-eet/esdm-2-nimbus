@@ -4,10 +4,10 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import * as rules from '../src/adapter/nimbus/runtime/personalRules.ts';
 import { bytesEntry, crc32, zipPieces } from '../src/adapter/nimbus/runtime/zip.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const generatedRuntime = async () => {
-    const dir = await privateApp('0019-personal-data-export');
+    const dir = await exampleApp('0019-personal-data-export');
     try {
         const out = await generateApp(dir, 'nimbus-postgres');
         assertEquals(out.code, 0, out.log.join('\n'));
@@ -177,7 +177,7 @@ Deno.test('a value is self, system or other by the caller of its event', () => {
 });
 
 // blueprint-test: R17-121.access-rule
-privateTest(
+Deno.test(
     'the example gets the door, its rule, the record context and the audit index without an audit door',
     async () => {
         const files = await generatedRuntime();

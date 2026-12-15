@@ -6,7 +6,7 @@ import { assert, assertEquals } from '@std/assert';
 import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { type Answer, bearer, call, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 // deno-lint-ignore no-explicit-any -- the JSON-RPC answers are read field by field
 type Json = any;
@@ -31,8 +31,8 @@ const AUTH = `auth:
 /** The 1007 example with a key instead of an issuer and a rate of 3 per minute and address on `my-tickets`. */
 const mcpLive = (name: string, test: (app: App) => Promise<void>): void => {
     for (const target of ['nimbus-esdb', 'nimbus-postgres'] as TargetName[]) {
-        privateTest(`${target}: ${name}`, async () => {
-            const dir = await privateApp('1007-agent-mcp-server');
+        Deno.test(`${target}: ${name}`, async () => {
+            const dir = await exampleApp('1007-agent-mcp-server');
             let generated;
             try {
                 await Deno.writeTextFile(`${dir}/wiring/auth.yaml`, AUTH);

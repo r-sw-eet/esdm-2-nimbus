@@ -1,0 +1,26 @@
+system: postbox
+base-url: ${POSTBOX_BASE_URL}
+auth:
+  kind: header
+  env: POSTBOX_API_KEY
+  header: api-key
+calls:
+  send-mail:
+    method: POST
+    path: /smtp/email
+    body:
+      to:
+        type: string
+        from: mail.to
+      subject:
+        type: string
+        from: mail.subject
+      text:
+        type: string
+        from: mail.text
+      sender:
+        type: object
+        value: { name: Directory, email: noreply@directory.example }
+    retry:
+      times: 3
+      backoff: 1s

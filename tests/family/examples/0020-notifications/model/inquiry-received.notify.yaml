@@ -1,0 +1,21 @@
+apiVersion: schema.esdm.io/notification/v1
+kind: notification
+name: inquiry-received
+description: Tells a company's admins that an inquiry came in.
+scope:
+  domain: directory
+on:
+  boundedContext: inquiries
+  aggregate: inquiry
+  event: sent
+when: event.spam = false
+tenant: event.companyId
+recipients:
+  - actors: [company-admin]
+template: inquiry-received.notice.yaml
+channels:
+  inbox: { default: on, locked: true }
+  mail: { default: on, call: postbox.send-mail, address: { query: my-contact, field: email } }
+  push: { default: off }
+  chat: {}
+  host-feed: { default: on, host: team }

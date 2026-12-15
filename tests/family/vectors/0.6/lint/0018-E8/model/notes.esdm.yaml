@@ -1,0 +1,96 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: notes
+description: A notebook whose notes changed shape between releases.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: desk
+scope:
+  domain: notes
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: note
+scope:
+  domain: notes
+  boundedContext: desk
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+    words: { type: integer }
+  required: [id, title, words]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: written
+scope:
+  domain: notes
+  boundedContext: desk
+  aggregate: note
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+    words: { type: integer, x-data-class: none }
+  required: [id, title, words]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: write
+scope:
+  domain: notes
+  boundedContext: desk
+  aggregate: note
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+    words: { type: integer, x-data-class: none }
+  required: [id, title, words]
+publishes: [written]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: notes
+scope:
+  domain: notes
+  boundedContext: desk
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+    words: { type: integer }
+  required: [id, title, words]
+projections:
+  - boundedContext: desk
+    aggregate: note
+    event: written
+    rule: Insert a row with the id, the title and the words.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-notes
+scope:
+  domain: notes
+  boundedContext: desk
+readModel: notes
+result:
+  type: array
+  items:
+    type: object

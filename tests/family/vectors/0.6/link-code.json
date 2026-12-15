@@ -1,0 +1,45 @@
+{
+  "about": "R17-147: link codes from fixed random bytes (rejection of bytes >= 240, then byte mod 20 into HOST_LINK_ALPHABET); expected values computed with Python hashlib, never with the code under test.",
+  "alphabet": "BCDFGHJKLMNPQRSTVWXZ",
+  "cases": [
+    {
+      "bytes": "000102030405060708090a0b0c0d0e0f",
+      "code": "BCDFGHJK",
+      "shown": "BCDF-GHJK",
+      "sha256": "2460f36941e3e1ec165e1096163265627ce5847e4037af4ea051caee9ec75569",
+      "typed": [
+        "bcdf-ghjk",
+        " bcdf GHJK ",
+        "BCDF-GHJK"
+      ]
+    },
+    {
+      "bytes": "f0ff13ef27a4f15c9d00c8e7eff4b3627145",
+      "code": "ZZZGQWBB",
+      "shown": "ZZZG-QWBB",
+      "sha256": "7ea152c6f50c4d33697b58de3b3fa0153c3347c1d9e2f843f723513cfc5c3666",
+      "typed": [
+        "zzzg-qwbb",
+        " zzzg QWBB ",
+        "ZZZG-QWBB"
+      ]
+    },
+    {
+      "bytes": "ffffffffffffffffffff0102030405060708",
+      "code": "CDFGHJKL",
+      "shown": "CDFG-HJKL",
+      "sha256": "6c17bd38bebcca92396d7842f406ee1cc67fc09cafcb53ff8c8479349c5069dd",
+      "typed": [
+        "cdfg-hjkl",
+        " cdfg HJKL ",
+        "CDFG-HJKL"
+      ]
+    }
+  ],
+  "notCodes": [
+    "BCDF-GHJ",
+    "BCDF-GHJA",
+    "BCDFGHJKL",
+    ""
+  ]
+}

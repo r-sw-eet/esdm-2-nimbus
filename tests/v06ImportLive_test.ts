@@ -81,10 +81,9 @@ const BOUNDED = (await Deno.readTextFile(FIXTURE + 'model/stock.esdm.yaml'))
         '    name: { type: string, x-data-class: none }\n    email: { type: string, x-data-class: personal }\n',
     )
     .replace(
-        /(    name: \{ type: string, x-data-class: none, metadata: [^\n]*\n)/,
+        /( {4}name: \{ type: string, x-data-class: none, metadata: [^\n]*\n)/,
         '$1    email: { type: string, x-data-class: personal }\n',
     ) + boundary('one-item-per-code', 'code') + boundary('one-item-per-email', 'email');
-const SECRETS_KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
 
 const key = await signer('EdDSA');
 const ann = await key.sign(claims({ sub: 'u-ann', tenant: 't-1', roles: ['clerk'], aud: 'stock-test' }));

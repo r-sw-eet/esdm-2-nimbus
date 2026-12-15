@@ -1,0 +1,26 @@
+{
+  "source": "RFC 8291 section 5 and one more case; computed with Python cryptography 46.0.5",
+  "record_size": 4096,
+  "cases": [
+    {
+      "name": "rfc8291-section-5",
+      "plaintext": "When I grow up, I want to be a watermelon",
+      "as_private": "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+      "ua_public": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+      "auth_secret": "BTBZMqHH6r4Tts7J_aSIgg",
+      "salt": "DGv6ra1nlYgDCS1FRnbzlw",
+      "as_public": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+      "body": "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+    },
+    {
+      "name": "payload-with-umlauts",
+      "plaintext": "{\"id\":\"x\",\"title\":\"Neue Anfrage von Mara Muster\",\"body\":\"Rückfrage\",\"url\":null}",
+      "as_private": "q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94",
+      "ua_public": "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8",
+      "auth_secret": "AAECAwQFBgcICQoLDA0ODw",
+      "salt": "EBESExQVFhcYGRobHB0eHw",
+      "as_public": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+      "body": "EBESExQVFhcYGRobHB0eHwAAEABBBCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw7PZW4oB4fq0qRlvDi5TawECWcgV44ueR5OG8K3xQ3p0EzaEPS1xDGtRIwK2S9p83wZJCYl_r3gWsKDJZPIBu9PCuVOPBQIaSexm-g0vDZ4JZTlXih2nIXNqgep7pDb0uoP"
+    }
+  ]
+}

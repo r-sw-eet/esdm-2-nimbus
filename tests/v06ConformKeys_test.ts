@@ -50,10 +50,11 @@ import {
     withRepetition,
 } from '../scripts/conformanceRules.ts';
 import { feedSse } from '../scripts/conformanceStream.ts';
-import { exec, readyWithin, runOne, testRun, useScenario } from '../scripts/conformance.ts';
+import { exec, readyWithin, recordedBody, runOne, testRun, useScenario } from '../scripts/conformance.ts';
 import { freePort } from './live.ts';
+import { SCENARIOS_06 } from './v06Kit.ts';
 
-// The 0.6 runner keys of the C4 runner ("Runner step keys needed (0.6)" of the 0.6 draft): unit tests, fake HTTP
+// The 0.6 runner keys of the C4 runner ("Runner contract additions of 0.6" of the conformance README): unit tests, fake HTTP
 // servers where a key talks to the app, the side service and the mock as real processes. Vectors: RFC 8291 checked
 // with Python's cryptography (tests/v06/push-client.json), the ZIP, HMAC and SHA-256 values below with Python's
 // zipfile, hmac and hashlib, never with the code under test.
@@ -91,9 +92,7 @@ async function runSource(source: string, args: (port: number) => string[]) {
     };
 }
 
-// ---- scenarios: the 13 private ones parse and dispatch, the 32 public ones keep their runner ----------------
-
-const UNPUBLISHED = Deno.env.get('ESDM_UNPUBLISHED');
+// ---- scenarios: the 13 of 0.6 parse and dispatch, the 32 earlier ones keep their runner --------------------
 
 /** Every step key the runner knows (0.4, 0.5, 0.6). */
 const KNOWN_STEP_KEYS = new Set([
@@ -199,44 +198,32 @@ const GEN: GenSpec = {
     wiring: null,
 };
 
-Deno.test({
-    name: 'scenarios: the 13 private 0.6 scenarios parse, each step has known keys and a form the runner dispatches',
-    ignore: UNPUBLISHED === undefined,
-    fn: async () => {
-        const dir = `${UNPUBLISHED}/conformance/scenarios`;
-        const seen: string[] = [];
-        for await (const entry of Deno.readDir(dir)) {
-            if (!entry.name.endsWith('.yaml')) continue;
-            const name = entry.name.slice(0, -5);
-            seen.push(name);
-            const s = parse(await Deno.readTextFile(`${dir}/${entry.name}`)) as Json;
-            // Every scenario but the schedule one (dev keys only) runs as a 0.6 scenario.
-            assertEquals(usesV06Keys(s), name !== 'recurring-jobs', name);
-            for (const step of [...(s.steps ?? []), ...(s.checkpoints ?? [])]) {
-                const unknown = Object.keys(step).filter((k) => !KNOWN_STEP_KEYS.has(k));
-                assertEquals(unknown, [], `${name}/${step.name}`);
-                dispatches(step);
-            }
-            // A model path of the private tree falls back to <extra>/../examples.
-            assert(String(s.model).startsWith('esdm-extensions/examples/'), name);
-            const rest = String(s.model).split('/').slice(1).join('/');
-            assert(Deno.statSync(`${UNPUBLISHED}/${rest}`).isDirectory, `${name}: ${rest}`);
-        }
-        assertEquals(seen.length, 13);
-    },
-});
-
-Deno.test('scenarios: no public scenario uses a 0.6 key, so the 32 keep the runner they had', async () => {
+Deno.test('scenarios: the 13 of 0.6 have known step keys in a form the runner dispatches, the others no 0.6 key', async () => {
     const dir = new URL('../../esdm-extensions/conformance/scenarios/', import.meta.url).pathname;
     let count = 0;
+    const seen: string[] = [];
     for await (const entry of Deno.readDir(dir)) {
         if (!entry.name.endsWith('.yaml')) continue;
         count++;
+        const name = entry.name.slice(0, -5);
         const s = parse(await Deno.readTextFile(dir + entry.name)) as Json;
-        assertEquals(usesV06Keys(s), false, entry.name);
-        assertEquals(usesReceivers(s), false, entry.name);
+        // Every scenario of 0.6 but the schedule one (dev keys only) runs as a 0.6 scenario.
+        assertEquals(usesV06Keys(s), SCENARIOS_06.includes(name) && name !== 'recurring-jobs', name);
+        if (!SCENARIOS_06.includes(name)) {
+            assertEquals(usesReceivers(s), false, name);
+            continue;
+        }
+        seen.push(name);
+        for (const step of [...(s.steps ?? []), ...(s.checkpoints ?? [])]) {
+            const unknown = Object.keys(step).filter((k) => !KNOWN_STEP_KEYS.has(k));
+            assertEquals(unknown, [], `${name}/${step.name}`);
+            dispatches(step);
+        }
+        const model = new URL(`../../${s.model}`, import.meta.url).pathname;
+        assert(Deno.statSync(model).isDirectory, `${name}: ${s.model}`);
     }
-    assertEquals(count, 32);
+    assertEquals(seen.sort(), [...SCENARIOS_06].sort());
+    assertEquals(count, 45);
     for (const key of ['put', 'delete', 'received', 'receiver', 'stream', 'telemetry', 'mcp', 'generate', 'custom']) {
         assert(isSequential({ [key]: 'x' }), key);
     }
@@ -1340,4 +1327,12 @@ Deno.test('call: the answer keeps the bytes as they came, its text decoded as be
     } finally {
         await server.shutdown();
     }
+});
+
+Deno.test('records: a PDF or ZIP that its step checks is recorded by its content type alone', () => {
+    const answer = { status: 200, body: '%PDF', headers: { 'content-type': 'application/pdf' } };
+    for (const expect of [{ 'pdf-text': ['a'] }, { zip: { entries: [] } }]) {
+        assertEquals(recordedBody({ expect }, answer), { contentType: 'application/pdf' });
+    }
+    assertEquals(recordedBody({ expect: 200 }, answer), '%PDF');
 });

@@ -13,7 +13,7 @@ import {
     wrap,
 } from '../src/adapter/nimbus/runtime/pdfTemplate.ts';
 import { pdfText } from '../scripts/conformanceBodies.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 interface Vector {
     values: { value: unknown; locale: string; text: string }[];
@@ -169,7 +169,7 @@ const TARGETS = ['nimbus-eventsourcingdb', 'nimbus-postgres'];
 
 /** The example generated for a target, with `export` changed by `edit`; the folder is removed again. */
 const generated = async (target: string, edit = (text: string) => text): Promise<Map<string, string>> => {
-    const app = await privateApp(EXAMPLE);
+    const app = await exampleApp(EXAMPLE);
     try {
         const model = `${app}/model/directory.esdm.yaml`;
         await Deno.writeTextFile(model, edit(await Deno.readTextFile(model)));
@@ -181,7 +181,7 @@ const generated = async (target: string, edit = (text: string) => text): Promise
     }
 };
 
-privateTest(
+Deno.test(
     'a pdf export brings the renderer, the pinned library, the font with its licence and the holes',
     async () => {
         for (const target of TARGETS) {
@@ -204,7 +204,7 @@ privateTest(
     },
 );
 
-privateTest('an export without pdf has no renderer, no font and no pdf library', async () => {
+Deno.test('an export without pdf has no renderer, no font and no pdf library', async () => {
     const files = await generated(
         'nimbus-eventsourcingdb',
         (text) =>
@@ -247,7 +247,7 @@ const writeTree = async (dir: string, files: Map<string, string>): Promise<void>
 };
 
 // blueprint-test: R17-118.pdf
-privateTest(
+Deno.test(
     'the pdf of the example holds title, header, column titles and rows in the asked locale, or empty',
     async () => {
         const files = await generated('nimbus-eventsourcingdb');

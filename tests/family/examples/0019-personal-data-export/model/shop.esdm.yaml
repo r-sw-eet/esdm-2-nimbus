@@ -1,0 +1,421 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  Customers of a shop keep a name, an e-mail address, a password, a photo and custom fields of
+  their shop. A customer downloads everything the shop holds about them in one document; the
+  shop's privacy officer does the same for a customer who asks by letter. Each tenant is one shop.
+  An inquiry names a second person, whose values another reader never sees.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: shop-admin
+    esdm-extensions.io/acting-as: support-agent
+    esdm-extensions.io/upload-store: local
+    esdm-extensions.io/personal-export: customer, privacy-officer
+    esdm-extensions.io/personal-export-access: subject = caller.subject or "privacy-officer" in caller.actors
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: customers
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: customer
+description: A person who buys in a shop; the token subject is the customer id.
+scope:
+  domain: shop
+  boundedContext: customers
+type: human
+responsibilities:
+  - keep the own profile
+  - download the own data
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: privacy-officer
+description: Staff of a shop who answers requests for access and erasure.
+scope:
+  domain: shop
+  boundedContext: customers
+type: human
+responsibilities:
+  - export a customer's data on request
+  - forget a customer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: support-agent
+description: Staff who help a customer, also by acting for them; never exports.
+scope:
+  domain: shop
+  boundedContext: customers
+type: human
+responsibilities:
+  - act for a customer
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: shop-admin
+description: Staff of a shop who defines the shop's custom fields.
+scope:
+  domain: shop
+  boundedContext: customers
+type: human
+responsibilities:
+  - define custom fields of customers
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: customer
+scope:
+  domain: shop
+  boundedContext: customers
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    email: { type: string }
+    photo: { type: string }
+    status: { type: string, default: active }
+  required: [id, name, email, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: personal }
+    email: { type: string, x-data-class: personal }
+    password: { type: string, x-data-class: secret, x-secret: hash }
+    customFields: { type: object, x-custom-fields: { endEvents: [forgotten] } }
+  required: [id, name, email, password]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: email-changed
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal }
+  required: [id, email]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: photo-set
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    photo: { type: string, x-data-class: personal }
+  required: [id, photo]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: password-changed
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    password: { type: string, x-data-class: secret, x-secret: hash }
+  required: [id, password]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: forgotten
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-customer
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: data.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: personal }
+    email: { type: string, x-data-class: personal }
+    password: { type: string, x-data-class: secret, x-secret: hash }
+    customFields: { type: object, x-custom-fields: { endEvents: [forgotten] } }
+  required: [id, name, email, password]
+publishes: [registered]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: change-email
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: state.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal }
+  required: [id, email]
+publishes: [email-changed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: change-password
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: state.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    password: { type: string, x-data-class: secret, x-secret: hash }
+  required: [id, password]
+publishes: [password-changed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: set-photo
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: state.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    photo:
+      type: string
+      x-data-class: personal
+      metadata:
+        annotations:
+          esdm-extensions.io/upload: image
+          esdm-extensions.io/upload-max: 2MB
+  required: [id, photo]
+publishes: [photo-set]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-customer
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: privacy-officer
+    esdm-extensions.io/access: '"privacy-officer" in caller.actors'
+    esdm-extensions.io/forget: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: inquiry
+description: A customer's question that names a contact person, who is a data subject of their own.
+scope:
+  domain: shop
+  boundedContext: customers
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    contactId: { type: string }
+    status: { type: string, default: open }
+  required: [id, customerId, contactId, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: inquiry-sent
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: inquiry
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    message: { type: string, x-data-class: personal, x-data-subject: customerId }
+    contactId: { type: string, x-data-class: none }
+    contactName: { type: string, x-data-class: personal, x-data-subject: contactId }
+  required: [id, customerId, message, contactId, contactName]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: send-inquiry
+scope:
+  domain: shop
+  boundedContext: customers
+  aggregate: inquiry
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: data.customerId = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    message: { type: string, x-data-class: personal, x-data-subject: customerId }
+    contactId: { type: string, x-data-class: none }
+    contactName: { type: string, x-data-class: personal, x-data-subject: contactId }
+  required: [id, customerId, message, contactId, contactName]
+publishes: [inquiry-sent]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: profiles
+scope:
+  domain: shop
+  boundedContext: customers
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    email: { type: string }
+    photo:
+      type: string
+      metadata:
+        annotations:
+          esdm-extensions.io/file: "true"
+    status: { type: string }
+    customFields: { type: object, x-custom-fields: { endEvents: [forgotten] } }
+  required: [id, status]
+projections:
+  - boundedContext: customers
+    aggregate: customer
+    event: registered
+    rule: Insert a row with the id and status active; name, email and customFields are joined at read time.
+  - boundedContext: customers
+    aggregate: customer
+    event: email-changed
+    rule: Nothing to store; the next read joins the new email.
+  - boundedContext: customers
+    aggregate: customer
+    event: photo-set
+    rule: Nothing to store; the next read joins the new photo id.
+  - boundedContext: customers
+    aggregate: customer
+    event: forgotten
+    rule: Set status to erased.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-profile
+scope:
+  domain: shop
+  boundedContext: customers
+readModel: profiles
+metadata:
+  annotations:
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/rows: row.id = caller.subject
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: inquiries
+scope:
+  domain: shop
+  boundedContext: customers
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    message: { type: string }
+    contactId: { type: string }
+    contactName: { type: string }
+    status: { type: string }
+  required: [id, customerId, contactId, status]
+projections:
+  - boundedContext: customers
+    aggregate: inquiry
+    event: inquiry-sent
+    rule: Insert a row with id, customerId, contactId and status open; message and contactName are joined at read time.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-inquiries
+scope:
+  domain: shop
+  boundedContext: customers
+readModel: inquiries
+metadata:
+  annotations:
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/rows: row.customerId = caller.subject
+result:
+  type: array
+  items:
+    type: object

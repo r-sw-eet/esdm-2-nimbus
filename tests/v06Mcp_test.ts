@@ -8,14 +8,14 @@ import { toolsOf } from '../src/adapter/nimbus/runtime/mcpTools.ts';
 import { mcpLint } from '../src/lint/v06/mcp.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import type { RawDocument } from '../src/model/documentLoader.ts';
-import { findingsOf, generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, findingsOf, generateApp } from './v06Kit.ts';
 
 const EXAMPLE = '1007-agent-mcp-server';
 const LINT = new URL('./v06/lint/', import.meta.url).pathname;
 
 /** The 1007 example generated with or without `mcp: true`. */
 const example = async (mcp: boolean, target = 'nimbus-eventsourcingdb') => {
-    const dir = await privateApp(EXAMPLE);
+    const dir = await exampleApp(EXAMPLE);
     try {
         if (!mcp) await Deno.writeTextFile(`${dir}/esdmgen.yaml`, '');
         const generated = await generateApp(dir, target);
@@ -36,7 +36,7 @@ const toolNames = (files: Map<string, string>): string[] =>
     );
 
 // blueprint-test: R17-172.switch
-privateTest('without mcp: true the app has no MCP module; with it /mcp and both metadata paths exist', async () => {
+Deno.test('without mcp: true the app has no MCP module; with it /mcp and both metadata paths exist', async () => {
     for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
         const off = await example(false, target);
         assert(![...off.files.keys()].some((path) => /mcp/i.test(path)), target);
@@ -61,7 +61,7 @@ privateTest('without mcp: true the app has no MCP module; with it /mcp and both 
 });
 
 // blueprint-test: R17-179.names-equal-openapi
-privateTest('the tool names are the operation ids of the command and query routes of openapi.json', async () => {
+Deno.test('the tool names are the operation ids of the command and query routes of openapi.json', async () => {
     const { files } = await example(true);
     const openapi = JSON.parse(files.get('openapi.json')!);
     const operations = Object.entries(openapi.paths as Record<string, Record<string, { operationId: string }>>)
@@ -85,7 +85,7 @@ privateTest('the tool names are the operation ids of the command and query route
 });
 
 // blueprint-test: R17-179.tool-set
-privateTest(
+Deno.test(
     'a command door another part adds to a bounded context is a tool without a change of the MCP part',
     async () => {
         const extra: Part05 = {
@@ -126,7 +126,7 @@ privateTest(
 );
 
 // blueprint-test: R17-185.lint-codes-mcp
-privateTest('1007-E1, W1 and W2 are raised with mcp: true, none without it', async () => {
+Deno.test('1007-E1, W1 and W2 are raised with mcp: true, none without it', async () => {
     for (const code of ['1007-E1', '1007-W1', '1007-W2']) {
         const on = await generateApp(LINT + code, 'nimbus-eventsourcingdb');
         assert(findingsOf(on.log).some((line) => line.includes(`${code}: `)), `${code}\n${on.log.join('\n')}`);

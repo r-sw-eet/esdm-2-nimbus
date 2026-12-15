@@ -1,0 +1,61 @@
+# Proposal 0018: how each stored event and each old request maps to the current shape. The stored
+# events are never rewritten; every reader upcasts them. Expressions are 0002 (FEEL).
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: customer-registered-versions
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+event: customer-registered
+current: 3
+steps:
+  2:
+    - was: { type: customer-signed-up }
+    - rename: { from: fullName, to: name }
+    - add: { field: locale, value: '"de"' }
+  3:
+    - convert: { field: zip, type: string, value: string(data.zip) }
+---
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: credit-granted-versions
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+event: credit-granted
+current: 2
+steps:
+  2:
+    - convert: { field: amount, type: number, value: number(data.amount) }
+---
+# The API of the shop. Version 1 is retired (its sunset has passed), so it answers 410 and has no
+# steps. Version 2 changed no door and is served until its sunset; its requests map to version 3.
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: shop-api
+scope:
+  domain: shop
+api:
+  current: 3
+  versions:
+    1: { deprecated: 2026-01-01, sunset: 2026-07-01 }
+    2: { deprecated: 2026-12-01, sunset: 2099-12-31 }
+  doors:
+    register-customer:
+      3:
+        - rename: { from: fullName, to: name }
+        - convert: { field: zip, type: string, value: string(data.zip) }
+        - add: { field: locale, value: '"de"' }
+    grant-credit:
+      3:
+        - convert: { field: amount, type: number, value: number(data.amount) }
+    list-customers:
+      3:
+        - rename: { from: fullName, to: name }
+        - convert: { field: zip, type: string, value: string(data.zip), back: number(row.zip) }
+        - add: { field: locale, value: '"de"' }
+    list-credits:
+      3:
+        - convert: { field: amount, type: number, value: number(data.amount), back: string(row.amount) }

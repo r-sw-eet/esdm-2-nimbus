@@ -98,10 +98,10 @@ export async function copyModel(model: string, to: string): Promise<string> {
     return `${to}/${name}`;
 }
 
-/** The answer of a `generate:` step: `{exit, output, build}`. */
+/** The answer of a `generate:` step: `{exit, build}`; `output` names paths of the machine, so no record holds it. */
 export const generateAnswer = (exit: number, output: string, build: 'ok' | 'failed' | 'skipped'): Answer => ({
     status: exit === 0 && build !== 'failed' ? 200 : 500,
-    body: { exit, output, build },
+    body: { exit, build },
     exit,
     output,
 });

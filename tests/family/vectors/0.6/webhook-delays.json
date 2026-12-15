@@ -1,0 +1,49 @@
+{
+  "comment": "R17-61.delays: the wait before attempt n after n - 1 failed attempts (WEBHOOK_DELAYS), computed with Python from the constant table",
+  "rows": [
+    {
+      "attempt": 2,
+      "waitMs": 10000
+    },
+    {
+      "attempt": 3,
+      "waitMs": 60000
+    },
+    {
+      "attempt": 4,
+      "waitMs": 300000
+    },
+    {
+      "attempt": 5,
+      "waitMs": 1800000
+    },
+    {
+      "attempt": 6,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 7,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 8,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 9,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 10,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 11,
+      "waitMs": 7200000
+    },
+    {
+      "attempt": 12,
+      "waitMs": 7200000
+    }
+  ]
+}

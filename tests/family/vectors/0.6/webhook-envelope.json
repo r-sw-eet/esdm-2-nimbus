@@ -1,0 +1,76 @@
+{
+    "rule": "R17-59",
+    "computedWith": "python3 json.dumps(separators=(',', ':'), ensure_ascii=False)",
+    "cases": [
+        {
+            "name": "version 1, personal, secret and custom fields left out",
+            "event": {
+                "id": "17",
+                "source": "https://shop.example/orders",
+                "type": "orders.order-placed",
+                "subject": "/order/8f2c",
+                "time": "2026-03-29T01:30:00.5+02:00",
+                "data": {
+                    "total": 42.5,
+                    "email": "a@b.example",
+                    "token": "s3cr3t",
+                    "lines": [
+                        {
+                            "sku": "A-1",
+                            "qty": 2
+                        }
+                    ],
+                    "note": "café ✓",
+                    "priority": "high"
+                }
+            },
+            "version": 1,
+            "hidden": [
+                "email",
+                "token",
+                "priority"
+            ],
+            "envelope": "{\"specversion\":\"1.0\",\"id\":\"17\",\"source\":\"https://shop.example/orders\",\"type\":\"orders.order-placed\",\"subject\":\"/order/8f2c\",\"time\":\"2026-03-28T23:30:00.500Z\",\"datacontenttype\":\"application/json\",\"data\":{\"total\":42.5,\"lines\":[{\"sku\":\"A-1\",\"qty\":2}],\"note\":\"café ✓\"}}"
+        },
+        {
+            "name": "version 2 carries dataversion, nested data keeps its key order",
+            "event": {
+                "id": "0",
+                "source": "app",
+                "type": "users.user-renamed",
+                "subject": "/user/1",
+                "time": "2026-12-15T06:47:00Z",
+                "data": {
+                    "z": null,
+                    "a": {
+                        "y": 1,
+                        "b": [
+                            true,
+                            false
+                        ]
+                    },
+                    "name": "\"quoted\" \\ back"
+                }
+            },
+            "version": 2,
+            "hidden": [],
+            "envelope": "{\"specversion\":\"1.0\",\"id\":\"0\",\"source\":\"app\",\"type\":\"users.user-renamed\",\"subject\":\"/user/1\",\"time\":\"2026-12-15T06:47:00.000Z\",\"datacontenttype\":\"application/json\",\"dataversion\":2,\"data\":{\"z\":null,\"a\":{\"y\":1,\"b\":[true,false]},\"name\":\"\\\"quoted\\\" \\\\ back\"}}"
+        },
+        {
+            "name": "an empty payload",
+            "event": {
+                "id": "99",
+                "source": "app",
+                "type": "t.e",
+                "subject": "/s/x",
+                "time": "1970-01-01T00:00:00Z",
+                "data": {}
+            },
+            "version": 3,
+            "hidden": [
+                "absent"
+            ],
+            "envelope": "{\"specversion\":\"1.0\",\"id\":\"99\",\"source\":\"app\",\"type\":\"t.e\",\"subject\":\"/s/x\",\"time\":\"1970-01-01T00:00:00.000Z\",\"datacontenttype\":\"application/json\",\"dataversion\":3,\"data\":{}}"
+        }
+    ]
+}

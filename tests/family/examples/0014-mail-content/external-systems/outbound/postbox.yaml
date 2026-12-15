@@ -1,0 +1,27 @@
+system: postbox
+base-url: ${POSTBOX_BASE_URL}
+auth:
+  kind: header
+  env: POSTBOX_API_KEY
+  header: api-key
+calls:
+  send-welcome-mail:
+    method: POST
+    path: /smtp/email
+    template: welcome.mail.yaml
+    body:
+      to:
+        type: string
+        from: event.email
+      subject:
+        type: string
+        from: mail.subject
+      text:
+        type: string
+        from: mail.text
+      sender:
+        type: object
+        from: mail.sender
+    retry:
+      times: 3
+      backoff: 1s

@@ -1,0 +1,251 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: orders
+description: >-
+  Shops take orders. Each shop is a tenant. A shop's admins register their own URLs to be told
+  when an order of their shop is placed or shipped; a cancellation stays inside the app. The
+  buyer's contact is personal data and never leaves in a delivery.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: shop-admin
+    esdm-extensions.io/webhook-actors: shop-admin
+    esdm-extensions.io/delivers: order.shipped
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+  domain: orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: shop-admin
+description: A person who runs one shop and connects its systems.
+scope:
+  domain: orders
+  boundedContext: ordering
+type: human
+responsibilities:
+  - take and ship the orders of the own shop
+  - register the shop's webhooks
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+description: Staff of a shop who takes orders.
+scope:
+  domain: orders
+  boundedContext: ordering
+type: human
+responsibilities:
+  - take orders for the own shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+  domain: orders
+  boundedContext: ordering
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    shop: { type: string }
+    item: { type: string }
+    status: { type: string, default: placed }
+  required: [id, shop, item, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/delivers: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    shop: { type: string, x-data-class: none }
+    item: { type: string, x-data-class: none }
+    contact: { type: string, x-data-class: personal }
+  required: [id, shop, item, contact]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: shipped
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    carrier: { type: string, x-data-class: none }
+  required: [id, carrier]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: cancelled
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: clerk, shop-admin
+    esdm-extensions.io/access: data.shop = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    shop: { type: string, x-data-class: none }
+    item: { type: string, x-data-class: none }
+    contact: { type: string, x-data-class: personal }
+  required: [id, shop, item, contact]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: ship-order
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: shop-admin
+    esdm-extensions.io/access: state.shop = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    carrier: { type: string, x-data-class: none }
+  required: [id, carrier]
+publishes: [shipped]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: cancel-order
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: clerk, shop-admin
+    esdm-extensions.io/access: state.shop = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [cancelled]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: buyer-forgotten
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-buyer
+description: Erases the buyer's contact of one order; the order stays.
+scope:
+  domain: orders
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/forget: "true"
+    esdm-extensions.io/actors: shop-admin
+    esdm-extensions.io/access: state.shop = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [buyer-forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+  domain: orders
+  boundedContext: ordering
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    shop: { type: string }
+    item: { type: string }
+    contact: { type: string }
+    status: { type: string }
+  required: [id, shop, item, status]
+projections:
+  - boundedContext: ordering
+    aggregate: order
+    event: placed
+    rule: Insert a row with id, shop and item, status placed; contact is joined at read time.
+  - boundedContext: ordering
+    aggregate: order
+    event: shipped
+    rule: Set status to shipped.
+  - boundedContext: ordering
+    aggregate: order
+    event: cancelled
+    rule: Set status to cancelled.
+  - boundedContext: ordering
+    aggregate: order
+    event: buyer-forgotten
+    rule: Nothing changes in the row; the contact is gone from the personal store.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: shop-orders
+scope:
+  domain: orders
+  boundedContext: ordering
+readModel: orders
+metadata:
+  annotations:
+    esdm-extensions.io/actors: clerk, shop-admin
+    esdm-extensions.io/rows: row.shop = caller.tenant
+result:
+  type: array
+  items:
+    type: object

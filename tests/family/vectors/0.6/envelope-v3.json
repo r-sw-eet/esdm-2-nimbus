@@ -1,0 +1,122 @@
+{
+    "about": "R17-92: the hashed data of an eventstore row (eventstore_data_v3) and its hash (event_hash_v2) over fixed parts; expected values from an independent Python model of jsonb text output and the hash formula",
+    "fixed": {
+        "specversion": "1.0",
+        "id": "7",
+        "predecessorhash": "esdb:hash:v2:abababababababababababababababababababababababababababababababab",
+        "time": "2026-12-15T10:00:00.123456Z",
+        "source": "https://it",
+        "subject": "/user/u1",
+        "type": "accounts.user.registered",
+        "datacontenttype": "application/json",
+        "traceparent": null,
+        "tracestate": null
+    },
+    "cases": [
+        {
+            "name": "version 1 written as null leaves the version out",
+            "input": {
+                "payload": {
+                    "id": "u1",
+                    "email": "a@x",
+                    "name": "Ann",
+                    "status": "active"
+                },
+                "correlation": "c-1",
+                "causation": "cause-1",
+                "caller": {
+                    "subject": "u-ann",
+                    "tenant": "t"
+                },
+                "version": null
+            },
+            "data": "{\"payload\": {\"id\": \"u1\", \"name\": \"Ann\", \"email\": \"a@x\", \"status\": \"active\"}, \"nimbusMeta\": {\"caller\": {\"tenant\": \"t\", \"subject\": \"u-ann\"}, \"causationid\": \"cause-1\", \"correlationid\": \"c-1\"}}",
+            "hash": "esdb:hash:v2:4275af237e0bd6464b67774465ff9e5d201b70cb8ccb8a81d17714ddbb48f838"
+        },
+        {
+            "name": "version 1 written as 1 leaves the version out too",
+            "input": {
+                "payload": {
+                    "id": "u1",
+                    "email": "a@x",
+                    "name": "Ann",
+                    "status": "active"
+                },
+                "correlation": "c-1",
+                "causation": "cause-1",
+                "caller": {
+                    "subject": "u-ann",
+                    "tenant": "t"
+                },
+                "version": 1
+            },
+            "data": "{\"payload\": {\"id\": \"u1\", \"name\": \"Ann\", \"email\": \"a@x\", \"status\": \"active\"}, \"nimbusMeta\": {\"caller\": {\"tenant\": \"t\", \"subject\": \"u-ann\"}, \"causationid\": \"cause-1\", \"correlationid\": \"c-1\"}}",
+            "hash": "esdb:hash:v2:4275af237e0bd6464b67774465ff9e5d201b70cb8ccb8a81d17714ddbb48f838"
+        },
+        {
+            "name": "version 2 joins the envelope",
+            "input": {
+                "payload": {
+                    "id": "u1",
+                    "email": "a@x",
+                    "name": "Ann",
+                    "status": "active"
+                },
+                "correlation": "c-1",
+                "causation": "cause-1",
+                "caller": {
+                    "subject": "u-ann",
+                    "tenant": "t"
+                },
+                "version": 2
+            },
+            "data": "{\"payload\": {\"id\": \"u1\", \"name\": \"Ann\", \"email\": \"a@x\", \"status\": \"active\"}, \"nimbusMeta\": {\"caller\": {\"tenant\": \"t\", \"subject\": \"u-ann\"}, \"version\": 2, \"causationid\": \"cause-1\", \"correlationid\": \"c-1\"}}",
+            "hash": "esdb:hash:v2:e7328d536a4d2c2d012862bb7d2c5ff0ba8e18231317d8e739ff888ba1d618c5"
+        },
+        {
+            "name": "version 3 without correlation, causation and caller",
+            "input": {
+                "payload": {
+                    "id": "u1",
+                    "email": "a@x",
+                    "name": "Ann",
+                    "status": "active"
+                },
+                "correlation": null,
+                "causation": null,
+                "caller": null,
+                "version": 3
+            },
+            "data": "{\"payload\": {\"id\": \"u1\", \"name\": \"Ann\", \"email\": \"a@x\", \"status\": \"active\"}, \"nimbusMeta\": {\"version\": 3}}",
+            "hash": "esdb:hash:v2:359663d358e6601a4f7e1cd78b6f2cd0208ae590538d18e0c3b5fac495ab024b"
+        },
+        {
+            "name": "nested payload in the store order of its keys",
+            "input": {
+                "payload": {
+                    "zip": "12345",
+                    "address": {
+                        "street": "Musterweg 1",
+                        "zip": 12346,
+                        "co": null
+                    },
+                    "tags": [
+                        "b",
+                        "a"
+                    ],
+                    "ok": true
+                },
+                "correlation": "c-2",
+                "causation": null,
+                "caller": {
+                    "subject": "u-1",
+                    "tenant": null,
+                    "system": "jobs"
+                },
+                "version": 3
+            },
+            "data": "{\"payload\": {\"ok\": true, \"zip\": \"12345\", \"tags\": [\"b\", \"a\"], \"address\": {\"co\": null, \"zip\": 12346, \"street\": \"Musterweg 1\"}}, \"nimbusMeta\": {\"caller\": {\"system\": \"jobs\", \"tenant\": null, \"subject\": \"u-1\"}, \"version\": 3, \"correlationid\": \"c-2\"}}",
+            "hash": "esdb:hash:v2:659d9a9aba0a1e48e2056511909282ca79ca04e6b46641358c0b4976a04403a9"
+        }
+    ]
+}

@@ -39,6 +39,7 @@ import {
     tokenClaims,
     usesV05Keys,
 } from '../scripts/conformanceRules.ts';
+import { SCENARIOS_06 } from './v06Kit.ts';
 import {
     bootCompose,
     clamdConf,
@@ -839,9 +840,11 @@ Deno.test('scenarios: the 0.5 keys are found, the 0.4 ones keep the 0.4 runner; 
         if (!entry.name.endsWith('.yaml')) continue;
         const name = entry.name.slice(0, -5);
         seen.push(name);
+        // A scenario of 0.6 may use the keys of 0.5 beside its own.
+        if (SCENARIOS_06.includes(name)) continue;
         assertEquals(usesV05Keys(parse(await Deno.readTextFile(dir + entry.name))), v05.has(name), entry.name);
     }
-    assertEquals(seen.length, 32);
+    assertEquals(seen.length, 45);
     assertEquals([...v05].filter((n) => !seen.includes(n)), []);
     for (
         const key of [

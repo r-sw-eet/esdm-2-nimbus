@@ -1,0 +1,107 @@
+{
+  "format": 1,
+  "events": {
+    "customer-signed-up": {
+      "1": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "x-data-class": "none" },
+          "fullName": { "type": "string", "x-data-class": "personal" },
+          "zip": { "type": "integer", "x-data-class": "none" }
+        },
+        "required": ["id", "fullName", "zip"]
+      }
+    },
+    "customer-forgotten": {
+      "1": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "x-data-class": "none" } },
+        "required": ["id"]
+      }
+    },
+    "credit-granted": {
+      "1": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "x-data-class": "none" },
+          "customerId": { "type": "string", "x-data-class": "none" },
+          "amount": { "type": "string", "x-data-class": "none" }
+        },
+        "required": ["id", "customerId", "amount"]
+      }
+    },
+    "credit-cancelled": {
+      "1": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "x-data-class": "none" } },
+        "required": ["id"]
+      }
+    }
+  },
+  "api": {
+    "1": {
+      "register-customer": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "x-data-class": "none" },
+            "fullName": { "type": "string", "x-data-class": "personal" },
+            "zip": { "type": "integer", "x-data-class": "none" }
+          },
+          "required": ["id", "fullName", "zip"]
+        }
+      },
+      "forget-customer": {
+        "body": {
+          "type": "object",
+          "properties": { "id": { "type": "string", "x-data-class": "none" } },
+          "required": ["id"]
+        }
+      },
+      "grant-credit": {
+        "body": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "x-data-class": "none" },
+            "customerId": { "type": "string", "x-data-class": "none" },
+            "amount": { "type": "string", "x-data-class": "none" }
+          },
+          "required": ["id", "customerId", "amount"]
+        }
+      },
+      "cancel-credit": {
+        "body": {
+          "type": "object",
+          "properties": { "id": { "type": "string", "x-data-class": "none" } },
+          "required": ["id"]
+        }
+      },
+      "list-customers": {
+        "parameters": { "type": "object", "properties": {} },
+        "row": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "fullName": { "type": "string" },
+            "zip": { "type": "integer" },
+            "status": { "type": "string" }
+          },
+          "required": ["id", "zip", "status"]
+        }
+      },
+      "list-credits": {
+        "parameters": { "type": "object", "properties": {} },
+        "row": {
+          "type": "object",
+          "properties": {
+            "id": { "type": "string" },
+            "customerId": { "type": "string" },
+            "amount": { "type": "string" },
+            "status": { "type": "string" }
+          },
+          "required": ["id", "customerId", "amount", "status"]
+        }
+      }
+    }
+  }
+}

@@ -1,7 +1,7 @@
-// What the tests of notifications (0020) share: the private example 0020-notifications generated on a target, by
+// What the tests of notifications (0020) share: the example 0020-notifications generated on a target, by
 // default without the team chat host, whose issuer a test without the runner cannot serve.
 
-import { generateApp, privateApp } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 export const EXAMPLE = '0020-notifications';
 export const MODEL_FILE = 'model/directory.esdm.yaml';
@@ -24,7 +24,7 @@ export const notifyApp = async (
     target: 'nimbus-eventsourcingdb' | 'nimbus-postgres',
     edits: Edits = withoutHost,
 ): Promise<{ code: number; log: string[]; files: Map<string, string> }> => {
-    const dir = await privateApp(EXAMPLE);
+    const dir = await exampleApp(EXAMPLE);
     try {
         for (const [path, edit] of Object.entries(edits)) {
             if (edit === undefined) continue;

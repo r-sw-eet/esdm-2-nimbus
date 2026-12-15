@@ -6,7 +6,6 @@ import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { type Answer, bearer, call, claims, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { privateTest } from './v06Kit.ts';
 import { type Edits, MODEL_FILE, NOTIFY_FILE, notifyApp, until, withoutHost } from './v06NotifyKit.ts';
 import { receiver } from './v06WebhooksKit.ts';
 
@@ -56,7 +55,7 @@ const channelsLive = (
     test: (app: App, pgUrl: string) => Promise<void>,
 ): void => {
     for (const target of ['nimbus-esdb', 'nimbus-postgres'] as const) {
-        privateTest(`${target}: ${name}`, async () => {
+        Deno.test(`${target}: ${name}`, async () => {
             const generated = await notifyApp(generatorTarget(target), edits);
             assertEquals(generated.code, 0, generated.log.join('\n'));
             const pg = target === 'nimbus-esdb' ? await freshDatabase() : null;
@@ -254,7 +253,7 @@ channelsLive(
 );
 
 // blueprint-test: R17-40.vapid-env
-privateTest('nimbus-postgres: a push model without PUSH_VAPID_PRIVATE_KEY exits 78', async () => {
+Deno.test('nimbus-postgres: a push model without PUSH_VAPID_PRIVATE_KEY exits 78', async () => {
     const generated = await notifyApp('nimbus-postgres', withoutHost);
     assertEquals(generated.code, 0, generated.log.join('\n'));
     await withApp('nimbus-postgres', {

@@ -1,0 +1,255 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  The first release of a small shop: customers sign up with a full name and a numeric zip code,
+  and get credits written as text. This model has no versions document, so everything is version
+  1. The scenario writes events with it, then moves to ../model (version 3).
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: crm
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: customer
+scope:
+  domain: shop
+  boundedContext: crm
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    fullName: { type: string }
+    zip: { type: integer }
+    status: { type: string, default: active }
+  required: [id, fullName, zip, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: customer-signed-up
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    fullName: { type: string, x-data-class: personal }
+    zip: { type: integer, x-data-class: none }
+  required: [id, fullName, zip]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: customer-forgotten
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-customer
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    fullName: { type: string, x-data-class: personal }
+    zip: { type: integer, x-data-class: none }
+  required: [id, fullName, zip]
+publishes: [customer-signed-up]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-customer
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/forget: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [customer-forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: credit
+scope:
+  domain: shop
+  boundedContext: crm
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    amount: { type: string }
+    status: { type: string, default: granted }
+  required: [id, customerId, amount, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credit-granted
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    amount: { type: string, x-data-class: none }
+  required: [id, customerId, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credit-cancelled
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: grant-credit
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    amount: { type: string, x-data-class: none }
+  required: [id, customerId, amount]
+publishes: [credit-granted]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: cancel-credit
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [credit-cancelled]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: customers
+scope:
+  domain: shop
+  boundedContext: crm
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    fullName: { type: string }
+    zip: { type: integer }
+    status: { type: string }
+  required: [id, zip, status]
+projections:
+  - boundedContext: crm
+    aggregate: customer
+    event: customer-signed-up
+    rule: Insert a row with id, zip and status active; fullName is joined from its chain at read time.
+  - boundedContext: crm
+    aggregate: customer
+    event: customer-forgotten
+    rule: Set status to erased.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-customers
+scope:
+  domain: shop
+  boundedContext: crm
+readModel: customers
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: credits
+scope:
+  domain: shop
+  boundedContext: crm
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    amount: { type: string }
+    status: { type: string }
+  required: [id, customerId, amount, status]
+projections:
+  - boundedContext: crm
+    aggregate: credit
+    event: credit-granted
+    rule: Insert a row with id, customerId, amount and status granted.
+  - boundedContext: crm
+    aggregate: credit
+    event: credit-cancelled
+    rule: Set status to cancelled.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credits
+scope:
+  domain: shop
+  boundedContext: crm
+readModel: credits
+result:
+  type: array
+  items:
+    type: object

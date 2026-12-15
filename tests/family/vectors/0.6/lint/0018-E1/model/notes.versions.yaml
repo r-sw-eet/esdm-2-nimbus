@@ -1,0 +1,12 @@
+apiVersion: schema.esdm.io/versions/v1
+kind: versions
+name: written-versions
+scope:
+  domain: notes
+  boundedContext: desk
+  aggregate: note
+event: erased
+current: 2
+steps:
+  2:
+    - add: { field: words, value: '0' }

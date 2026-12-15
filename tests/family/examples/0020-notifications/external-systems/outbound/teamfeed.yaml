@@ -1,0 +1,20 @@
+system: teamfeed
+base-url: ${TEAMFEED_BASE_URL}
+auth:
+  kind: header
+  env: TEAMFEED_API_KEY
+  header: authorization
+calls:
+  post-activity:
+    method: POST
+    path: /organisations/{organisation}/users/{user}/activity
+    params:
+      organisation: { type: string, from: feed.organisation }
+      user: { type: string, from: feed.user }
+    body:
+      title: { type: string, from: feed.title }
+      text: { type: string, from: feed.text }
+      link: { type: string, from: feed.link }
+    retry:
+      times: 3
+      backoff: 1s

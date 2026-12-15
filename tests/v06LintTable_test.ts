@@ -1,9 +1,21 @@
 // The lint codes of 0.6 (R17-1): one table, one owner per code, a fixture per code once its lane builds it, and the
-// amended lints of 0.5 quiet for the constructs of the 0.6 drafts.
+// amended lints of 0.5 quiet for the constructs of 0.6.
 
 import { assert, assertEquals } from '@std/assert';
-import { findingsOf, generateApp, privateApp, privateExamples, privateTest, UNPUBLISHED } from './v06Kit.ts';
+import { exampleApp, EXAMPLES_06, findingsOf, generateApp } from './v06Kit.ts';
 import { V06_CODES } from '../src/lint/v06Codes.ts';
+
+const ROOT = new URL('../', import.meta.url).pathname;
+const BLUEPRINT = `${ROOT}../esdm-extensions/blueprint/BLUEPRINT.md`;
+
+const exists = (path: string): boolean => {
+    try {
+        Deno.statSync(path);
+        return true;
+    } catch {
+        return false;
+    }
+};
 
 const FIXTURES = new URL('./v06/lint/', import.meta.url).pathname;
 
@@ -40,24 +52,19 @@ Deno.test('every code of 0.6 is listed once, with one owner lane and the severit
     ]);
 });
 
-privateTest('the table holds exactly the codes R17-1 of the draft lists', async () => {
-    const draft = await Deno.readTextFile(`${UNPUBLISHED}/blueprint/0.6-draft.md`);
-    const rule = /- \*\*R17-1:\*\*([\s\S]*?)\n- \*\*R17-2:/.exec(draft)?.[1] ?? '';
-    const errors = /with the\s+prefixed codes ([\s\S]*?)\(1005-E3/.exec(rule)?.[1] ?? '';
-    const warnings = /It warns\s+([\s\S]*?)\. Each code/.exec(rule)?.[1] ?? '';
-    const want = [...expand(errors), '1005-E3', ...expand(warnings)].sort();
-    assert(want.length > 60, `the draft lists only ${want.length} codes`);
-    assertEquals(V06_CODES.map((c) => c.code).sort(), want);
+Deno.test({
+    name: 'the table holds exactly the codes R17-1 lists',
+    ignore: !exists(BLUEPRINT),
+    fn: async () => {
+        const blueprint = await Deno.readTextFile(BLUEPRINT);
+        const rule = /- \*\*R17-1:\*\*([\s\S]*?)\n- \*\*R17-2:/.exec(blueprint)?.[1] ?? '';
+        const errors = /with the\s+prefixed codes ([\s\S]*?)\(1005-E3/.exec(rule)?.[1] ?? '';
+        const warnings = /It\s+warns\s+([\s\S]*?)\. Each code/.exec(rule)?.[1] ?? '';
+        const want = [...expand(errors), '1005-E3', ...expand(warnings)].sort();
+        assert(want.length > 60, `R17-1 lists only ${want.length} codes`);
+        assertEquals(V06_CODES.map((c) => c.code).sort(), want);
+    },
 });
-
-const exists = (path: string): boolean => {
-    try {
-        Deno.statSync(path);
-        return true;
-    } catch {
-        return false;
-    }
-};
 
 /**
  * The codes no lint fixture can raise, with the test that proves each: a fixture is one generation of one model, and
@@ -91,14 +98,13 @@ Deno.test('every code is raised by its fixture with its prefix, except the codes
     }
 });
 
-const ROOT = new URL('../', import.meta.url).pathname;
-
 /** Every app of 0.5 and earlier: the examples of this repo, the family apps and the public spec examples. */
 const earlierApps = (): string[] => {
     const roots = [`${ROOT}examples/`, `${ROOT}tests/family/examples/`, `${ROOT}../esdm-extensions/examples/`];
     return roots.flatMap((root) => {
         if (!exists(root)) return [];
         return [...Deno.readDirSync(root)].filter((e) => e.isDirectory && exists(`${root}${e.name}/model`))
+            .filter((e) => !EXAMPLES_06.includes(e.name))
             .map((e) => root + e.name);
     }).sort();
 };
@@ -124,10 +130,10 @@ Deno.test('a model of 0.5 raises no code of 0.6 on either target', async () => {
 const AMENDED =
     /\b(0004-E1|0005 E6|0005-E6|0002 W2|0002-W2|0002 W3|0002-W3|0010 W5|0010-W5|0010 W6|0010-W6)\b|orphan-external-system/;
 
-privateTest('the amended lints stay quiet for every private example of 0.6', async () => {
+Deno.test('the amended lints stay quiet for every example of 0.6', async () => {
     const loud: string[] = [];
-    for (const example of privateExamples()) {
-        const app = await privateApp(example);
+    for (const example of EXAMPLES_06) {
+        const app = await exampleApp(example);
         try {
             const out = await generateApp(app, 'nimbus-eventsourcingdb', { skipLint: false });
             loud.push(...findingsOf(out.log).filter((line) => AMENDED.test(line)).map((l) => `${example}: ${l}`));

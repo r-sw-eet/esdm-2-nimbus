@@ -1,0 +1,252 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: directory
+description: >-
+  A company directory kept in spreadsheets as much as in the app. Each company belongs to a
+  tenant. Company admins export their own companies as CSV, JSON or PDF, edit the file and import
+  it again; platform admins see and import for every tenant. The contact phone is personal data:
+  an export shows it until the company's contact is forgotten.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: companies
+scope:
+  domain: directory
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: company-admin
+description: A person who keeps the companies of one tenant.
+scope:
+  domain: directory
+  boundedContext: companies
+type: human
+responsibilities:
+  - register and change the own tenant's companies
+  - export and import them
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: platform-admin
+description: Staff who keep the directory of every tenant.
+scope:
+  domain: directory
+  boundedContext: companies
+type: human
+responsibilities:
+  - export and import the companies of every tenant
+  - forget a company's contact
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: company
+scope:
+  domain: directory
+  boundedContext: companies
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    tenantId: { type: string }
+    externalId: { type: string }
+    name: { type: string }
+    city: { type: string }
+    district: { type: string }
+    contactPhone: { type: string }
+    listedOn: { type: string, format: date }
+    status: { type: string, default: listed }
+  required: [id, tenantId, externalId, name, city, district, listedOn, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    tenantId: { type: string, x-data-class: none }
+    externalId: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+    city: { type: string, x-data-class: none }
+    district: { type: string, x-data-class: none }
+    contactPhone: { type: string, x-data-class: personal }
+    listedOn: { type: string, format: date, x-data-class: none }
+  required: [id, tenantId, externalId, name, city, district, listedOn]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: city-changed
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    city: { type: string, x-data-class: none }
+  required: [id, city]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: contact-forgotten
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+# The 1004 bulk import amendment: one door per importable command. The id is minted, so it is no
+# column; `externalId` identifies a row across imports. Column names are the spreadsheet's.
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-company
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: company-admin, platform-admin
+    esdm-extensions.io/access: data.tenantId = caller.tenant or "platform-admin" in caller.actors
+    esdm-extensions.io/import: each, all
+    esdm-extensions.io/import-key: externalId
+data:
+  type: object
+  properties:
+    tenantId: { type: string, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Mandant } } }
+    externalId: { type: string, minLength: 1, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Nr } } }
+    name: { type: string, minLength: 1, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Firma } } }
+    city: { type: string, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Ort } } }
+    district: { type: string, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Bezirk } } }
+    contactPhone: { type: string, x-data-class: personal, metadata: { annotations: { esdm-extensions.io/column: Telefon } } }
+    listedOn: { type: string, format: date, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Seit } } }
+  required: [tenantId, externalId, name, city, district, listedOn]
+publishes: [registered]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: change-company-city
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: company-admin, platform-admin
+    esdm-extensions.io/access: state.tenantId = caller.tenant or "platform-admin" in caller.actors
+    esdm-extensions.io/import: each
+    esdm-extensions.io/import-key: id
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    city: { type: string, minLength: 1, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Ort } } }
+  required: [id, city]
+publishes: [city-changed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-company-contact
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: platform-admin
+    esdm-extensions.io/forget: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [contact-forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: companies
+scope:
+  domain: directory
+  boundedContext: companies
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    tenantId: { type: string, metadata: { annotations: { esdm-extensions.io/column: Mandant } } }
+    externalId: { type: string, metadata: { annotations: { esdm-extensions.io/column: Nr } } }
+    name: { type: string, metadata: { annotations: { esdm-extensions.io/column: Firma } } }
+    city: { type: string, metadata: { annotations: { esdm-extensions.io/column: Ort } } }
+    district: { type: string, metadata: { annotations: { esdm-extensions.io/column: Bezirk } } }
+    contactPhone: { type: string, metadata: { annotations: { esdm-extensions.io/column: Telefon } } }
+    listedOn: { type: string, format: date, metadata: { annotations: { esdm-extensions.io/column: Seit } } }
+    status: { type: string }
+  required: [id, tenantId, externalId, name, city, district, listedOn, status]
+projections:
+  - boundedContext: companies
+    aggregate: company
+    event: registered
+    rule: Insert a row with every field of the event and status listed; contactPhone is joined from its chain at read time.
+  - boundedContext: companies
+    aggregate: company
+    event: city-changed
+    rule: Set city.
+  - boundedContext: companies
+    aggregate: company
+    event: contact-forgotten
+    rule: Set status to contact-erased.
+---
+# The 0008 export amendment: the list answers as one whole file too, under the same filter, row
+# rule and order. The PDF template lives in ../templates, beside the model, not in it.
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: find-companies
+scope:
+  domain: directory
+  boundedContext: companies
+readModel: companies
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/actors: company-admin, platform-admin
+    esdm-extensions.io/rows: row.tenantId = caller.tenant or "platform-admin" in caller.actors
+    esdm-extensions.io/export: csv, json, pdf
+    esdm-extensions.io/export-pdf: templates/companies.pdf.yaml
+    esdm-extensions.io/export-max: "320"
+parameters:
+  type: object
+  properties:
+    districts:
+      type: array
+      items: { type: string }
+    sort:
+      type: string
+      enum: [name, -listedOn]
+      default: name
+    page: { type: integer, minimum: 1, default: 1 }
+    pageSize: { type: integer, minimum: 1, maximum: 200, default: 50 }
+constraints:
+  - name: in-districts
+    rule: list contains(districts, row.district)
+result:
+  type: array
+  items:
+    type: object

@@ -1,0 +1,174 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: board
+description: >-
+  A task board per team. Each team is a tenant. An open board updates itself: it listens to the
+  app's event stream instead of asking again and again. A private task is seen live only by its
+  owner.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/stream-actors: member
+    esdm-extensions.io/stream-access: event.data.private != true or event.data.owner = caller.subject
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: planning
+scope:
+  domain: board
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: member
+description: A person in one team who plans its tasks.
+scope:
+  domain: board
+  boundedContext: planning
+type: human
+responsibilities:
+  - create and move the tasks of the own team
+  - watch the board of the own team
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: task
+scope:
+  domain: board
+  boundedContext: planning
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    team: { type: string }
+    owner: { type: string }
+    title: { type: string }
+    private: { type: boolean }
+    column: { type: string, default: todo }
+  required: [id, team, owner, title, private, column]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: board
+  boundedContext: planning
+  aggregate: task
+metadata:
+  annotations:
+    esdm-extensions.io/delivers: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    team: { type: string, x-data-class: none }
+    owner: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+    private: { type: boolean, x-data-class: none }
+  required: [id, team, owner, title, private]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: moved
+scope:
+  domain: board
+  boundedContext: planning
+  aggregate: task
+metadata:
+  annotations:
+    esdm-extensions.io/delivers: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    column: { type: string, x-data-class: none }
+  required: [id, column]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-task
+description: The owner comes from the token, never from the client.
+scope:
+  domain: board
+  boundedContext: planning
+  aggregate: task
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: member
+    esdm-extensions.io/access: data.team = caller.tenant and data.owner = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    team: { type: string, x-data-class: none }
+    owner: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+    private: { type: boolean, x-data-class: none }
+  required: [id, team, owner, title, private]
+publishes: [created]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: move-task
+scope:
+  domain: board
+  boundedContext: planning
+  aggregate: task
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: member
+    esdm-extensions.io/access: state.team = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    column: { type: string, x-data-class: none }
+  required: [id, column]
+publishes: [moved]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: tasks
+scope:
+  domain: board
+  boundedContext: planning
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    team: { type: string }
+    owner: { type: string }
+    title: { type: string }
+    private: { type: boolean }
+    column: { type: string }
+  required: [id, team, owner, title, private, column]
+projections:
+  - boundedContext: planning
+    aggregate: task
+    event: created
+    rule: Insert a row with the event's fields, column todo.
+  - boundedContext: planning
+    aggregate: task
+    event: moved
+    rule: Set column.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: team-tasks
+scope:
+  domain: board
+  boundedContext: planning
+readModel: tasks
+metadata:
+  annotations:
+    esdm-extensions.io/actors: member
+    esdm-extensions.io/rows: row.team = caller.tenant and (row.private != true or row.owner = caller.subject)
+result:
+  type: array
+  items:
+    type: object

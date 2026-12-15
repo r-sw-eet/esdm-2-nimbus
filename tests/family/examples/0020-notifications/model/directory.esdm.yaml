@@ -1,0 +1,297 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: directory
+description: >-
+  A company directory. Members send inquiries to companies; each company is a tenant, and its
+  admins are told about every inquiry in their inbox, by mail, by push when they want it, and in
+  the team chat the company registered. The sender's name is personal data: after the sender is
+  forgotten, the notifications show it as erased.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: company-admin
+    esdm-extensions.io/stream-actors: company-admin, member
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: inquiries
+scope:
+  domain: directory
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: postbox
+description: Transactional mail provider.
+scope:
+  domain: directory
+direction: outbound
+category: mail
+capabilities:
+  - send-mail
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: teamfeed
+description: The activity feed of the team chat the companies work in (a host platform).
+scope:
+  domain: directory
+direction: outbound
+category: other
+capabilities:
+  - post-activity
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: company-admin
+description: A person who runs one company's entry and answers its inquiries.
+scope:
+  domain: directory
+  boundedContext: inquiries
+type: human
+responsibilities:
+  - answer the inquiries of the own company
+  - register the company's team chat
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: member
+description: A signed-in person who asks companies something.
+scope:
+  domain: directory
+  boundedContext: inquiries
+type: human
+responsibilities:
+  - send inquiries
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: person
+scope:
+  domain: directory
+  boundedContext: inquiries
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    email: { type: string }
+    status: { type: string, default: active }
+  required: [id, email, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: contact-set
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: person
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal }
+  required: [id, email]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: forgotten
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: person
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    status: { type: string, default: erased, x-data-class: none }
+  required: [id, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: set-contact
+description: A person stores the own mail address; the id is the caller's subject.
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: person
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: company-admin, member
+    esdm-extensions.io/access: data.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal }
+  required: [id, email]
+actors: [company-admin, member]
+publishes: [contact-set]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-person
+description: A person has the own personal data erased.
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: person
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/forget: "true"
+    esdm-extensions.io/actors: company-admin, member
+    esdm-extensions.io/access: state.id = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+actors: [company-admin, member]
+publishes: [forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: contacts
+scope:
+  domain: directory
+  boundedContext: inquiries
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    email: { type: string }
+    status: { type: string }
+  required: [id, status]
+projections:
+  - boundedContext: inquiries
+    aggregate: person
+    event: contact-set
+    rule: Insert a row with the id and the status active; the email is joined from its chain at read time.
+  - boundedContext: inquiries
+    aggregate: person
+    event: forgotten
+    rule: Set status to erased.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-contact
+description: A person reads the own contact row; the mail channel reads the address through it.
+scope:
+  domain: directory
+  boundedContext: inquiries
+readModel: contacts
+metadata:
+  annotations:
+    esdm-extensions.io/actors: company-admin, member
+    esdm-extensions.io/rows: row.id = caller.subject
+actors: [company-admin, member]
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: inquiry
+scope:
+  domain: directory
+  boundedContext: inquiries
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    companyId: { type: string }
+    senderId: { type: string }
+    senderName: { type: string }
+    subject: { type: string }
+    spam: { type: boolean, default: false }
+  required: [id, companyId, senderId, senderName, subject, spam]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: sent
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: inquiry
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    companyId: { type: string, x-data-class: none }
+    senderId: { type: string, x-data-class: none }
+    senderName: { type: string, x-data-class: personal, x-data-subject: senderId }
+    subject: { type: string, x-data-class: none }
+    spam: { type: boolean, default: false, x-data-class: none }
+  required: [id, companyId, senderId, senderName, subject, spam]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: send-inquiry
+scope:
+  domain: directory
+  boundedContext: inquiries
+  aggregate: inquiry
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: company-admin, member
+    esdm-extensions.io/access: data.senderId = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    companyId: { type: string, x-data-class: none }
+    senderId: { type: string, x-data-class: none }
+    senderName: { type: string, x-data-class: personal, x-data-subject: senderId }
+    subject: { type: string, x-data-class: none }
+    spam: { type: boolean, default: false, x-data-class: none }
+  required: [id, companyId, senderId, senderName, subject]
+actors: [company-admin, member]
+publishes: [sent]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: inquiries
+scope:
+  domain: directory
+  boundedContext: inquiries
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    companyId: { type: string }
+    senderName: { type: string }
+    subject: { type: string }
+  required: [id, companyId, subject]
+projections:
+  - boundedContext: inquiries
+    aggregate: inquiry
+    event: sent
+    rule: Insert a row with the id, the company and the subject; the sender's name is joined from its chain at read time.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-my-inquiries
+description: A company admin reads the inquiries of the own company.
+scope:
+  domain: directory
+  boundedContext: inquiries
+readModel: inquiries
+metadata:
+  annotations:
+    esdm-extensions.io/actors: company-admin
+    esdm-extensions.io/rows: row.companyId = caller.tenant
+actors: [company-admin]
+result:
+  type: array
+  items:
+    type: object

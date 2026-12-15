@@ -1,0 +1,191 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: directory
+description: >-
+  A company directory that also runs as a tab inside a team chat platform. Each company is a
+  tenant. A company admin links the company to its organisation on the chat platform with a short
+  code; from then on the platform's users of that organisation work in the company's tenant without
+  a second sign-in.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: company-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: companies
+scope:
+  domain: directory
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: company-admin
+description: A person who runs one company's entry and links it to the chat platform.
+scope:
+  domain: directory
+  boundedContext: companies
+type: human
+responsibilities:
+  - change the own company
+  - link the own company to its chat organisation
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: company-member
+description: A colleague of a company; every user who arrives from the chat platform is one.
+scope:
+  domain: directory
+  boundedContext: companies
+type: human
+responsibilities:
+  - read the own company
+  - change the own company's profile
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: support-agent
+description: Staff who list new companies.
+scope:
+  domain: directory
+  boundedContext: companies
+type: human
+responsibilities:
+  - list companies
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: company
+scope:
+  domain: directory
+  boundedContext: companies
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: listed
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: profile-changed
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: list-company
+description: Support lists a new company; its id is the tenant id of its people.
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: support-agent
+    esdm-extensions.io/grantable: "false"
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+publishes: [listed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: change-company-profile
+scope:
+  domain: directory
+  boundedContext: companies
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: company-admin, company-member
+    esdm-extensions.io/access: state.id = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+publishes: [profile-changed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: companies
+scope:
+  domain: directory
+  boundedContext: companies
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+projections:
+  - boundedContext: companies
+    aggregate: company
+    event: listed
+    rule: Insert a row with the id and the name.
+  - boundedContext: companies
+    aggregate: company
+    event: profile-changed
+    rule: Set the name.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-companies
+description: The public list of every company.
+scope:
+  domain: directory
+  boundedContext: companies
+readModel: companies
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-company
+description: The caller's own company, found by the caller's tenant.
+scope:
+  domain: directory
+  boundedContext: companies
+readModel: companies
+metadata:
+  annotations:
+    esdm-extensions.io/actors: company-admin, company-member
+    esdm-extensions.io/rows: row.id = caller.tenant
+result:
+  type: array
+  items:
+    type: object

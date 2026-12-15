@@ -1,0 +1,260 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  The shop one release later. The customer's full name is now called name, the zip code is a text,
+  every customer has a locale, the event was renamed, and a credit amount is a number. The
+  versions documents (shop.versions.yaml) say how each stored event and each old request maps to
+  this shape; versions.lock.json holds the shapes of version 1, as the first release left them.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: crm
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: customer
+scope:
+  domain: shop
+  boundedContext: crm
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    zip: { type: string }
+    locale: { type: string }
+  required: [id, name, zip, locale]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: customer-registered
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: personal }
+    zip: { type: string, x-data-class: none }
+    locale: { type: string, x-data-class: none }
+  required: [id, name, zip, locale]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: customer-forgotten
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    status: { type: string, default: erased, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-customer
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: personal }
+    zip: { type: string, x-data-class: none }
+    locale: { type: string, x-data-class: none }
+  required: [id, name, zip, locale]
+publishes: [customer-registered]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: forget-customer
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: customer
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/forget: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [customer-forgotten]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: credit
+scope:
+  domain: shop
+  boundedContext: crm
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    amount: { type: number }
+    status: { type: string, default: granted }
+  required: [id, customerId, amount, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credit-granted
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    amount: { type: number, x-data-class: none }
+  required: [id, customerId, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: credit-cancelled
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: grant-credit
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customerId: { type: string, x-data-class: none }
+    amount: { type: number, x-data-class: none }
+  required: [id, customerId, amount]
+publishes: [credit-granted]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: cancel-credit
+scope:
+  domain: shop
+  boundedContext: crm
+  aggregate: credit
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [credit-cancelled]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: customers
+scope:
+  domain: shop
+  boundedContext: crm
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    zip: { type: string }
+    locale: { type: string }
+    status: { type: string, default: active }
+  required: [id, zip, locale, status]
+projections:
+  - boundedContext: crm
+    aggregate: customer
+    event: customer-registered
+    rule: Insert a row with id, zip, locale and status active; name is joined from its chain at read time.
+  - boundedContext: crm
+    aggregate: customer
+    event: customer-forgotten
+    rule: Set status to erased.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-customers
+scope:
+  domain: shop
+  boundedContext: crm
+readModel: customers
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: credits
+scope:
+  domain: shop
+  boundedContext: crm
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    customerId: { type: string }
+    amount: { type: number }
+    status: { type: string }
+  required: [id, customerId, amount, status]
+projections:
+  - boundedContext: crm
+    aggregate: credit
+    event: credit-granted
+    rule: Insert a row with id, customerId, amount and status granted.
+  - boundedContext: crm
+    aggregate: credit
+    event: credit-cancelled
+    rule: Set status to cancelled.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-credits
+scope:
+  domain: shop
+  boundedContext: crm
+readModel: credits
+result:
+  type: array
+  items:
+    type: object

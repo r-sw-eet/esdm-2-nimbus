@@ -1,0 +1,19 @@
+# The PDF layout of find-companies (0008 export amendment, section 5): texts per locale with
+# `{{ expression }}` holes, one 0002 expression each, and a table whose cells read `row`.
+page: { size: A4, orientation: landscape }
+default-locale: de
+locales:
+  de:
+    title: "Firmen im Verzeichnis"
+    header: "Stand {{ now }}, {{ total }} Firmen"
+    footer: "Seite {{ page }} von {{ pages }}"
+    empty: "Keine Firma passt zum Filter."
+  en:
+    title: "Companies in the directory"
+    header: "As of {{ now }}, {{ total }} companies"
+    footer: "Page {{ page }} of {{ pages }}"
+    empty: "No company matches the filter."
+table:
+  - { title: { de: Firma, en: Company }, from: row.name, width: 3 }
+  - { title: { de: Ort, en: City }, from: row.city, width: 2 }
+  - { title: { de: Gelistet seit, en: Listed since }, from: row.listedOn, width: 1, align: right }

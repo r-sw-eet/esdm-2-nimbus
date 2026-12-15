@@ -8,7 +8,7 @@ import type { TargetName } from './family.ts';
 import { withApp } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { type Answer, bearer, call, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 import { receiver } from './v06WebhooksKit.ts';
 
 const key = await signer('EdDSA');
@@ -21,7 +21,7 @@ const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The board of 0016 with webhooks for its members too, generated with `telemetry: signals`. */
 const boardApp = async (target: TargetName) => {
-    const dir = await privateApp('0016-live-app-events');
+    const dir = await exampleApp('0016-live-app-events');
     try {
         const path = `${dir}/model/board.esdm.yaml`;
         const text = await Deno.readTextFile(path);
@@ -59,7 +59,7 @@ for (const target of ['nimbus-esdb', 'nimbus-postgres'] as TargetName[]) {
     // blueprint-test: R17-82.stream-span
     // blueprint-test: R17-83.runtime-metrics
     // blueprint-test: R17-84.security-counters
-    privateTest(
+    Deno.test(
         `${target}: webhook attempts, the stream span and its metrics, and every 403 by its code are signalled`,
         async () => {
             const generated = await boardApp(target);

@@ -1,0 +1,107 @@
+{
+    "description": "R17-160: the signature id of a command seat and a policy seat of tests/v06/stubs/model; canonical JSON (keys sorted, no white space) and the first 16 hex digits of its SHA-256, computed with Python json and hashlib.",
+    "cases": [
+        {
+            "name": "command seat loan-check of lend-book",
+            "seat": {
+                "seat": "command",
+                "name": "loan-check",
+                "inputs": {
+                    "data": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "book": {
+                                "type": "string"
+                            },
+                            "days": {
+                                "type": "integer",
+                                "minimum": 1
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "book",
+                            "days"
+                        ]
+                    },
+                    "state": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "book": {
+                                "type": "string"
+                            },
+                            "days": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "book",
+                            "days"
+                        ]
+                    }
+                },
+                "output": null,
+                "errors": [
+                    "BOOK_RESERVED",
+                    "TOO_LONG"
+                ]
+            },
+            "canonical": "{\"errors\":[\"BOOK_RESERVED\",\"TOO_LONG\"],\"inputs\":{\"data\":{\"properties\":{\"book\":{\"type\":\"string\"},\"days\":{\"minimum\":1,\"type\":\"integer\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\",\"book\",\"days\"],\"type\":\"object\"},\"state\":{\"properties\":{\"book\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\",\"book\",\"days\"],\"type\":\"object\"}},\"name\":\"loan-check\",\"output\":null,\"seat\":\"command\"}",
+            "id": "139ebe751da493b5"
+        },
+        {
+            "name": "policy seat loan-fee of fee-on-lent",
+            "seat": {
+                "seat": "policy",
+                "name": "loan-fee",
+                "inputs": {
+                    "event": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "book": {
+                                "type": "string"
+                            },
+                            "days": {
+                                "type": "integer"
+                            }
+                        },
+                        "required": [
+                            "id",
+                            "book",
+                            "days"
+                        ]
+                    }
+                },
+                "output": {
+                    "type": "object",
+                    "properties": {
+                        "id": {
+                            "type": "string"
+                        },
+                        "cents": {
+                            "type": "integer",
+                            "minimum": 0
+                        }
+                    },
+                    "required": [
+                        "id",
+                        "cents"
+                    ]
+                },
+                "errors": []
+            },
+            "canonical": "{\"errors\":[],\"inputs\":{\"event\":{\"properties\":{\"book\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\",\"book\",\"days\"],\"type\":\"object\"}},\"name\":\"loan-fee\",\"output\":{\"properties\":{\"cents\":{\"minimum\":0,\"type\":\"integer\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\",\"cents\"],\"type\":\"object\"},\"seat\":\"policy\"}",
+            "id": "76de88638e3ea356"
+        }
+    ]
+}

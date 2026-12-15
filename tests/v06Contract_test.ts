@@ -4,7 +4,7 @@
 
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { createHash } from 'node:crypto';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 // deno-lint-ignore no-explicit-any
 type Json = any;
@@ -17,13 +17,13 @@ const operations = (doc: Json): [string, string, Json][] =>
         METHODS.filter((m) => item[m] !== undefined).map((m) => [path, m, item[m]] as [string, string, Json])
     );
 
-/** The app of a private example, changed by `edit` before it generates; the files of the postgres target. */
+/** The app of an example, changed by `edit` before it generates; the files of the postgres target. */
 const appOf = async (
     example: string,
     edit: (dir: string) => Promise<void> = () => Promise.resolve(),
     target = 'nimbus-postgres',
 ): Promise<Map<string, string>> => {
-    const dir = await privateApp(example);
+    const dir = await exampleApp(example);
     try {
         await edit(dir);
         const out = await generateApp(dir, target);
@@ -42,7 +42,7 @@ const hashOf = (doc: Json): string =>
         .slice(0, 12);
 
 // blueprint-test: R17-103.openapi-versions
-privateTest(
+Deno.test(
     'with an api document every door takes Api-Version once and lists 410, in each served document',
     async () => {
         const files = await appOf('0018-model-versioning');
@@ -69,7 +69,7 @@ privateTest(
 
 // blueprint-test: R17-155.openapi-hosts
 // blueprint-test: R17-148.link-rate
-privateTest('a host app: the scheme of each host, HOST_LINK_RATE on both complete doors, one hash', async () => {
+Deno.test('a host app: the scheme of each host, HOST_LINK_RATE on both complete doors, one hash', async () => {
     const files = await appOf('0011-host-platforms');
     const doc = contract(files);
     assertEquals(doc.components.securitySchemes.hostAuth_chat.type, 'openIdConnect');
@@ -93,7 +93,7 @@ privateTest('a host app: the scheme of each host, HOST_LINK_RATE on both complet
 });
 
 // blueprint-test: R17-47.openapi-doors
-privateTest('with rate limits every door a part of 0.6 adds names its limit and its RateLimit headers', async () => {
+Deno.test('with rate limits every door a part of 0.6 adds names its limit and its RateLimit headers', async () => {
     const files = await appOf('0015-outbound-webhooks', async (dir) => {
         await Deno.writeTextFile(`${dir}/rate-limits.yaml`, 'rate-limits:\n  default: 100/1m\n');
     });
@@ -107,7 +107,7 @@ privateTest('with rate limits every door a part of 0.6 adds names its limit and 
     }
 });
 
-privateTest('with acting-as the link doors of a host app list the acting refusal in their 403', async () => {
+Deno.test('with acting-as the link doors of a host app list the acting refusal in their 403', async () => {
     const files = await appOf('0011-host-platforms', async (dir) => {
         const path = `${dir}/model/directory.esdm.yaml`;
         const text = await Deno.readTextFile(path);

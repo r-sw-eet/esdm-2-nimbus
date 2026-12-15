@@ -1,5 +1,5 @@
 // The personal data export in a running app on real stores (0019): the sections in order, the tenant scope, the record
-// of each export and the shape of an unknown subject, on both targets with the private example.
+// of each export and the shape of an unknown subject, on both targets with the family example.
 
 import { assert, assertEquals } from '@std/assert';
 import type { TargetName } from './family.ts';
@@ -7,7 +7,7 @@ import { type App, BOTH, withApp } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { type Answer, bearer, call, claims, replaceWith, serve, signer } from './v04DoorsKit.ts';
 import { K1 } from './v05KeyRingKit.ts';
-import { generateApp, privateApp, UNPUBLISHED } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const key = await signer('EdDSA');
 const token = (sub: string, tenant: string | null, roles: string[]) =>
@@ -18,7 +18,7 @@ const officer1 = await token('po-1', 't-1', ['privacy-officer']);
 const officer2 = await token('po-2', 't-2', ['privacy-officer']);
 
 const generated = async (target: TargetName): Promise<Map<string, string>> => {
-    const dir = await privateApp('0019-personal-data-export');
+    const dir = await exampleApp('0019-personal-data-export');
     try {
         const out = await generateApp(dir, target === 'nimbus-esdb' ? 'nimbus-eventsourcingdb' : 'nimbus-postgres');
         assertEquals(out.code, 0, out.log.join('\n'));
@@ -32,7 +32,6 @@ const live = (name: string, test: (app: App, url: string) => Promise<void>): voi
     for (const target of BOTH) {
         Deno.test({
             name: `${target}: ${name}`,
-            ignore: UNPUBLISHED === null,
             fn: async () => {
                 const files = await generated(target);
                 const pg = target === 'nimbus-esdb' ? await freshDatabase() : null;

@@ -1,0 +1,20 @@
+# Tokens from the app's own OIDC issuer (0011) and from one host platform, a team chat (0011 host
+# platforms amendment). In C4 the runner serves both issuers (scenario keys `issuer: runner` and
+# `hosts: runner`) and sets the variables. The host issuer holds the organisation id as `{tenant}`.
+auth:
+  issuer: ${AUTH_ISSUER}
+  audience: directory
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
+  hosts:
+    - name: chat
+      issuer: ${HOST_CHAT_ISSUER}
+      discovery: ${HOST_CHAT_DISCOVERY}
+      audience: directory-in-chat
+      tenant-claim: tid
+      claims: { subject: oid, actors: roles }
+      admin: '"Admin" in claims.roles'
+      actors: [company-member]
+      organisations: ${HOST_CHAT_ORGANISATIONS}

@@ -8,7 +8,7 @@ import { createModel } from '../src/model/modelFactory.ts';
 import { loadWiring } from '../src/model/wiring.ts';
 import type { TargetName } from './family.ts';
 import { BOTH, withApp } from './live.ts';
-import { privateApp, UNPUBLISHED } from './v06Kit.ts';
+import { exampleApp } from './v06Kit.ts';
 
 const ADAPTERS = {
     'nimbus-esdb': () => new NimbusEventSourcingDbAdapter(),
@@ -17,7 +17,7 @@ const ADAPTERS = {
 
 /** The 0014 example with its sender address read from `POSTBOX_SENDER`. */
 const senderApp = async (target: TargetName): Promise<Map<string, string>> => {
-    const dir = await privateApp('0014-mail-content');
+    const dir = await exampleApp('0014-mail-content');
     try {
         const template = `${dir}/external-systems/outbound/welcome.mail.yaml`;
         const text = await Deno.readTextFile(template);
@@ -63,7 +63,6 @@ for (const target of BOTH) {
     // blueprint-test: R17-21.sender-env
     Deno.test({
         name: `${target}: an unset \${NAME} sender is not sent and counts with <NAME> is not set`,
-        ignore: UNPUBLISHED === null,
         fn: async () => {
             const files = await senderApp(target);
             await withApp(

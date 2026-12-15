@@ -1,0 +1,324 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  A shop that customers and support staff use through the app, and that an AI agent may operate
+  through the same doors as a tool server. The model says nothing about agents: an agent connects
+  with a token for an actor and may do what that actor may do.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: support
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: customer
+description: A person who orders; the token's subject is the customer id.
+scope:
+  domain: shop
+  boundedContext: ordering
+type: human
+responsibilities:
+  - place and cancel own orders
+  - open support tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: support-agent
+description: Staff who help customers, and may cancel any order with a second factor.
+scope:
+  domain: shop
+  boundedContext: support
+type: human
+responsibilities:
+  - cancel orders
+  - answer tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+  domain: shop
+  boundedContext: ordering
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    customer: { type: string }
+    items: { type: integer }
+    receipt: { type: string }
+    status: { type: string, default: open }
+  required: [id, customer, items, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customer: { type: string, x-data-class: none }
+    items: { type: integer, x-data-class: none }
+  required: [id, customer, items]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: cancelled
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: receipt-attached
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    receipt: { type: string, x-data-class: none }
+  required: [id, receipt]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+description: A customer places an order for themselves.
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: data.customer = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customer: { type: string, x-data-class: none }
+    items: { type: integer, minimum: 1, x-data-class: none }
+  required: [id, customer, items]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: cancel-order
+description: The customer, or support, cancels an order. It needs a second factor.
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: customer, support-agent
+    esdm-extensions.io/access: state.customer = caller.subject or "support-agent" in caller.actors
+    esdm-extensions.io/needs-factor: "true"
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [cancelled]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: attach-receipt
+description: A customer attaches a photo of a receipt; an upload door, so it is HTTP only.
+scope:
+  domain: shop
+  boundedContext: ordering
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: state.customer = caller.subject
+    esdm-extensions.io/upload-store: local
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    receipt:
+      type: string
+      x-data-class: none
+      metadata:
+        annotations:
+          esdm-extensions.io/upload: image
+          esdm-extensions.io/upload-max: 2MB
+  required: [id, receipt]
+publishes: [receipt-attached]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+  domain: shop
+  boundedContext: ordering
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    customer: { type: string }
+    items: { type: integer }
+    receipt: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
+    status: { type: string }
+  required: [id, customer, items, status]
+projections:
+  - boundedContext: ordering
+    aggregate: order
+    event: placed
+    rule: Insert a row with every field of the event and status open.
+  - boundedContext: ordering
+    aggregate: order
+    event: cancelled
+    rule: Set status to cancelled.
+  - boundedContext: ordering
+    aggregate: order
+    event: receipt-attached
+    rule: Set the receipt.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-orders
+description: A customer's own orders, optionally only those of one status.
+scope:
+  domain: shop
+  boundedContext: ordering
+readModel: orders
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/rows: row.customer = caller.subject
+parameters:
+  type: object
+  properties:
+    status: { type: string }
+constraints:
+  - name: by-status
+    rule: row.status = status
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: ticket
+scope:
+  domain: shop
+  boundedContext: support
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    customer: { type: string }
+    text: { type: string }
+  required: [id, customer, text]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: opened
+scope:
+  domain: shop
+  boundedContext: support
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customer: { type: string, x-data-class: none }
+    text: { type: string, x-data-class: none }
+  required: [id, customer, text]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: open-ticket
+description: A customer asks support for help.
+scope:
+  domain: shop
+  boundedContext: support
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/access: data.customer = caller.subject
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    customer: { type: string, x-data-class: none }
+    text: { type: string, minLength: 1, x-data-class: none }
+  required: [id, customer, text]
+publishes: [opened]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: tickets
+scope:
+  domain: shop
+  boundedContext: support
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    customer: { type: string }
+    text: { type: string }
+  required: [id, customer, text]
+projections:
+  - boundedContext: support
+    aggregate: ticket
+    event: opened
+    rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-tickets
+description: A customer's own support tickets.
+scope:
+  domain: shop
+  boundedContext: support
+readModel: tickets
+metadata:
+  annotations:
+    esdm-extensions.io/actors: customer
+    esdm-extensions.io/rows: row.customer = caller.subject
+result:
+  type: array
+  items:
+    type: object

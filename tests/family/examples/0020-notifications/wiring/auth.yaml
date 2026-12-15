@@ -1,0 +1,20 @@
+# Token config of 0004: the C4 runner signs its test tokens with this key. The host `team` is a
+# team chat the companies work in (0011 host platforms amendment); its activity feed is a channel
+# of the notification. In C4 the runner serves the host issuer (`hosts: runner`).
+auth:
+  key: ${AUTH_PUBLIC_KEY}
+  audience: directory-test
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
+  hosts:
+    - name: team
+      issuer: ${HOST_TEAM_ISSUER}
+      discovery: ${HOST_TEAM_DISCOVERY}
+      audience: directory-in-team
+      tenant-claim: tid
+      claims: { subject: oid, actors: roles }
+      admin: '"Admin" in claims.roles'
+      organisations: ${HOST_TEAM_ORGANISATIONS}
+      feed: { system: teamfeed, call: post-activity }

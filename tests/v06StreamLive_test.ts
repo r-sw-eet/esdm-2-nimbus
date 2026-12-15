@@ -7,7 +7,7 @@ import { feedSse, type SseState } from '../scripts/conformanceStream.ts';
 import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { type Answer, bearer, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const key = await signer('EdDSA');
 
@@ -81,8 +81,8 @@ class StreamClient {
 
 const streamLive = (name: string, test: (app: App) => Promise<void>, edit = (text: string) => text): void => {
     for (const target of ['nimbus-esdb', 'nimbus-postgres'] as TargetName[]) {
-        privateTest(`${target}: ${name}`, async () => {
-            const dir = await privateApp('0016-live-app-events');
+        Deno.test(`${target}: ${name}`, async () => {
+            const dir = await exampleApp('0016-live-app-events');
             let generated;
             try {
                 const path = `${dir}/model/board.esdm.yaml`;

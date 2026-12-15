@@ -1,36 +1,45 @@
-// What the tests of 0.6 share: the private examples of the 0.6 drafts (decision 3: read through ESDM_UNPUBLISHED,
-// never committed here before the spec is public) and a generation through the CLI into a temporary folder.
+// What the tests of 0.6 share: the 0.6 examples of the family and a generation through the CLI into a temporary
+// folder.
 
 import { runGenerate } from '../src/cli/generate.ts';
 
-/** The private draft tree, such as `.../esdm-extensions/unpublished`; null when unset, and the tests skip. */
-export const UNPUBLISHED: string | null = Deno.env.get('ESDM_UNPUBLISHED') ?? null;
+/** The examples of blueprint 0.6, by name. */
+export const EXAMPLES_06 = [
+    '0008-export-import',
+    '0011-host-platforms',
+    '0013-recurring-jobs',
+    '0014-mail-content',
+    '0015-outbound-webhooks',
+    '0016-live-app-events',
+    '0018-model-versioning',
+    '0019-personal-data-export',
+    '0020-notifications',
+    '1005-custom-code',
+    '1006-runtime-telemetry',
+    '1007-agent-mcp-server',
+];
 
-/** The folder of a private example, `$ESDM_UNPUBLISHED/examples/<name>`; null when the variable is unset. */
-export const privateExample = (name: string): string | null =>
-    UNPUBLISHED === null ? null : `${UNPUBLISHED.replace(/\/+$/, '')}/examples/${name}`;
+/** The conformance scenarios of blueprint 0.6, by name. */
+export const SCENARIOS_06 = [
+    'bulk-import',
+    'custom-code',
+    'export',
+    'host-platforms',
+    'live-events',
+    'mail-content',
+    'mcp-server',
+    'model-versioning',
+    'notifications',
+    'outbound-webhooks',
+    'personal-data-export',
+    'recurring-jobs',
+    'telemetry',
+];
 
-/** Every private example with a `model/` folder, by name; empty when the variable is unset. */
-export const privateExamples = (): string[] => {
-    if (UNPUBLISHED === null) return [];
-    const names: string[] = [];
-    for (const entry of Deno.readDirSync(`${UNPUBLISHED}/examples`)) {
-        const model = Deno.statSync(`${UNPUBLISHED}/examples/${entry.name}`).isDirectory &&
-            [...Deno.readDirSync(`${UNPUBLISHED}/examples/${entry.name}`)].some((e) => e.name === 'model');
-        if (model) names.push(entry.name);
-    }
-    return names.sort();
-};
+/** The folder of an example of 0.6 in the copies of the family examples. */
+export const exampleSource = (name: string): string => new URL(`./family/examples/${name}`, import.meta.url).pathname;
 
-/** A test that needs the private examples: ignored, with its name saying so, when ESDM_UNPUBLISHED is unset. */
-export const privateTest = (name: string, fn: () => Promise<void>): void =>
-    Deno.test({
-        name: UNPUBLISHED === null ? `${name} (skipped: ESDM_UNPUBLISHED unset)` : name,
-        ignore: UNPUBLISHED === null,
-        fn,
-    });
-
-/** The generator options an example of the drafts needs: 1006 and 1007 are generator options (R17-78, R17-172). */
+/** The generator options an example needs: 1006 and 1007 are generator options (R17-78, R17-172). */
 export const OPTIONS_OF: Record<string, string> = {
     '1006-runtime-telemetry': 'options: { telemetry: signals }\n',
     '1007-agent-mcp-server': 'options: { mcp: true }\n',
@@ -101,10 +110,9 @@ export const generateApp = async (
     return { code, log, files };
 };
 
-/** A copy of a private example as an app folder with its `esdmgen.yaml`; the caller removes it. */
-export const privateApp = async (name: string): Promise<string> => {
-    const source = privateExample(name);
-    if (source === null) throw new Error('ESDM_UNPUBLISHED is unset');
+/** A copy of an example as an app folder with its `esdmgen.yaml`; the caller removes it. */
+export const exampleApp = async (name: string): Promise<string> => {
+    const source = exampleSource(name);
     const dir = await Deno.makeTempDir({ prefix: `esdm-v06-${name}-` });
     for await (const entry of Deno.readDir(source)) {
         if (entry.isDirectory) await copyTree(`${source}/${entry.name}`, `${dir}/${entry.name}`);

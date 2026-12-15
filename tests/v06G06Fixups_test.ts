@@ -14,17 +14,17 @@ import { removeApp } from './removeApp.ts';
 import { writeFiles } from './family.ts';
 import { bearer, call, claims, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
 import { auditApp, MODEL as AUDIT_MODEL } from './v05AuditKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const ROOT = new URL('../', import.meta.url).pathname;
 
-/** The files of a private example, changed by `edit` before it generates. */
+/** The files of an example, changed by `edit` before it generates. */
 const exampleFiles = async (
     example: string,
     target: string,
     edit: (dir: string) => Promise<void> = () => Promise.resolve(),
 ): Promise<Map<string, string>> => {
-    const dir = await privateApp(example);
+    const dir = await exampleApp(example);
     try {
         await edit(dir);
         const out = await generateApp(dir, target);
@@ -38,7 +38,7 @@ const exampleFiles = async (
 // ---- HOST-3: the complete doors answer 429 past HOST_LINK_RATE ----
 
 // blueprint-test: R17-148.link-rate
-privateTest('the complete doors of a host app take 10 per hour per caller, the other link doors no limit', async () => {
+Deno.test('the complete doors of a host app take 10 per hour per caller, the other link doors no limit', async () => {
     const files = await exampleFiles('0011-host-platforms', 'nimbus-postgres');
     await withApp('nimbus-postgres', { files: replaceWith(files) }, async (app) => {
         const taken = await app.ask(`import { LIMITS } from './src/limits.ts';
@@ -83,7 +83,7 @@ Deno.test('an EventSourcingDB app that needs PostgreSQL only through a part ship
 
 // ---- MAIL: the calls module is written once, with the templates ----
 
-privateTest('a model with mail templates writes the calls module once, and that one renders the mail', async () => {
+Deno.test('a model with mail templates writes the calls module once, and that one renders the mail', async () => {
     const adds = new Map<string, number>();
     const add = GeneratedProject.prototype.add;
     GeneratedProject.prototype.add = function (path: string, text: string): void {
@@ -102,7 +102,7 @@ privateTest('a model with mail templates writes the calls module once, and that 
 
 // ---- EXP: the production stack mounts the files volume of the exports ----
 
-privateTest('an app with exports and no uploads mounts the files volume in compose.prod.yaml too', async () => {
+Deno.test('an app with exports and no uploads mounts the files volume in compose.prod.yaml too', async () => {
     for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
         const files = await exampleFiles('0008-export-import', target);
         assert(!files.has('src/files.ts'), 'the example has no uploads');
@@ -120,7 +120,7 @@ const sha256 = async (path: string): Promise<string> => {
     return new TextDecoder().decode(out.stdout).split(' ')[0];
 };
 
-privateTest('the SBOM lists the embedded font as a file with its hash and the OFL licence', async () => {
+Deno.test('the SBOM lists the embedded font as a file with its hash and the OFL licence', async () => {
     const files = await exampleFiles('0008-export-import', 'nimbus-postgres');
     const listed = JSON.parse(files.get('ops/sbom-files.json')!);
     const font = `${ROOT}src/adapter/nimbus/runtime/fonts/${PDF_FONT}`;
@@ -224,7 +224,7 @@ return { moved: moved.count, rebuilt: (await ops('rebuild-audit-index')).answer 
 
 // ---- PDE: an app with both `export` and `personal-export` ----
 
-privateTest('a model with both export and personal-export generates and type-checks on both targets', async () => {
+Deno.test('a model with both export and personal-export generates and type-checks on both targets', async () => {
     const edit = async (dir: string) => {
         const path = `${dir}/model/shop.esdm.yaml`;
         const text = await Deno.readTextFile(path);
@@ -239,7 +239,7 @@ privateTest('a model with both export and personal-export generates and type-che
         const files = await exampleFiles('0019-personal-data-export', target, edit);
         assert(files.has('src/exports.ts') && files.has('src/personalExport.ts'), [...files.keys()].join(' '));
         const modules = JSON.parse(files.get('modules.json')!).modules;
-        for (const id of ['jobs', 'cells', 'exports', 'personalExport']) assert(modules[id] !== false, id);
+        for (const id of ['jobs', 'cells', 'exports', 'personalExport']) assert(modules[id].files.length > 0, id);
         const dir = await writeFiles(files, {});
         try {
             const out = await new Deno.Command(Deno.execPath(), {
@@ -257,7 +257,7 @@ privateTest('a model with both export and personal-export generates and type-che
 
 // ---- the dev clock of the worker role ----
 
-privateTest(
+Deno.test(
     'nimbus-postgres: advance-clock in one process reaches the worker process through the lead it stored',
     async () => {
         const files = await exampleFiles('0016-live-app-events', 'nimbus-postgres');
@@ -293,7 +293,7 @@ return [before, clockAhead()];`,
 // ---- the 1003 catalog of a host app ----
 
 // blueprint-test: R17-155.catalog-hosts
-privateTest(
+Deno.test(
     'the 1003 catalog of a host app lists each host with its name, audience and the health of its keys',
     async () => {
         const files = await exampleFiles('0011-host-platforms', 'nimbus-postgres');

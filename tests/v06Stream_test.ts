@@ -2,7 +2,7 @@
 // the stream operation, the catalog entry and the module files.
 
 import { assert, assertEquals } from '@std/assert';
-import { findingsOf, generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, findingsOf, generateApp } from './v06Kit.ts';
 
 const EXAMPLE = '0016-live-app-events';
 const MODEL = 'model/board.esdm.yaml';
@@ -13,7 +13,7 @@ const streamApp = async (
     edit = (text: string) => text,
     skipLint = true,
 ) => {
-    const dir = await privateApp(EXAMPLE);
+    const dir = await exampleApp(EXAMPLE);
     try {
         const path = `${dir}/${MODEL}`;
         await Deno.writeTextFile(path, edit(await Deno.readTextFile(path)));
@@ -26,7 +26,7 @@ const streamApp = async (
 const STREAM_ACTORS = '    esdm-extensions.io/stream-actors: member\n';
 
 // blueprint-test: R17-67.stream-door
-privateTest('the stream door exists only with stream-actors; a query events/stream is 0016-E4', async () => {
+Deno.test('the stream door exists only with stream-actors; a query events/stream is 0016-E4', async () => {
     for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres'] as const) {
         const app = await streamApp(target);
         assertEquals(app.code, 0, app.log.join('\n'));
@@ -82,7 +82,7 @@ privateTest('the stream door exists only with stream-actors; a query events/stre
 });
 
 // blueprint-test: R17-77.openapi-stream
-privateTest('the client contract lists the stream operation; the catalog lists the door and its types', async () => {
+Deno.test('the client contract lists the stream operation; the catalog lists the door and its types', async () => {
     const app = await streamApp('nimbus-postgres');
     const doc = JSON.parse(app.files.get('openapi.json')!);
     const get = doc.paths['/events/stream'].get;

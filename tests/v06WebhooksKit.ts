@@ -1,8 +1,8 @@
-// What the tests of outbound webhooks (0015) share: the private example 0015-outbound-webhooks generated on a target,
+// What the tests of outbound webhooks (0015) share: the example 0015-outbound-webhooks generated on a target,
 // optionally with its model text changed, and a receiver that records each delivery with its raw bytes.
 
 import { Buffer } from 'node:buffer';
-import { generateApp, privateApp } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 export const EXAMPLE = '0015-outbound-webhooks';
 export const MODEL_FILE = 'model/orders.esdm.yaml';
@@ -16,7 +16,7 @@ export const webhookApp = async (
         skipLint?: boolean;
     } = {},
 ): Promise<{ code: number; log: string[]; files: Map<string, string> }> => {
-    const dir = await privateApp(EXAMPLE);
+    const dir = await exampleApp(EXAMPLE);
     try {
         const path = `${dir}/${MODEL_FILE}`;
         await Deno.writeTextFile(path, edit(await Deno.readTextFile(path)));

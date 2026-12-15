@@ -1,0 +1,722 @@
+{
+    "about": "R17-91, R17-94, R17-107: each case upcasts input stored at version to current through the steps; expected values from an independent Python model",
+    "cases": [
+        {
+            "name": "rename moves a value",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1",
+                "fullName": "Ada"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "fullName",
+                            "to": "name"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "name": "Ada"
+            }
+        },
+        {
+            "name": "rename of an absent field leaves it absent",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "fullName",
+                            "to": "name"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1"
+            }
+        },
+        {
+            "name": "add a literal",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "locale",
+                            "value": "\"de\""
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "locale": "de"
+            }
+        },
+        {
+            "name": "add a number literal",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "tries",
+                            "value": "0"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "tries": 0
+            }
+        },
+        {
+            "name": "add from another field",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "first": "Ada"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "copy",
+                            "value": "data.first"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "first": "Ada",
+                "copy": "Ada"
+            }
+        },
+        {
+            "name": "add answering null for an absent field sets null",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "x",
+                            "value": "data.missing"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "x": null
+            }
+        },
+        {
+            "name": "add answering null over a value fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "x": 1
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "x",
+                            "value": "data.missing"
+                        }
+                    }
+                ]
+            },
+            "fails": "step 2 add x"
+        },
+        {
+            "name": "remove drops a field",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "a": 1,
+                "b": 2
+            },
+            "steps": {
+                "2": [
+                    {
+                        "remove": {
+                            "field": "b"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "a": 1
+            }
+        },
+        {
+            "name": "convert a number to text",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "zip": 12345
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "zip": "12345"
+            }
+        },
+        {
+            "name": "convert a text to a number",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "100"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "amount": 100
+            }
+        },
+        {
+            "name": "convert a decimal text",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "12.5"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "amount": 12.5
+            }
+        },
+        {
+            "name": "convert that answers null for a value fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "n/a"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount)"
+                        }
+                    }
+                ]
+            },
+            "fails": "step 2 convert amount"
+        },
+        {
+            "name": "convert that answers another type fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "zip": 5
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "number",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "fails": "step 2 convert zip"
+        },
+        {
+            "name": "convert keeps a null input null",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "zip": null
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "zip": null
+            }
+        },
+        {
+            "name": "convert leaves an absent field absent",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1"
+            }
+        },
+        {
+            "name": "convert over an erased value answering a value fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "name": null
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "name",
+                            "type": "string",
+                            "value": "\"anonymous\""
+                        }
+                    }
+                ]
+            },
+            "fails": "step 2 convert name"
+        },
+        {
+            "name": "convert with arithmetic",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "price": 2.5
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "price",
+                            "type": "number",
+                            "value": "data.price * 100"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "price": 250.0
+            }
+        },
+        {
+            "name": "rename a nested field",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "address": {
+                    "zip": 1067,
+                    "city": "D"
+                }
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "address.zip",
+                            "to": "address.postcode"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "address": {
+                    "city": "D",
+                    "postcode": 1067
+                }
+            }
+        },
+        {
+            "name": "convert a nested field",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "address": {
+                    "zip": 1067
+                }
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "address.zip",
+                            "type": "string",
+                            "value": "string(data.address.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "address": {
+                    "zip": "1067"
+                }
+            }
+        },
+        {
+            "name": "add into a nested object that is not there",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "id": "x"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "meta.source",
+                            "value": "\"import\""
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "x",
+                "meta": {
+                    "source": "import"
+                }
+            }
+        },
+        {
+            "name": "steps run in list order on the result before",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "fullName": "Ada"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "fullName",
+                            "to": "name"
+                        }
+                    },
+                    {
+                        "add": {
+                            "field": "display",
+                            "value": "data.name"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "name": "Ada",
+                "display": "Ada"
+            }
+        },
+        {
+            "name": "a chain of versions from 1",
+            "current": 3,
+            "version": 1,
+            "input": {
+                "id": "c-1",
+                "fullName": "Ada",
+                "zip": 12345
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "fullName",
+                            "to": "name"
+                        }
+                    },
+                    {
+                        "add": {
+                            "field": "locale",
+                            "value": "\"de\""
+                        }
+                    }
+                ],
+                "3": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "zip": "12345",
+                "name": "Ada",
+                "locale": "de"
+            }
+        },
+        {
+            "name": "a chain from 2 runs only the later steps",
+            "current": 3,
+            "version": 2,
+            "input": {
+                "id": "c-1",
+                "name": "Ada",
+                "zip": 1,
+                "locale": "en"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "rename": {
+                            "from": "fullName",
+                            "to": "name"
+                        }
+                    },
+                    {
+                        "add": {
+                            "field": "locale",
+                            "value": "\"de\""
+                        }
+                    }
+                ],
+                "3": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "name": "Ada",
+                "zip": "1",
+                "locale": "en"
+            }
+        },
+        {
+            "name": "the current version runs no step",
+            "current": 3,
+            "version": 3,
+            "input": {
+                "id": "c-1",
+                "zip": "1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "locale",
+                            "value": "\"de\""
+                        }
+                    }
+                ],
+                "3": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "string",
+                            "value": "string(data.zip)"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "id": "c-1",
+                "zip": "1"
+            }
+        },
+        {
+            "name": "a version above the current one fails",
+            "current": 2,
+            "version": 3,
+            "input": {
+                "id": "c-1"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "locale",
+                            "value": "\"de\""
+                        }
+                    }
+                ]
+            },
+            "fails": "newer than this release"
+        },
+        {
+            "name": "a failing step of a later version names that version",
+            "current": 3,
+            "version": 1,
+            "input": {
+                "amount": "x"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "currency",
+                            "value": "\"EUR\""
+                        }
+                    }
+                ],
+                "3": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount)"
+                        }
+                    }
+                ]
+            },
+            "fails": "step 3 convert amount"
+        },
+        {
+            "name": "number() inside arithmetic",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "12.5"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount) * 100"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "amount": 1250.0
+            }
+        },
+        {
+            "name": "string() inside a condition",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "n": 3
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "label",
+                            "value": "if data.n > 0 then string(data.n) else \"none\""
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "n": 3,
+                "label": "3"
+            }
+        },
+        {
+            "name": "number() of string() nested",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "zip": "012345"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "number",
+                            "value": "number(string(data.zip))"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "zip": 12345
+            }
+        },
+        {
+            "name": "number() of no number inside arithmetic fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "n/a"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount) * 100"
+                        }
+                    }
+                ]
+            },
+            "fails": "it answers null"
+        }
+    ]
+}

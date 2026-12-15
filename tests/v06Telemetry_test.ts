@@ -4,7 +4,7 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { parse } from '@std/yaml';
 import { appFiles, DESK } from './v06TelemetryKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 const TARGETS = ['nimbus-eventsourcingdb', 'nimbus-postgres'];
 const LIBRARY = new URL('../examples/library', import.meta.url).pathname;
@@ -61,10 +61,10 @@ Deno.test('otel.ts reads the export interval and the span delay, and its own lin
 });
 
 // blueprint-test: R17-88.alert-file
-privateTest(
+Deno.test(
     'alerts/security.yaml is Prometheus rule YAML with the alerts of the metrics a sign-in app has',
     async () => {
-        const dir = await privateApp('1006-runtime-telemetry');
+        const dir = await exampleApp('1006-runtime-telemetry');
         try {
             const generated = await generateApp(dir, 'nimbus-postgres');
             assertEquals(generated.code, 0, generated.log.join('\n'));

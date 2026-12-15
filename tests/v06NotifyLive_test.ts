@@ -7,7 +7,6 @@ import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { type Answer, bearer, call, claims, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { privateTest } from './v06Kit.ts';
 import { MODEL_FILE, notifyApp, until, withoutHost } from './v06NotifyKit.ts';
 
 const key = await signer('EdDSA');
@@ -51,7 +50,7 @@ const pgRows = async (url: string, text: string, params: unknown[] = []): Promis
 
 const notifyLive = (name: string, test: (app: App, pgUrl: string) => Promise<void>): void => {
     for (const target of ['nimbus-esdb', 'nimbus-postgres'] as const) {
-        privateTest(`${target}: ${name}`, async () => {
+        Deno.test(`${target}: ${name}`, async () => {
             const generated = await notifyApp(generatorTarget(target), withActing);
             assertEquals(generated.code, 0, generated.log.join('\n'));
             const pg = target === 'nimbus-esdb' ? await freshDatabase() : null;
@@ -225,7 +224,7 @@ return runs;`,
 );
 
 // blueprint-test: R17-46.pg-needed
-privateTest('nimbus-esdb: an app with a notification and no PG_URL exits 78', async () => {
+Deno.test('nimbus-esdb: an app with a notification and no PG_URL exits 78', async () => {
     // Without personal data nothing else of the app needs PostgreSQL.
     const generated = await notifyApp('nimbus-eventsourcingdb', {
         ...withoutHost,

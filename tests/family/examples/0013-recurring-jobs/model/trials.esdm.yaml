@@ -1,0 +1,195 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: trials
+description: >-
+  A trial that ends by itself: every night a system actor reads the trials that ran out and ends
+  each one with an ordinary command. The events follow like any other write.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: billing
+scope:
+  domain: trials
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: account-manager
+description: Staff of a tenant who starts trials and reads them.
+scope:
+  domain: trials
+  boundedContext: billing
+type: human
+responsibilities:
+  - start trials
+  - read the trials of the own tenant
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: trial-ender
+description: The nightly job that ends trials which ran out.
+scope:
+  domain: trials
+  boundedContext: billing
+type: system
+responsibilities:
+  - end trials that ran out
+metadata:
+  annotations:
+    esdm-extensions.io/schedule: "0 3 * * * Europe/Berlin"
+    esdm-extensions.io/runs: end-trial
+    esdm-extensions.io/runs-over: due-trials
+    esdm-extensions.io/mapping: "{ id: id, onDate: today() }"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: trial
+scope:
+  domain: trials
+  boundedContext: billing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    tenant: { type: string }
+    endsOn: { type: string, format: date }
+  required: [id, tenant, endsOn]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: started
+scope:
+  domain: trials
+  boundedContext: billing
+  aggregate: trial
+data:
+  type: object
+  properties:
+    id: { type: string }
+    tenant: { type: string }
+    endsOn: { type: string, format: date }
+  required: [id, tenant, endsOn]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: ended
+scope:
+  domain: trials
+  boundedContext: billing
+  aggregate: trial
+data:
+  type: object
+  properties:
+    id: { type: string }
+    onDate: { type: string, format: date }
+    status: { type: string, default: ended }
+  required: [id, onDate, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: start-trial
+scope:
+  domain: trials
+  boundedContext: billing
+  aggregate: trial
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: account-manager
+    esdm-extensions.io/access: data.tenant = caller.tenant
+data:
+  type: object
+  properties:
+    id: { type: string }
+    tenant: { type: string }
+    endsOn: { type: string, format: date }
+  required: [id, tenant, endsOn]
+actors: [account-manager]
+publishes: [started]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: end-trial
+description: Ends one trial. Only the nightly job sends it.
+scope:
+  domain: trials
+  boundedContext: billing
+  aggregate: trial
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: trial-ender
+data:
+  type: object
+  properties:
+    id: { type: string }
+    onDate: { type: string, format: date }
+  required: [id, onDate]
+actors: [trial-ender]
+publishes: [ended]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: trials
+scope:
+  domain: trials
+  boundedContext: billing
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    tenant: { type: string }
+    endsOn: { type: string, format: date }
+    status: { type: string, default: active }
+  required: [id, tenant, endsOn, status]
+projections:
+  - boundedContext: billing
+    aggregate: trial
+    event: started
+    rule: Insert a row with every field of the event and the status active.
+  - boundedContext: billing
+    aggregate: trial
+    event: ended
+    rule: Set status to ended.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-trials
+description: An account manager reads the trials of the own tenant.
+scope:
+  domain: trials
+  boundedContext: billing
+readModel: trials
+metadata:
+  annotations:
+    esdm-extensions.io/actors: account-manager
+    esdm-extensions.io/rows: row.tenant = caller.tenant
+actors: [account-manager]
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: due-trials
+description: The trials that ran out and are still active. The nightly job reads it before it sends.
+scope:
+  domain: trials
+  boundedContext: billing
+readModel: trials
+metadata:
+  annotations:
+    esdm-extensions.io/actors: trial-ender
+    esdm-extensions.io/rows: row.status = "active" and row.endsOn < today()
+actors: [trial-ender]
+result:
+  type: array
+  items:
+    type: object

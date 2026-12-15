@@ -1,0 +1,818 @@
+{
+ "values": [
+  {
+   "value": "2026-11-02",
+   "locale": "de",
+   "text": "02.11.2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "de",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "de",
+   "text": "15.12.2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "de",
+   "text": "15.12.2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "de",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "de",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "de",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "de",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "de",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "de",
+   "text": "Ja"
+  },
+  {
+   "value": false,
+   "locale": "de",
+   "text": "Nein"
+  },
+  {
+   "value": null,
+   "locale": "de",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "de",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "de",
+   "text": "05.01.2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "de-AT",
+   "text": "02.11.2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "de-AT",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "de-AT",
+   "text": "15.12.2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "de-AT",
+   "text": "15.12.2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "de-AT",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "de-AT",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "de-AT",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "de-AT",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "de-AT",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "de-AT",
+   "text": "Ja"
+  },
+  {
+   "value": false,
+   "locale": "de-AT",
+   "text": "Nein"
+  },
+  {
+   "value": null,
+   "locale": "de-AT",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "de-AT",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "de-AT",
+   "text": "05.01.2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "en",
+   "text": "11/2/2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "en",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "en",
+   "text": "12/15/2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "en",
+   "text": "12/15/2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "en",
+   "text": "1234.5"
+  },
+  {
+   "value": -0.25,
+   "locale": "en",
+   "text": "-0.25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "en",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "en",
+   "text": "0.0000001"
+  },
+  {
+   "value": 7,
+   "locale": "en",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "en",
+   "text": "Yes"
+  },
+  {
+   "value": false,
+   "locale": "en",
+   "text": "No"
+  },
+  {
+   "value": null,
+   "locale": "en",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "en",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "en",
+   "text": "1/5/2026, 1.5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "en-US",
+   "text": "11/2/2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "en-US",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "en-US",
+   "text": "12/15/2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "en-US",
+   "text": "12/15/2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "en-US",
+   "text": "1234.5"
+  },
+  {
+   "value": -0.25,
+   "locale": "en-US",
+   "text": "-0.25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "en-US",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "en-US",
+   "text": "0.0000001"
+  },
+  {
+   "value": 7,
+   "locale": "en-US",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "en-US",
+   "text": "Yes"
+  },
+  {
+   "value": false,
+   "locale": "en-US",
+   "text": "No"
+  },
+  {
+   "value": null,
+   "locale": "en-US",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "en-US",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "en-US",
+   "text": "1/5/2026, 1.5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "en-GB",
+   "text": "02/11/2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "en-GB",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "en-GB",
+   "text": "15/12/2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "en-GB",
+   "text": "15/12/2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "en-GB",
+   "text": "1234.5"
+  },
+  {
+   "value": -0.25,
+   "locale": "en-GB",
+   "text": "-0.25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "en-GB",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "en-GB",
+   "text": "0.0000001"
+  },
+  {
+   "value": 7,
+   "locale": "en-GB",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "en-GB",
+   "text": "Yes"
+  },
+  {
+   "value": false,
+   "locale": "en-GB",
+   "text": "No"
+  },
+  {
+   "value": null,
+   "locale": "en-GB",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "en-GB",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "en-GB",
+   "text": "05/01/2026, 1.5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "fr",
+   "text": "02/11/2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "fr",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "fr",
+   "text": "15/12/2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "fr",
+   "text": "15/12/2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "fr",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "fr",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "fr",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "fr",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "fr",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "fr",
+   "text": "Oui"
+  },
+  {
+   "value": false,
+   "locale": "fr",
+   "text": "Non"
+  },
+  {
+   "value": null,
+   "locale": "fr",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "fr",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "fr",
+   "text": "05/01/2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "sv",
+   "text": "2026-11-02"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "sv",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "sv",
+   "text": "2026-12-15 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "sv",
+   "text": "2026-12-15 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "sv",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "sv",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "sv",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "sv",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "sv",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "sv",
+   "text": "Ja"
+  },
+  {
+   "value": false,
+   "locale": "sv",
+   "text": "Nej"
+  },
+  {
+   "value": null,
+   "locale": "sv",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "sv",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "sv",
+   "text": "2026-01-05, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "cs",
+   "text": "2. 11. 2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "cs",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "cs",
+   "text": "15. 12. 2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "cs",
+   "text": "15. 12. 2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "cs",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "cs",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "cs",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "cs",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "cs",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "cs",
+   "text": "Ano"
+  },
+  {
+   "value": false,
+   "locale": "cs",
+   "text": "Ne"
+  },
+  {
+   "value": null,
+   "locale": "cs",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "cs",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "cs",
+   "text": "5. 1. 2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "ru",
+   "text": "02.11.2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "ru",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "ru",
+   "text": "15.12.2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "ru",
+   "text": "15.12.2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "ru",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "ru",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "ru",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "ru",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "ru",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "ru",
+   "text": "Да"
+  },
+  {
+   "value": false,
+   "locale": "ru",
+   "text": "Нет"
+  },
+  {
+   "value": null,
+   "locale": "ru",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "ru",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "ru",
+   "text": "05.01.2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "el",
+   "text": "2/11/2026"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "el",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "el",
+   "text": "15/12/2026 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "el",
+   "text": "15/12/2026 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "el",
+   "text": "1234,5"
+  },
+  {
+   "value": -0.25,
+   "locale": "el",
+   "text": "-0,25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "el",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "el",
+   "text": "0,0000001"
+  },
+  {
+   "value": 7,
+   "locale": "el",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "el",
+   "text": "Ναι"
+  },
+  {
+   "value": false,
+   "locale": "el",
+   "text": "Όχι"
+  },
+  {
+   "value": null,
+   "locale": "el",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "el",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "el",
+   "text": "5/1/2026, 1,5"
+  },
+  {
+   "value": "2026-11-02",
+   "locale": "xx",
+   "text": "2026-11-02"
+  },
+  {
+   "value": "2026-02-30",
+   "locale": "xx",
+   "text": "2026-02-30"
+  },
+  {
+   "value": "2026-12-15T07:50:00.000Z",
+   "locale": "xx",
+   "text": "2026-12-15 07:50 UTC"
+  },
+  {
+   "value": "2026-12-15T23:30:00+02:00",
+   "locale": "xx",
+   "text": "2026-12-15 21:30 UTC"
+  },
+  {
+   "value": 1234.5,
+   "locale": "xx",
+   "text": "1234.5"
+  },
+  {
+   "value": -0.25,
+   "locale": "xx",
+   "text": "-0.25"
+  },
+  {
+   "value": 1e+21,
+   "locale": "xx",
+   "text": "1000000000000000000000"
+  },
+  {
+   "value": 1e-07,
+   "locale": "xx",
+   "text": "0.0000001"
+  },
+  {
+   "value": 7,
+   "locale": "xx",
+   "text": "7"
+  },
+  {
+   "value": true,
+   "locale": "xx",
+   "text": "Yes"
+  },
+  {
+   "value": false,
+   "locale": "xx",
+   "text": "No"
+  },
+  {
+   "value": null,
+   "locale": "xx",
+   "text": ""
+  },
+  {
+   "value": "Oakville",
+   "locale": "xx",
+   "text": "Oakville"
+  },
+  {
+   "value": [
+    "2026-01-05",
+    1.5,
+    null
+   ],
+   "locale": "xx",
+   "text": "2026-01-05, 1.5"
+  }
+ ]
+}

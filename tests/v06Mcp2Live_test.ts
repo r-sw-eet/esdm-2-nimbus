@@ -6,7 +6,7 @@ import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { parseMetrics } from '../scripts/conformanceOtel.ts';
 import { type Answer, bearer, call, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 // deno-lint-ignore no-explicit-any -- the JSON-RPC answers are read field by field
 type Json = any;
@@ -31,8 +31,8 @@ const AUTH = `auth:
 
 const mcpLive = (name: string, test: (app: App) => Promise<void>, options = 'options: { mcp: true }\n'): void => {
     for (const target of ['nimbus-esdb', 'nimbus-postgres'] as TargetName[]) {
-        privateTest(`${target}: ${name}`, async () => {
-            const dir = await privateApp('1007-agent-mcp-server');
+        Deno.test(`${target}: ${name}`, async () => {
+            const dir = await exampleApp('1007-agent-mcp-server');
             let generated;
             try {
                 await Deno.writeTextFile(`${dir}/wiring/auth.yaml`, AUTH);

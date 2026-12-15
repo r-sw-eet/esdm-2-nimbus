@@ -1,0 +1,280 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: helpdesk
+description: >-
+  People register, sign in and open support tickets; a policy acknowledges each new ticket and a
+  read model lists them. Nothing here names telemetry: an app generated with the option
+  `telemetry: signals` traces this flow and counts its sign-ins and refusals by itself.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: accounts
+scope:
+  domain: helpdesk
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: member
+description: A registered person who opens tickets.
+scope:
+  domain: helpdesk
+  boundedContext: accounts
+type: human
+responsibilities:
+  - open and read own tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: agent
+description: Support staff who close tickets.
+scope:
+  domain: helpdesk
+  boundedContext: accounts
+type: human
+responsibilities:
+  - close tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: account
+scope:
+  domain: helpdesk
+  boundedContext: accounts
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    email: { type: string }
+  required: [id, email]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+  domain: helpdesk
+  boundedContext: accounts
+  aggregate: account
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal, x-sign-in: name }
+    password: { type: string, x-data-class: secret, x-secret: hash, x-sign-in: password }
+  required: [id, email, password]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register
+scope:
+  domain: helpdesk
+  boundedContext: accounts
+  aggregate: account
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/sign-in: register
+    esdm-extensions.io/sign-in-actors: member
+    esdm-extensions.io/actors: anonymous
+    esdm-extensions.io/rate-limit: 10/1m
+    esdm-extensions.io/rate-key: address
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    email: { type: string, x-data-class: personal, x-sign-in: name }
+    password: { type: string, x-data-class: secret, x-secret: hash, x-sign-in: password }
+  required: [id, email, password]
+publishes: [registered]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: support
+scope:
+  domain: helpdesk
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: ticket
+scope:
+  domain: helpdesk
+  boundedContext: support
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    owner: { type: string }
+    title: { type: string }
+  required: [id, owner, title]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: opened
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    owner: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+  required: [id, owner, title]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: acknowledged
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    status: { type: string, default: acknowledged, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: closed
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    status: { type: string, default: closed, x-data-class: none }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: open-ticket
+description: The owner comes from the token. Two tickets a minute per person at most.
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: member
+    esdm-extensions.io/access: data.owner = caller.subject
+    esdm-extensions.io/rate-limit: 2/1m
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    owner: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+  required: [id, owner, title]
+publishes: [opened]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: acknowledge-ticket
+description: Sent by the policy for every new ticket.
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: agent
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [acknowledged]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: close-ticket
+scope:
+  domain: helpdesk
+  boundedContext: support
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: agent
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+  required: [id]
+publishes: [closed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: acknowledge-on-open
+description: Every new ticket is acknowledged at once.
+scope:
+  domain: helpdesk
+deliveryGuarantee: at-most-once
+handles:
+  - boundedContext: support
+    aggregate: ticket
+    event: opened
+emits:
+  - boundedContext: support
+    aggregate: ticket
+    command: acknowledge-ticket
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: tickets
+scope:
+  domain: helpdesk
+  boundedContext: support
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    owner: { type: string }
+    title: { type: string }
+    status: { type: string, default: open }
+  required: [id, owner, title, status]
+projections:
+  - boundedContext: support
+    aggregate: ticket
+    event: opened
+    rule: Insert a row with id, owner and title, status open.
+  - boundedContext: support
+    aggregate: ticket
+    event: acknowledged
+    rule: Set status to acknowledged.
+  - boundedContext: support
+    aggregate: ticket
+    event: closed
+    rule: Set status to closed.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: my-tickets
+scope:
+  domain: helpdesk
+  boundedContext: support
+readModel: tickets
+metadata:
+  annotations:
+    esdm-extensions.io/actors: member
+    esdm-extensions.io/rows: row.owner = caller.subject
+result:
+  type: array
+  items:
+    type: object

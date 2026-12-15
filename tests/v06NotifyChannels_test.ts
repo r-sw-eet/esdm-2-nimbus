@@ -12,7 +12,7 @@ import {
     readVapid,
     VAPID_TOKEN_S,
 } from '../src/adapter/nimbus/runtime/webPush.ts';
-import { findingsOf, generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, findingsOf, generateApp } from './v06Kit.ts';
 import { type Edits, MODEL_FILE, NOTIFY_FILE, notifyApp, withoutHost } from './v06NotifyKit.ts';
 
 const bytes = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, 'base64url'));
@@ -98,7 +98,7 @@ Deno.test('the push message cuts its text at 200 code points', () => {
 const ESDB = 'nimbus-eventsourcingdb';
 const OPENAPI = 'openapi.json';
 
-privateTest(
+Deno.test(
     'the example gets the worker, the push and chat doors, their contract and the VAPID variables',
     async () => {
         const generated = await notifyApp(ESDB);
@@ -143,7 +143,7 @@ const inboxAndMail: Edits = {
         withoutHost[NOTIFY_FILE]!(text).replace(/\n {2}push:[^\n]*/, '').replace(/\n {2}chat:[^\n]*/, ''),
 };
 
-privateTest('a model without push and chat has neither their doors nor the VAPID variables', async () => {
+Deno.test('a model without push and chat has neither their doors nor the VAPID variables', async () => {
     const generated = await notifyApp(ESDB, inboxAndMail);
     assertEquals(generated.code, 0, generated.log.join('\n'));
     const files = generated.files;
@@ -156,7 +156,7 @@ privateTest('a model without push and chat has neither their doors nor the VAPID
     assert(!files.get('compose.yaml')!.includes('PUSH_VAPID'));
 });
 
-privateTest('0015-E1 takes notification.<name> of a notification with a webhook channel, and no other', async () => {
+Deno.test('0015-E1 takes notification.<name> of a notification with a webhook channel, and no other', async () => {
     const delivers = (names: string): Edits => ({
         ...withoutHost,
         [MODEL_FILE]: (text) =>
@@ -176,7 +176,7 @@ privateTest('0015-E1 takes notification.<name> of a notification with a webhook 
 
 /** The example generated with the lint on. */
 const notifyAppLinted = async (edits: Edits) => {
-    const dir = await privateApp('0020-notifications');
+    const dir = await exampleApp('0020-notifications');
     try {
         for (const [path, edit] of Object.entries(edits)) {
             if (edit === undefined) continue;

@@ -1,0 +1,10 @@
+locales:
+  de:
+    title: "Neue Anfrage von {{ event.senderName }}"
+    text: "{{ event.subject }}"
+  en:
+    title: "New inquiry from {{ event.senderName }}"
+    text: "{{ event.subject }}"
+link: '"/inquiries/" + event.id'
+default-locale: de
+erased: { de: "(gelöscht)", en: "(erased)" }

@@ -6,7 +6,7 @@ import { PARTS, setPartsOverride } from '../src/adapter/nimbus/parts.ts';
 import { blockedAddress, pinnedPost, setResolver, urlProblem } from '../src/adapter/nimbus/runtime/urlCheck.ts';
 import { webhooksPart } from '../src/adapter/nimbus/v06/webhooks.ts';
 import { askApp } from './family.ts';
-import { findingsOf, generateApp, privateTest } from './v06Kit.ts';
+import { findingsOf, generateApp } from './v06Kit.ts';
 import { webhookApp, withoutDelivers } from './v06WebhooksKit.ts';
 
 const FIXTURES = new URL('./v06/lint/', import.meta.url).pathname;
@@ -24,7 +24,7 @@ const catalogOf = (files: Map<string, string>): Record<string, unknown> => {
 };
 
 // blueprint-test: R17-49.deliverable-set
-privateTest(
+Deno.test(
     'delivers on an event and in the domain list mark exactly those types; misplaced or unknown refuse',
     async () => {
         const app = await webhookApp(ESDB);
@@ -49,7 +49,7 @@ privateTest(
 );
 
 // blueprint-test: R17-49.no-delivers-same-app
-privateTest('a model without delivers generates the app it would without the webhooks part', async () => {
+Deno.test('a model without delivers generates the app it would without the webhooks part', async () => {
     const plain = await webhookApp(ESDB, { edit: withoutDelivers });
     assertEquals(plain.code, 0, plain.log.join('\n'));
     setPartsOverride(PARTS.filter((part) => part !== webhooksPart));
@@ -66,7 +66,7 @@ privateTest('a model without delivers generates the app it would without the web
 });
 
 // blueprint-test: R17-50.webhook-actors
-privateTest('webhook-actors makes and gates the doors; no door, anonymous or no auth.yaml refuse', async () => {
+Deno.test('webhook-actors makes and gates the doors; no door, anonymous or no auth.yaml refuse', async () => {
     const app = await webhookApp(ESDB);
     assert(app.files.get('src/http.ts')!.includes('webhookRoutes(app, WEBHOOK_ACTORS);'));
     assert(
@@ -103,7 +103,7 @@ privateTest('webhook-actors makes and gates the doors; no door, anonymous or no 
 });
 
 // blueprint-test: R17-65.catalog
-privateTest('the catalog lists the deliverable types with the data schema their envelope carries', async () => {
+Deno.test('the catalog lists the deliverable types with the data schema their envelope carries', async () => {
     const app = await webhookApp(ESDB);
     assertEquals(catalogOf(app.files).deliverable, [
         {
@@ -127,7 +127,7 @@ privateTest('the catalog lists the deliverable types with the data schema their 
 });
 
 // blueprint-test: R17-66.openapi-webhooks
-privateTest(
+Deno.test(
     'the OpenAPI webhooks object has one POST per deliverable type with the envelope and three headers',
     async () => {
         for (const target of [ESDB, 'nimbus-postgres'] as const) {
@@ -177,7 +177,7 @@ privateTest(
 );
 
 // blueprint-test: R17-61.delays
-privateTest('the wait before attempt n is the vector of webhook-delays.json', async () => {
+Deno.test('the wait before attempt n is the vector of webhook-delays.json', async () => {
     const vector = JSON.parse(await Deno.readTextFile(new URL('./v06/webhook-delays.json', import.meta.url)));
     const app = await webhookApp(ESDB);
     const waits = await askApp(

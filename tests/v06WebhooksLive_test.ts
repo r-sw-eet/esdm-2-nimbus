@@ -6,7 +6,6 @@ import type { TargetName } from './family.ts';
 import { type App, withApp } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { type Answer, bearer, call, claims, nowS, postJson, replaceWith, serve, signer } from './v04DoorsKit.ts';
-import { privateTest } from './v06Kit.ts';
 import { opensslHmac, receiver, until, webhookApp } from './v06WebhooksKit.ts';
 
 const key = await signer('EdDSA');
@@ -37,7 +36,7 @@ const webhookLive = (
     edit?: (text: string) => string,
 ): void => {
     for (const target of targets) {
-        privateTest(`${target}: ${name}`, async () => {
+        Deno.test(`${target}: ${name}`, async () => {
             const generated = await webhookApp(generatorTarget(target), { edit });
             assertEquals(generated.code, 0, generated.log.join('\n'));
             const pg = target === 'nimbus-esdb' ? await freshDatabase() : null;

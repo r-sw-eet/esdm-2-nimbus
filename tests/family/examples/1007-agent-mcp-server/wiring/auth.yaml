@@ -1,0 +1,11 @@
+# Tokens from an OIDC issuer (0011), which is also the authorization server an MCP client finds
+# through the app's protected resource metadata (1007 section 1b). In C4 the runner serves the
+# issuer (scenario key `issuer: runner`). claims.factor says which tokens show a second factor.
+auth:
+  issuer: ${AUTH_ISSUER}
+  audience: shop
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
+    factor: { amr: [mfa] }

@@ -1078,12 +1078,18 @@ function keepRaw(run: Run, step: Json, answer: Answer): void {
     });
 }
 
+/** A body as recorded: a PDF or ZIP that `pdf-text` or `zip` checks holds the time it was made, so only its type. */
+export const recordedBody = (step: Json, answer: Answer): Json =>
+    step.expect?.['pdf-text'] !== undefined || step.expect?.zip !== undefined
+        ? { contentType: answer.headers?.['content-type'] ?? null }
+        : answer.body;
+
 export async function runSteps(run: Run, steps: Json[], kind: 'step' | 'checkpoint' = 'step'): Promise<Record_[]> {
     const out: Record_[] = [];
     for (const step of steps) {
         await applyFlags(run, step);
         const { endpoint, answer } = await runOne(run, step);
-        const record = { endpoint, status: answer.status, body: answer.body };
+        const record = { endpoint, status: answer.status, body: recordedBody(step, answer) };
         out.push(kind === 'step' ? { step: step.name, ...record } : { checkpoint: step.name, ...record });
     }
     return out;
@@ -1446,6 +1452,9 @@ export const v05Run = (stack: Stack, file: Json, workDir: string, auth: AuthConf
     boots: 0,
 });
 
+/** Takes the production stack down with its volumes, those of the `ops` profile too. */
+const PROD_DOWN = ['--profile', 'ops', 'down', '-v', '--remove-orphans'];
+
 /**
  * `compose: prod` (step-keys-0.5 section 13): compose.prod.yaml alone, with throwaway secrets, APP_DOMAIN=localhost
  * and a local restic repository; requests go to https://localhost through the proxy, whose own CA the runner trusts.
@@ -1466,7 +1475,7 @@ async function runProd(
     const stackP: Stack = { project, file, env: prodEnv(await Deno.readTextFile(file), restic) };
     try {
         log(`${tname}: booting the production stack on https://localhost`);
-        await dc(stackP, ['down', '-v', '--remove-orphans']);
+        await dc(stackP, PROD_DOWN);
         const up = await dc(stackP, ['up', '-d', '--build', '--quiet-pull']);
         if (up.code !== 0) throw new Error(`${tname}: compose up: ${up.stderr.slice(-800)}`);
         const config = await dc(stackP, ['config', '--format', 'json']);
@@ -1502,7 +1511,7 @@ async function runProd(
         return { mine, misses: run.misses.length };
     } finally {
         if (!flags.has('--keep')) {
-            await dc(stackP, ['down', '-v', '--remove-orphans', '--rmi', 'local']);
+            await dc(stackP, [...PROD_DOWN, '--rmi', 'local']);
         }
     }
 }

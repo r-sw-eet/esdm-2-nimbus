@@ -1,0 +1,8 @@
+# Token config of 0004: the C4 runner signs its test tokens with this key.
+auth:
+  key: ${AUTH_PUBLIC_KEY}
+  audience: trials-test
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles

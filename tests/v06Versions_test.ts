@@ -2,7 +2,7 @@
 // file, the lint codes and byte identity for apps without a versions document.
 
 // The CLI first: the part modules load through it, as in the generator.
-import { findingsOf, generateApp, privateApp, privateExample, privateTest } from './v06Kit.ts';
+import { exampleApp, exampleSource, findingsOf, generateApp } from './v06Kit.ts';
 import { versionsTableTs } from '../src/adapter/nimbus/v06/versions.ts';
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { readSteps } from '../src/lint/v06/versionsPlan.ts';
@@ -21,7 +21,7 @@ type Case = {
 };
 
 const generated = async (target: string): Promise<{ app: string; files: Map<string, string> }> => {
-    const app = await privateApp('0018-model-versioning');
+    const app = await exampleApp('0018-model-versioning');
     const { code, files } = await generateApp(app, target);
     assertEquals(code, 0);
     return { app, files };
@@ -52,7 +52,7 @@ const vectorApp = async (app: Map<string, string>): Promise<string> => {
     return dir;
 };
 
-privateTest('steps rename, add, remove and convert as the independent vector says', async () => {
+Deno.test('steps rename, add, remove and convert as the independent vector says', async () => {
     // blueprint-test: R17-91.steps
     // blueprint-test: R17-94.upcast-failure
     // blueprint-test: R17-107.erased-into-convert
@@ -76,7 +76,7 @@ privateTest('steps rename, add, remove and convert as the independent vector say
     await Deno.remove(app, { recursive: true });
 });
 
-privateTest('every served older API version gets its own client contract', async () => {
+Deno.test('every served older API version gets its own client contract', async () => {
     // blueprint-test: R17-103.openapi-per-version
     const { app, files } = await generated('nimbus-eventsourcingdb');
     const current = JSON.parse(files.get('openapi.json')!);
@@ -98,10 +98,10 @@ privateTest('every served older API version gets its own client contract', async
     await Deno.remove(app, { recursive: true });
 });
 
-privateTest('the lock file keeps locked shapes and adds the current ones', async () => {
+Deno.test('the lock file keeps locked shapes and adds the current ones', async () => {
     // blueprint-test: R17-104.lock-file
     const locked = JSON.parse(
-        await Deno.readTextFile(`${privateExample('0018-model-versioning')}/model/versions.lock.json`),
+        await Deno.readTextFile(`${exampleSource('0018-model-versioning')}/model/versions.lock.json`),
     );
     const { app } = await generated('nimbus-postgres');
     const text = await Deno.readTextFile(`${app}/model/versions.lock.json`);
@@ -124,9 +124,9 @@ privateTest('the lock file keeps locked shapes and adds the current ones', async
     await Deno.remove(app, { recursive: true });
 });
 
-privateTest('a model without a versions document writes no lock file and no tables', async () => {
+Deno.test('a model without a versions document writes no lock file and no tables', async () => {
     // blueprint-test: R17-90.no-versions-no-change
-    const app = await privateApp('0011-host-platforms');
+    const app = await exampleApp('0011-host-platforms');
     const { code, files } = await generateApp(app, 'nimbus-postgres');
     assertEquals(code, 0);
     assert(!files.has('src/versionDoors.ts') && !files.has('openapi.v1.json'));

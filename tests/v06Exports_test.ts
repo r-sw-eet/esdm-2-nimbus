@@ -11,7 +11,7 @@ import {
     parseCsv,
     readCell,
 } from '../src/adapter/nimbus/runtime/cells.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
 
 interface Vector {
     cells: { value: unknown; type: CellType; cell: string; back: unknown }[];
@@ -41,7 +41,7 @@ const EXAMPLE = '0008-export-import';
 
 /** The example generated for a target; the folder is removed again. */
 const generated = async (target: string): Promise<Map<string, string>> => {
-    const app = await privateApp(EXAMPLE);
+    const app = await exampleApp(EXAMPLE);
     try {
         const out = await generateApp(app, target);
         assertEquals(out.code, 0, out.log.join('\n'));
@@ -51,7 +51,7 @@ const generated = async (target: string): Promise<Map<string, string>> => {
     }
 };
 
-privateTest(
+Deno.test(
     'an exportable query gets its door, the job routes, the runner and the file store on both targets',
     async () => {
         for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
@@ -77,7 +77,7 @@ privateTest(
     },
 );
 
-privateTest('the openapi document and the catalog name the export door and the job paths', async () => {
+Deno.test('the openapi document and the catalog name the export door and the job paths', async () => {
     const files = await generated('nimbus-eventsourcingdb');
     const doc = JSON.parse(files.get('openapi.json')!);
     const door = doc.paths['/companies/find-companies/export'].get;

@@ -1,0 +1,18 @@
+sender:
+  name: Directory
+  email: noreply@directory.example
+locale-from: event.locale
+default-locale: de
+locales:
+  de:
+    subject: "Willkommen, {{ event.name }}"
+    text: |
+      Hallo {{ event.name }},
+
+      Ihre Firma ist jetzt im Verzeichnis.
+  en:
+    subject: "Welcome, {{ event.name }}"
+    text: |
+      Hello {{ event.name }},
+
+      your company is now listed.

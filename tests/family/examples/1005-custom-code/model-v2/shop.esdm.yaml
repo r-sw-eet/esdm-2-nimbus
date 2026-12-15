@@ -1,0 +1,202 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  A shop with two pieces of bespoke code in its flow: a limit check on new orders that the model
+  cannot say in a rule, and the amount a charge takes, computed from the order. Both are custom code
+  stubs; the generated app calls them and stays the only writer of events. This second version adds
+  a coupon to new orders, which changes the signature of the order-limit stub.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: billing
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+  domain: shop
+  boundedContext: billing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    items: { type: integer }
+    total: { type: integer }
+  required: [id, items, total]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string }
+    items: { type: integer }
+    total: { type: integer }
+  required: [id, items, total]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+description: Places an order; the stub order-limit refuses orders above the shop's limit.
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/custom: order-limit
+    esdm-extensions.io/custom-errors: LIMIT_EXCEEDED
+data:
+  type: object
+  properties:
+    id: { type: string }
+    items: { type: integer, minimum: 1 }
+    total: { type: integer, minimum: 0 }
+    coupon: { type: string }
+  required: [id, items, total]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: charge
+scope:
+  domain: shop
+  boundedContext: billing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: charge
+data:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-charge
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: charge
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer, minimum: 0 }
+  required: [id, amount]
+publishes: [created]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: charge-on-placed
+description: When an order is placed, charge the amount the stub charge-amount computes.
+scope:
+  domain: shop
+deliveryGuarantee: at-most-once
+metadata:
+  annotations:
+    esdm-extensions.io/custom: charge-amount
+handles:
+  - boundedContext: billing
+    aggregate: order
+    event: placed
+emits:
+  - boundedContext: billing
+    aggregate: charge
+    command: create-charge
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+  domain: shop
+  boundedContext: billing
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    items: { type: integer }
+    total: { type: integer }
+  required: [id, items, total]
+projections:
+  - boundedContext: billing
+    aggregate: order
+    event: placed
+    rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders
+scope:
+  domain: shop
+  boundedContext: billing
+readModel: orders
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: charges
+scope:
+  domain: shop
+  boundedContext: billing
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+projections:
+  - boundedContext: billing
+    aggregate: charge
+    event: created
+    rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-charges
+scope:
+  domain: shop
+  boundedContext: billing
+readModel: charges
+result:
+  type: array
+  items:
+    type: object
