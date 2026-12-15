@@ -4,10 +4,12 @@ import { GeneratedProject } from '../adapter.ts';
 import { NimbusEventSourcingDbAdapter, runtimeFile, type SubscriptionKind } from './nimbusAdapter.ts';
 import { comparesPersonal, postgresBoundaryStore } from './boundaryEmitter.ts';
 import { denoRights } from './appEmitter.ts';
+import { v05On } from './parts.ts';
 import {
     APP_ROLE_PATH,
     APP_ROLE_VOLUME,
     needsPersonalStore,
+    needsSecretsKey,
     opsWithMigrate,
     OWNER_ROLE_SCRIPT,
     ownerRoleEnv,
@@ -145,7 +147,8 @@ export const legacyCursors: LegacyCursors = {
     /** `ops migrate` beside the other repair commands: the owner makes the schema (R15-35). */
     protected override emitOps(project: GeneratedProject, model: Model): void {
         super.emitOps(project, model);
-        project.add('src/ops.ts', opsWithMigrate(project.files().get('src/ops.ts')!));
+        const keyFree = needsPersonalStore(model) && (needsSecretsKey(model) || v05On());
+        project.add('src/ops.ts', opsWithMigrate(project.files().get('src/ops.ts')!, keyFree));
     }
 
     protected override roleScript(): string {

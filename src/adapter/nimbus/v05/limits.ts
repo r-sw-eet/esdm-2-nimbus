@@ -179,7 +179,6 @@ export const limitsPart: Part05 = {
             comment: 'Rate limit settings; default rate-limits.yaml in the app folder',
         },
         { name: 'RATE_LIMIT_STORE', value: 'memory', comment: 'Rate buckets: memory only, per API process' },
-        { name: 'FRAME_ANCESTORS', value: '', comment: 'Origins that may frame the app; empty denies framing' },
         ...(anyChallenge(model)
             ? [
                 {
@@ -194,7 +193,6 @@ export const limitsPart: Part05 = {
     composeEnv: (model) => [
         'RATE_LIMITS_FILE',
         'RATE_LIMIT_STORE',
-        'FRAME_ANCESTORS',
         ...(anyChallenge(model) ? ['CHALLENGE_HMAC_SECRET', 'CHALLENGE_COST'] : []),
     ],
     composeLocal: (model) => (anyChallenge(model) ? [['CHALLENGE_HMAC_SECRET', DEV_CHALLENGE_SECRET]] : []),

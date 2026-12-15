@@ -211,12 +211,17 @@ const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {`,
         ['    verify: opsVerify,\n', "    verify: opsVerify,\n    'rebuild-index': opsRebuildIndex,\n"],
     ].reduce((text, [from, to]) => patched(text, from, to), ops);
 
-/** `ops migrate` of the PostgreSQL target (R15-35): the schema made with the owner's credentials. */
-export const opsWithMigrate = (ops: string): string =>
+/**
+ * `ops migrate` of the PostgreSQL target (R15-35): the schema made with the owner's credentials. With `keyFree` it
+ * connects past the SECRETS_KEY check: migrate only changes the schema and gets no key (decision S1).
+ */
+export const opsWithMigrate = (ops: string, keyFree = false): string =>
     [
         [
             "import { initMongoDB } from './mongodb.ts';",
-            "import { migrateSchema } from './eventstore/db.ts';\nimport { initMongoDB } from './mongodb.ts';",
+            "import { migrateSchema } from './eventstore/db.ts';\n" +
+            (keyFree ? "import { connect as connectSchema } from './eventstore/raw.ts';\n" : '') +
+            "import { initMongoDB } from './mongodb.ts';",
         ],
         [
             "` + (verify === null ? '' : '\\n       ops verify');",
@@ -227,7 +232,7 @@ export const opsWithMigrate = (ops: string): string =>
             `// Run once per release before api and worker, as the owner of the schema; APP_DB_ROLE names the app's role.
 const opsMigrate = async (rest: string[]): Promise<never> => {
     if (rest.length !== 0) return usage();
-    connect();
+    ${keyFree ? 'connectSchema' : 'connect'}();
     return answer(0, await migrateSchema(process.env.APP_DB_ROLE || 'app'));
 };
 

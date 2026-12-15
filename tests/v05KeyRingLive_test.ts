@@ -35,6 +35,11 @@ const eventsOf = async (...ids) => (await events()).filter((e) => ids.some((id) 
 
 const ON_K1 = { model: KEY_RING_MODEL, env: { SECRETS_KEY: K1 } };
 const RING_K2_K1 = { model: KEY_RING_MODEL, env: { SECRETS_KEY: K2, SECRETS_KEYS_OLD: K1 } };
+// The forget list lies in the app's folder, under the temp folder; the verbs read and write only OPS_FILES_DIR.
+const ON_K1_FILES = {
+    model: KEY_RING_MODEL,
+    env: { SECRETS_KEY: K1, OPS_FILES_DIR: Deno.env.get('TMPDIR') || '/tmp' },
+};
 
 // blueprint-test: R16-22.rows-carry-key-id
 storesLive('a new encrypt row and a new lookup row carry the current key id; a hash row none', ON_K1, async (app) => {
@@ -334,7 +339,7 @@ return {
 // blueprint-test: R16-27.forget-list-roundtrip
 storesLive(
     'forgotten-import of the newest list erases a subject a restore brought back, and writes no event',
-    ON_K1,
+    ON_K1_FILES,
     async (app) => {
         const list = `${app.dir}/forgotten.json`;
         const before = await app.ask(`${PRELUDE}${SNAPSHOT}

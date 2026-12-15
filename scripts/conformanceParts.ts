@@ -289,6 +289,8 @@ export const withOpsFolder = (compose: Json, dir: string): Json => {
     for (const role of FLAG_ROLES.filter((r) => out.services?.[r] !== undefined)) {
         const service = out.services[role];
         service.volumes = [...(service.volumes ?? []), { type: 'bind', source: dir, target: '/c4-ops' }];
+        // The ops wrapper reads and writes files only inside OPS_FILES_DIR.
+        service.environment = { ...service.environment, OPS_FILES_DIR: '/c4-ops' };
     }
     return out;
 };

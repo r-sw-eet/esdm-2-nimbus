@@ -876,6 +876,8 @@ type AuthConfig = {
     issueKeyVar: string | null;
     logoutClientId: string | null;
     passkeyOrigin: string | null;
+    /** auth.yaml reads its key from AUTH_PUBLIC_KEY: the app does not boot without one, token or not. */
+    verifies?: boolean;
 };
 
 function authConfig(): AuthConfig {
@@ -896,6 +898,7 @@ function authConfig(): AuthConfig {
             issueKeyVar,
             logoutClientId: typeof auth.logout?.clientId === 'string' ? auth.logout.clientId : null,
             passkeyOrigin: Array.isArray(origins) && typeof origins[0] === 'string' ? origins[0] : null,
+            verifies: String(auth.key ?? '').includes('${AUTH_PUBLIC_KEY}'),
         };
     }
     return { audience: 'c4', claims: DEFAULT_CLAIMS, issueKeyVar: null, logoutClientId: null, passkeyOrigin: null };
@@ -1101,7 +1104,7 @@ async function main(): Promise<never> {
         const files = ['-f', `${stack}/compose.c4.json`];
         const auth = authConfig();
         const { issueKeyVar } = auth;
-        const key = usesTokens(scenario) || issueKeyVar !== null ? await tokenKey() : null;
+        const key = usesTokens(scenario) || issueKeyVar !== null || auth.verifies === true ? await tokenKey() : null;
         const issuer = scenario.issuer === 'runner' ? await issuerKey() : null;
         const uploadDir = `${appdir}/uploads`;
         const opsDir = `${appdir}/c4-ops`;

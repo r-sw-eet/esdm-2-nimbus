@@ -10,14 +10,18 @@ import { clientAddress } from './gate.ts';
 import { askMain, handleMain } from './mainIsolate.ts';
 import { challengeCheck, checkChallengeSettings } from './challenge.ts';
 import {
+    anyChallenge,
+    CHALLENGE_DOOR,
     checkRateStore,
     type Limit,
     limitOf,
     type LimitsModel,
     NO_SETTINGS,
+    RATE_WINDOWS,
     type RateKind,
     type RateSettings,
     readRateSettings,
+    takesChallenge,
 } from './rateSettings.ts';
 
 /** One bucket a request needs a token from: its key and its size, the tenant factor applied. */
@@ -181,6 +185,27 @@ export const rateCheck = async (c: Context, door: DoorMarks, caller: Caller): Pr
     c.header('Retry-After', String(answer.retryAfter));
     throw rateLimited(name, answer.retryAfter);
 };
+
+/** One door of the 1003 catalog: its limit and key as they apply, and whether it takes a challenge. */
+export interface CatalogDoor {
+    door: string;
+    limit: { count: number; window: string; burst: number; key: readonly RateKind[]; store: 'per process' } | null;
+    challenge: { replay: 'per process' } | null;
+}
+
+/** The `limits` of the 1003 catalog (R16-8, R16-18): every door of the app with the settings in force. */
+export const limitsCatalog = (): CatalogDoor[] =>
+    [...Object.keys(limits.doors), ...(anyChallenge(limits, settings) ? [CHALLENGE_DOOR] : [])].sort().map((door) => {
+        const limit = limitOf(door, limits, settings);
+        const window = Object.entries(RATE_WINDOWS).find(([, s]) => s === limit?.windowS)?.[0] ?? `${limit?.windowS}s`;
+        return {
+            door,
+            limit: limit === null
+                ? null
+                : { count: limit.count, window, burst: limit.burst, key: limit.key, store: 'per process' },
+            challenge: takesChallenge(door, limits, settings) ? { replay: 'per process' } : null,
+        };
+    });
 
 /** In src/hooks.ts: the limits of the app, the settings file, and the checks of R16-1. */
 export const installLimits = (model: LimitsModel): void => {

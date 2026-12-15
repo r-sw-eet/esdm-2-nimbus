@@ -1,6 +1,7 @@
 // The verbs of `ops` for the key ring and the forget list (R16-25, R16-27): `rekey`, `forgotten-export` and
 // `forgotten-import`. Like every verb they talk to the stores only, never to a running process.
 
+import { resolve, sep } from 'node:path';
 import { appends, ensurePersonalSchema, jsonb, read, type Sql, WRITE_DEADLINE_MS } from './db.ts';
 import { eraseSubjects, lookupText, rowsByKeyId, summed } from './personalStore.ts';
 import { currentKeyId, keyedHash, open, seal } from './secrets.ts';
@@ -192,14 +193,30 @@ export const importForgotten = async (list: readonly Forgotten[]): Promise<{ imp
 
 const badList = (message: string): Answer => ({ code: 1, body: { error: BAD_FORGET_LIST, message } });
 
+/** OPS_FILES_DIR default: the one folder the `ops` wrapper may read and write (decision S3). */
+export const OPS_FILES_DEFAULT = '/app/ops-files';
+
+/** A refusal when the file lies outside OPS_FILES_DIR, the only folder the wrapper grants; else null. */
+export const outsideOpsFiles = (
+    file: string,
+    dir = Deno.env.get('OPS_FILES_DIR') || OPS_FILES_DEFAULT,
+): Answer | null =>
+    resolve(file).startsWith(resolve(dir) + sep)
+        ? null
+        : badList(`the forget list ${file} is not inside OPS_FILES_DIR (${dir})`);
+
 export const opsForgottenExport = async (rest: string[]): Promise<Answer | null> => {
     if (rest.length !== 1) return null;
+    const outside = outsideOpsFiles(rest[0]);
+    if (outside !== null) return outside;
     await connected();
     return { code: 0, body: { exported: await exportForgotten(rest[0]) } };
 };
 
 export const opsForgottenImport = async (rest: string[]): Promise<Answer | null> => {
     if (rest.length !== 1) return null;
+    const outside = outsideOpsFiles(rest[0]);
+    if (outside !== null) return outside;
     let text: string;
     try {
         text = await Deno.readTextFile(rest[0]);

@@ -20,7 +20,7 @@ import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
 import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
 import { composeWithEnv } from './externalEmitter.ts';
 import { needsSystem } from './systemEmitter.ts';
-import { activeParts, type Part05, partLines, partList, v05On } from './parts.ts';
+import { activeParts, type EnvEntry, type Part05, partLines, partList, v05On } from './parts.ts';
 
 // ---- routers + bootstrap ----------------------------------------------
 
@@ -462,16 +462,15 @@ export function devHttpTs(model: Model | null = null): string {
     const indexes = personal &&
         model!.boundedContexts.some((c) => c.readModels.some((r) => customFieldsColumn(r) !== null));
     const clock = v05On();
+    const limits = activeParts().some((part) => part.moduleNames.includes('rateLimit'));
     return `import { type Context, Hono } from 'hono';
 import { ${personal ? 'chainOf, load, ' : ''}recent${
         personal ? ', sweepRetention, verify, verifySecret' : ''
     } } from '../eventstore/store.ts';
 ${indexes ? "import { CUSTOM_INDEXES } from '../names.ts';\n" : ''}${
         clock ? "import { advanceClock, clockStep } from '../shared/clock.ts';\n" : ''
-    }${
-        personal && hasSignIn(model!)
-            ? "import { ageSignIn } from '../shared/signInStore.ts';\n"
-            : ''
+    }${personal && hasSignIn(model!) ? "import { ageSignIn } from '../shared/signInStore.ts';\n" : ''}${
+        limits ? "import { limitsCatalog } from '../shared/rateLimit.ts';\n" : ''
     }import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
@@ -480,8 +479,12 @@ import { catalog } from './catalog.ts';
 // the domain API, never expose it in production.
 const httpDevRouter = new Hono();
 
-const devCatalog = (c: Context) => c.json(catalog);
-
+${
+        limits
+            ? "// R16-8, R16-18: each door's limit and key as they apply, with where buckets and used challenges live.\n" +
+                'const devCatalog = (c: Context) => c.json({ ...catalog, limits: limitsCatalog() });\n'
+            : 'const devCatalog = (c: Context) => c.json(catalog);\n'
+    }
 const devBpmn = (c: Context) => c.body(bpmnSource, 200, { 'Content-Type': 'application/xml' });
 
 // Newest 50 events, in the uniform 1003 row shape.
@@ -575,6 +578,13 @@ httpDevRouter.post('/_dev/verify-hashes', async (c) => {
 });
 `;
 
+/** R16-13, R16-14: the origins that may frame the app; empty denies framing. */
+export const FRAME_ANCESTORS_ENV: EnvEntry = {
+    name: 'FRAME_ANCESTORS',
+    value: '',
+    comment: 'Origins that may frame the app; empty denies framing',
+};
+
 export function emitBootstrap(
     adapter: NimbusEventSourcingDbAdapter,
     project: GeneratedProject,
@@ -584,14 +594,21 @@ export function emitBootstrap(
     const auth = authMode(model);
     const v05 = v05On() ? v05Parts(model) : undefined;
     const app: AppParts = { flags: hasFlags(model), uploads: hasUploads(model), system: needsSystem(model), v05 };
-    project.add('.env.example', envExample(adapter) + envLines(partList((part) => part.envNames?.(model))));
+    // Framing applies in every app with a 0.5 part (decision A6), so its variable does not hang on the limits part.
+    const framing: EnvEntry[] = v05 === undefined ? [] : [FRAME_ANCESTORS_ENV];
+    project.add(
+        '.env.example',
+        envExample(adapter) + envLines([...framing, ...partList((part) => part.envNames?.(model))]),
+    );
     project.add('.dockerignore', '.git/\n.env\n');
-    project.add('Dockerfile', dockerfile(auth !== null, app.uploads, v05?.dockerCopies ?? []));
+    const opsFiles = partList((part) => part.opsVerbs?.(model)).some((verb) => verb.usage.includes('<file>'));
+    project.add('Dockerfile', dockerfile(auth !== null, app.uploads, v05?.dockerCopies ?? [], opsFiles));
     project.add(
         'compose.yaml',
         composeWithEnv(composeYaml(adapter, appName, app), [
             ...authEnvNames(model),
             ...flagEnvNames(model),
+            ...framing.map((entry) => entry.name),
             ...partList((part) => part.composeEnv?.(model)),
         ]),
     );
@@ -1710,7 +1727,18 @@ export const denoRights = (uploads: boolean): string[] => [
     `--allow-write=${uploads ? '/app/files,' : ''}${HEARTBEAT_FILE}`,
 ];
 
-export function dockerfile(auth = false, uploads = false, copies: string[] = []): string {
+/** Where `ops` verbs that take a file read and write it (decision S3); the shell of the wrapper expands it. */
+export const OPS_FILES_DIR = '${OPS_FILES_DIR:-/app/ops-files}';
+
+/** The rights of the `ops` wrapper: those of the image, plus the folder of ops files when a verb takes a file. */
+export const opsRights = (uploads: boolean, opsFiles: boolean): string[] =>
+    denoRights(uploads).map((right) =>
+        opsFiles && (right.startsWith('--allow-read=') || right.startsWith('--allow-write='))
+            ? `${right},${OPS_FILES_DIR}`
+            : right
+    );
+
+export function dockerfile(auth = false, uploads = false, copies: string[] = [], opsFiles = false): string {
     const rights = denoRights(uploads);
     return `FROM ${DENO_IMAGE}
 
@@ -1721,9 +1749,15 @@ COPY src src
 ${auth ? 'COPY auth.yaml auth.yaml\n' : ''}${copies.map((file) => `COPY ${file} ${file}\n`).join('')}
 RUN deno cache --frozen src/main.ts src/worker.ts src/ops.ts
 # The repair CLI of 1001 M16: docker compose exec worker ops status
-RUN printf '%s\\n' '#!/bin/sh' 'exec deno run ${rights.join(' ')} --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\
+RUN printf '%s\\n' '#!/bin/sh' 'exec deno run ${
+        opsRights(uploads, opsFiles).join(' ')
+    } --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\
     && chmod +x /usr/local/bin/ops
 ${
+        opsFiles
+            ? '# The folder of ops files (OPS_FILES_DIR), such as the forget list of a backup.\nRUN mkdir -p /app/ops-files && chown deno:deno /app/ops-files\n'
+            : ''
+    }${
         uploads
             ? '# A new volume takes the owner of this folder, so the app can write its files.\nRUN mkdir -p /app/files && chown deno:deno /app/files\n'
             : ''
