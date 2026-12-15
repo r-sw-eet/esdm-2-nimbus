@@ -721,7 +721,7 @@ export const HOOKS_PATH = 'src/hooks.ts';
 const hooksTs = (install: { imports: string[]; lines: string[] }): string =>
     [
         '// The checks of the 0.5 parts: every isolate that serves HTTP imports this module before its routes.',
-        ...install.imports,
+        ...new Set(install.imports),
         '',
         ...install.lines,
         ...(install.lines.length > 0 ? [''] : []),
