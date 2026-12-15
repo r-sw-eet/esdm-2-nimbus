@@ -13,6 +13,7 @@ import {
     type Span,
     SpanKind as OtelSpanKind,
     trace,
+    type UpDownCounter,
 } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 
@@ -72,6 +73,61 @@ export const count = (metric: string, labels: Attributes = {}): void => {
         counters.set(metric, counter);
     }
     counter.add(1, labels);
+};
+
+/**
+ * R17-84: one 403 answer, counted where the answer is written, by the code it carries and its door: the door the
+ * answer names, else the last step of the route (a model name), never a value of the path.
+ */
+export const countRefused = (details: Record<string, unknown> | undefined, route: string): void => {
+    const last = route.split('/').pop() ?? '';
+    const door = typeof details?.door === 'string' ? details.door : /^[a-z][a-z0-9-]*$/.test(last) ? last : '-';
+    count('esdm_access_refused_total', { door, code: String(details?.errorCode ?? 'FORBIDDEN') });
+};
+
+const gauges = new Map<string, UpDownCounter>();
+
+/**
+ * Moves an up-down gauge of R17-83 by `delta`, such as `esdm_streams_open`: each isolate exports its own part, and
+ * the sum over the instances is the value. Made at its first move, as a counter is.
+ */
+export const adjust = (metric: string, delta: number, labels: Attributes = {}): void => {
+    let gauge = gauges.get(metric);
+    if (gauge === undefined) {
+        gauge = metrics.getMeter('esdm').createUpDownCounter(metric);
+        gauges.set(metric, gauge);
+    }
+    gauge.add(delta, labels);
+};
+
+/** R17-82: the HTTP span of the request held open past its answer until `end`. */
+export interface HeldSpan extends SpanHandle {
+    end(): void;
+}
+
+/**
+ * R17-82: holds the HTTP span the current request runs in. The framework ends it when the handler returns its
+ * Response; held, that end waits for `end`, so a stream's span lasts as long as its connection.
+ */
+export const holdSpan = (): HeldSpan => {
+    const open = trace.getActiveSpan();
+    if (open === undefined) return { set: () => {}, end: () => {} };
+    const ending = open.end.bind(open);
+    let asked = false;
+    let done = false;
+    open.end = (...given) => {
+        if (done) return ending(...given);
+        asked = true;
+    };
+    return {
+        set: (more) => void open.setAttributes(more),
+        end: () => {
+            if (done) return;
+            done = true;
+            open.end = ending;
+            if (asked) ending();
+        },
+    };
 };
 
 /** R17-86: the fields a log line gets inside a span (`trace_id`, `span_id`). */

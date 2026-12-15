@@ -253,15 +253,7 @@ export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
         const roles = caller.tenant === null ? [] : await hooks.roles(caller.subject!, caller.tenant);
         caller = { ...caller, roles: roles.map((r) => r.name) };
         const byActor = caller.actors.some((a) => door.actors!.includes(a));
-        // @v06 {
-        if (!byActor && !roles.some((r) => r.doors.includes(door.path))) {
-            count('esdm_access_refused_total', { door: door.name, code: 'FORBIDDEN' });
-            throw forbidden(door.name, [...door.actors]);
-        }
-        // @v06 }
-        // @v05only {
-        // if (!byActor && !roles.some((r) => r.doors.includes(door.path))) throw forbidden(door.name, [...door.actors]);
-        // @v05only }
+        if (!byActor && !roles.some((r) => r.doors.includes(door.path))) throw forbidden(door.name, [...door.actors]);
     }
     if (caller.realSubject !== null && door.refusesActingAs) throw actingAsRefused(door.name);
     if (door.needsConfirmed && !caller.confirmed) throw notConfirmed(door.name);

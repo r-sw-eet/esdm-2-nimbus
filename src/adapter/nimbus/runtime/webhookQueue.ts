@@ -21,6 +21,7 @@ import { clockNow } from '../shared/clock.ts';
 import { envelope } from '../shared/envelope.ts';
 import { currentVersion } from '../shared/upcast.ts';
 import { Misconfigured } from '../shared/errors.ts';
+import { count, span } from '../shared/telemetry.ts';
 import { pinnedPost, SendFailed } from '../shared/urlCheck.ts';
 
 // ---- the constants of 0015 ----
@@ -470,7 +471,8 @@ const delivered = (held: Claimed, head: Head): Promise<unknown> =>
             WHERE id = ${held.id} AND next_at = ${held.lease}::timestamptz`
     );
 
-const failedAttempt = async (held: Claimed, head: Head, reason: string, now: number): Promise<void> => {
+/** Writes a failed attempt; true when it halted the subscription. */
+const failedAttempt = async (held: Claimed, head: Head, reason: string, now: number): Promise<boolean> => {
     const attempt = held.failures + 1;
     const halts = attempt >= held.attempts;
     const error = `webhook ${held.id}: ${reason}`;
@@ -490,6 +492,7 @@ const failedAttempt = async (held: Claimed, head: Head, reason: string, now: num
                 head.deliveryId,
         });
     }
+    return halts && rows.length > 0;
 };
 
 /** Frees a held subscription without an attempt (its head row went meanwhile). */
@@ -502,33 +505,47 @@ const release = (held: Claimed): Promise<unknown> =>
 let testCaCerts: string[] | undefined;
 export const setWebhookCaCerts = (certs: string[] | undefined): void => void (testCaCerts = certs);
 
-/** One attempt of the head row of a held subscription (R17-60). */
+/** One attempt of the head row of a held subscription (R17-60), in its span `webhook.deliver` (R17-81). */
 const attemptHead = async (held: Claimed): Promise<void> => {
     const head = await headOf(held.id);
     if (head === null) return void await release(held);
     const attempt = held.failures + 1;
-    let reason: string | null = null;
-    try {
-        const secret = await secretOf(held.id, held.secretEnv);
-        // A secretEnv whose variable is gone signs nothing: the attempt fails without a call.
-        if (secret === null) throw new SendFailed('secret');
-        const status = await pinnedPost({
-            url: held.url,
-            headers: {
-                'Content-Type': head.contentType,
-                [held.signatureHeader]: await signature(secret, head.body),
-                'Idempotency-Key': head.deliveryId,
-                'Webhook-Attempt': String(attempt),
-            },
-            body: head.body,
-            ...(testCaCerts === undefined ? {} : { caCerts: testCaCerts }),
-        });
-        if (status < 200 || status > 299) reason = `HTTP ${status}`;
-    } catch (error) {
-        reason = error instanceof SendFailed ? error.reason : 'reset';
-    }
-    if (reason === null) await delivered(held, head);
-    else await failedAttempt(held, head, reason, clockNow());
+    const attributes = {
+        'http.request.method': 'POST',
+        'server.address': URL.canParse(held.url) ? new URL(held.url).hostname : '',
+        'esdm.attempt': attempt,
+        'esdm.delivery.id': head.deliveryId,
+    };
+    await span('webhook.deliver', 'client', attributes, async (open) => {
+        let reason: string | null = null;
+        try {
+            const secret = await secretOf(held.id, held.secretEnv);
+            // A secretEnv whose variable is gone signs nothing: the attempt fails without a call.
+            if (secret === null) throw new SendFailed('secret');
+            const status = await pinnedPost({
+                url: held.url,
+                headers: {
+                    'Content-Type': head.contentType,
+                    [held.signatureHeader]: await signature(secret, head.body),
+                    'Idempotency-Key': head.deliveryId,
+                    'Webhook-Attempt': String(attempt),
+                },
+                body: head.body,
+                ...(testCaCerts === undefined ? {} : { caCerts: testCaCerts }),
+            });
+            open.set({ 'http.response.status_code': status });
+            if (status < 200 || status > 299) reason = `HTTP ${status}`;
+        } catch (error) {
+            reason = error instanceof SendFailed ? error.reason : 'reset';
+        }
+        open.set({ 'esdm.outcome': reason === null ? 'sent' : 'failed' });
+        if (reason === null) {
+            await delivered(held, head);
+            return count('esdm_webhook_deliveries_total', { outcome: 'delivered' });
+        }
+        const halted = await failedAttempt(held, head, reason, clockNow());
+        count('esdm_webhook_deliveries_total', { outcome: halted ? 'halted' : 'failed' });
+    });
 };
 
 /** R17-186: halted past WEBHOOK_HALT_RETAIN_MS on the app clock is disabled, its rows removed. */

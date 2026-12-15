@@ -29,6 +29,17 @@ export const span = <T>(
 /** Counts one occurrence of a metric of R17-83 or R17-84, such as `esdm_sign_in_total`; the no-op counts nothing. */
 export const count = (_metric: string, _labels: Attributes = {}): void => {};
 
+/** Moves an up-down gauge of R17-83 by `delta`, such as `esdm_streams_open`; the no-op moves nothing. */
+export const adjust = (_metric: string, _delta: number, _labels: Attributes = {}): void => {};
+
+/** R17-82: the HTTP span of the request held open past its answer until `end`; the no-op holds nothing. */
+export interface HeldSpan extends SpanHandle {
+    end(): void;
+}
+
+/** R17-82: holds the HTTP span the current request runs in, so a stream's span ends with its connection. */
+export const holdSpan = (): HeldSpan => ({ set: () => {}, end: () => {} });
+
 /** R17-86: the fields a log line gets inside a span (`trace_id`, `span_id`); the no-op adds none. */
 export const logFields = (): Record<string, string> => ({});
 

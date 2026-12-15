@@ -20,6 +20,7 @@ import {
     streamSource,
     streamType,
 } from './streamHub.ts';
+import { adjust, count, type HeldSpan, holdSpan } from './telemetry.ts';
 import { decodeJwt } from './token.ts';
 
 /** The door name of rate limits (R16-5) and custom roles. */
@@ -30,6 +31,8 @@ const PARAMETERS = new Set(['types', 'subject', 'after']);
 const TOKEN_TICK_MS = 1_000;
 
 type End = 'token' | 'shutdown' | 'slow';
+/** R17-82: why a stream ended, on its HTTP span; `client` is a client that left. */
+type Ended = End | 'client';
 
 const spec = (actors: readonly string[] | null): DoorSpec => ({
     name: STREAM_DOOR,
@@ -168,6 +171,7 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
             errorCode: 'BUSY',
         }, 503);
     }
+    adjust('esdm_streams_open', 1);
 
     const encoder = new TextEncoder();
     const token = tokenCheck(bearer(c));
@@ -179,6 +183,8 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
     let chain = Promise.resolve();
     let keepAlive: ReturnType<typeof setTimeout> | undefined;
     let warned = false;
+    let sent = 0;
+    let held: HeldSpan | null = null;
     const pending: StreamItem[] = [];
     const visible = visibleTo(request, caller, (text) => {
         if (warned) return;
@@ -186,33 +192,39 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
         getLogger().warn({ category: 'Stream', message: text });
     });
 
-    const finish = () => {
+    const finish = (reason: Ended = 'client') => {
         if (closed) return;
         closed = true;
         clearTimeout(keepAlive);
         clearInterval(ticker);
         unlisten();
         replayAbort.abort();
-        c.req.raw.signal.removeEventListener('abort', finish);
+        c.req.raw.signal.removeEventListener('abort', left);
         closeStream(key).catch(() => {});
+        adjust('esdm_streams_open', -1);
+        held?.set({ 'esdm.stream.sent': sent, 'esdm.stream.end': reason });
+        held?.end();
         try {
             controller.close();
         } catch { /* the client closed it */ }
     };
-    const write = (text: string) => {
-        if (closed) return;
+    const left = () => finish('client');
+    const write = (text: string): boolean => {
+        if (closed) return false;
         try {
             controller.enqueue(encoder.encode(text));
         } catch {
-            return finish();
+            finish();
+            return false;
         }
         clearTimeout(keepAlive);
         keepAlive = setTimeout(beat, STREAM_KEEPALIVE_MS);
+        return true;
     };
     const end = (reason: End) => {
         if (closed) return;
         write(message({ event: 'end', data: JSON.stringify({ reason }) }));
-        finish();
+        finish(reason);
     };
     // R17-70, R17-74: the comment after a quiet while, and the token checked with it.
     const beat = () => {
@@ -239,17 +251,20 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
             if (closed) return;
             if (!await token.alive()) return end('token');
             const reserved = streamType(item.type);
-            write(
+            const written = write(
                 reserved === undefined
                     ? message({ id: item.id ?? undefined, data: item.data })
                     : message({ event: reserved.event, data: item.data }),
             );
+            if (!written) return;
+            sent++;
+            count('esdm_stream_events_total');
         });
     };
     const stream = new ReadableStream<Uint8Array>({
         start: (given) => void (controller = given),
         // R17-75: a client that leaves ends the stream; nothing is stored or counted.
-        cancel: () => finish(),
+        cancel: () => finish('client'),
     }, new CountQueuingStrategy({ highWaterMark: 1 }));
     const ticker = setInterval(() => {
         if (token.expired()) end('token');
@@ -262,7 +277,7 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
         },
         end,
     });
-    c.req.raw.signal.addEventListener('abort', finish);
+    c.req.raw.signal.addEventListener('abort', left);
 
     try {
         // Registered before the head is read: a live event after the head is never missed.
@@ -290,12 +305,14 @@ const open = async (c: Context, actors: readonly string[] | null): Promise<Respo
         })().catch((error) => {
             if (closed) return;
             getLogger().warn({ category: 'Stream', message: `a stream could not replay: ${(error as Error).message}` });
-            finish();
+            finish('shutdown');
         });
     } catch (error) {
         finish();
         throw error;
     }
+    // R17-82: the HTTP span ends with the connection, not with this answer.
+    if (!closed) held = holdSpan();
     return new Response(stream, {
         status: 200,
         headers: {

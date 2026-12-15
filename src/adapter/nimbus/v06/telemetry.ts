@@ -7,6 +7,7 @@ import { hasSignIn, hasUploads } from '../doorEmitter.ts';
 import type { Part05 } from '../parts.ts';
 import { q } from '../quote.ts';
 import { usesLimits } from '../v05/limits.ts';
+import { usesStream } from '../../../lint/v06/stream.ts';
 import { usesWebhooks } from './webhooks.ts';
 
 export const TELEMETRY_PATH = 'src/shared/telemetry.ts';
@@ -15,6 +16,7 @@ export const ALERTS_PATH = 'alerts/security.yaml';
 const OTEL_PATH = 'src/otel.ts';
 const ENV_EXAMPLE_PATH = '.env.example';
 const ENGINE_PATH = 'src/process/engine.ts';
+const HTTP_PATH = 'src/http.ts';
 const COMPOSE_PATHS = ['compose.yaml', 'compose.override.yaml', 'compose.prod.yaml'];
 
 /** Section C of the draft: the thresholds of the alert file, written as numbers (R17-88, decision I22). */
@@ -68,7 +70,18 @@ export const metricsOf = (model: Model): Metric[] => {
         ...(model.wiring.outbound.size > 0
             ? [metric('esdm_outbound_total', 'counter', '`system`, `capability`, `outcome`', 'each outbound attempt')]
             : []),
-        ...(webhooks ? [metric('esdm_webhook_pending', 'gauge', 'none', 'the deliveries waiting')] : []),
+        ...(webhooks
+            ? [
+                metric('esdm_webhook_deliveries_total', 'counter', '`outcome`', 'each delivery attempt'),
+                metric('esdm_webhook_pending', 'gauge', 'none', 'the deliveries waiting'),
+            ]
+            : []),
+        ...(usesStream(model)
+            ? [
+                metric('esdm_streams_open', 'gauge', 'none', 'the streams open now'),
+                metric('esdm_stream_events_total', 'counter', 'none', 'each message a stream sent'),
+            ]
+            : []),
         ...(signIn
             ? [
                 metric('esdm_sign_in_total', 'counter', '`outcome`', 'each answer of `auth/sign-in`'),
@@ -322,6 +335,20 @@ export const spannedEngine = (text: string): string =>
         ],
     ].reduce((out, [from, to]) => patch(ENGINE_PATH, out, from, to), text);
 
+/** R17-84: every 403 the app answers is counted once, where the answer is written, with the code it carries. */
+export const countedRefusals = (text: string): string =>
+    [
+        [
+            "import { healthReport } from './shared/health.ts';\n",
+            "import { healthReport } from './shared/health.ts';\nimport { countRefused } from './shared/telemetry.ts';\n",
+        ],
+        [
+            '        error.details = { errorCode: error.name, ...error.details };\n    }\n',
+            '        error.details = { errorCode: error.name, ...error.details };\n    }\n' +
+            '    if (error instanceof Exception && error.statusCode === 403) countRefused(error.details, c.req.routePath);\n',
+        ],
+    ].reduce((out, [from, to]) => patch(HTTP_PATH, out, from, to), text);
+
 const readme = (model: Model): string =>
     [
         '## Telemetry',
@@ -359,6 +386,7 @@ export const telemetryPart: Part05 = {
     readme,
     finish: (_model, files) => [
         [OTEL_PATH, signalsOtel(files.get(OTEL_PATH)!)],
+        [HTTP_PATH, countedRefusals(files.get(HTTP_PATH)!)],
         [
             ENV_EXAMPLE_PATH,
             patch(
