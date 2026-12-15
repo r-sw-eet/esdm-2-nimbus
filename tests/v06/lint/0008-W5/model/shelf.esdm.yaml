@@ -1,0 +1,110 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shelf
+description: A shelf of items that a clerk lists and exports.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: desk
+scope:
+  domain: shelf
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+description: Adds items and exports them.
+scope:
+  domain: shelf
+  boundedContext: desk
+type: human
+responsibilities:
+  - add and export items
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: item
+scope:
+  domain: shelf
+  boundedContext: desk
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: added
+scope:
+  domain: shelf
+  boundedContext: desk
+  aggregate: item
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+    phone: { type: string, x-data-class: none }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-item
+scope:
+  domain: shelf
+  boundedContext: desk
+  aggregate: item
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: clerk
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+    phone: { type: string, x-data-class: none }
+  required: [id, name]
+actors: [clerk]
+publishes: [added]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: items
+scope:
+  domain: shelf
+  boundedContext: desk
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    phone: { type: string }
+  required: [id, name]
+projections:
+  - boundedContext: desk
+    aggregate: item
+    event: added
+    rule: Insert a row with the id, the name and the phone.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-items
+scope:
+  domain: shelf
+  boundedContext: desk
+readModel: items
+metadata:
+  annotations:
+    esdm-extensions.io/export: csv
+result:
+  type: array
+  items:
+    type: object

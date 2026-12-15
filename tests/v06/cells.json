@@ -1,0 +1,363 @@
+{
+    "about": "R17-116, R17-131: the cell table both ways, CSV lines and the reader; computed with Python csv and json",
+    "cells": [
+        {
+            "value": null,
+            "type": "string",
+            "cell": "",
+            "back": null
+        },
+        {
+            "value": "Firma 1",
+            "type": "string",
+            "cell": "Firma 1",
+            "back": "Firma 1"
+        },
+        {
+            "value": "=Acme Fräsen",
+            "type": "string",
+            "cell": "'=Acme Fräsen",
+            "back": "=Acme Fräsen"
+        },
+        {
+            "value": "=1+1",
+            "type": "string",
+            "cell": "'=1+1",
+            "back": "=1+1"
+        },
+        {
+            "value": "+49 5550",
+            "type": "string",
+            "cell": "'+49 5550",
+            "back": "+49 5550"
+        },
+        {
+            "value": "-5",
+            "type": "string",
+            "cell": "'-5",
+            "back": "-5"
+        },
+        {
+            "value": "@home",
+            "type": "string",
+            "cell": "'@home",
+            "back": "@home"
+        },
+        {
+            "value": "\tindent",
+            "type": "string",
+            "cell": "'\tindent",
+            "back": "\tindent"
+        },
+        {
+            "value": "\rcarriage",
+            "type": "string",
+            "cell": "'\rcarriage",
+            "back": "\rcarriage"
+        },
+        {
+            "value": "'quoted",
+            "type": "string",
+            "cell": "'quoted",
+            "back": "'quoted"
+        },
+        {
+            "value": "'=already",
+            "type": "string",
+            "cell": "'=already",
+            "back": "=already"
+        },
+        {
+            "value": "a,b",
+            "type": "string",
+            "cell": "a,b",
+            "back": "a,b"
+        },
+        {
+            "value": "say \"hi\"",
+            "type": "string",
+            "cell": "say \"hi\"",
+            "back": "say \"hi\""
+        },
+        {
+            "value": "two\nlines",
+            "type": "string",
+            "cell": "two\nlines",
+            "back": "two\nlines"
+        },
+        {
+            "value": 12.5,
+            "type": "number",
+            "cell": "12.5",
+            "back": 12.5
+        },
+        {
+            "value": -5,
+            "type": "integer",
+            "cell": "-5",
+            "back": -5
+        },
+        {
+            "value": 0,
+            "type": "integer",
+            "cell": "0",
+            "back": 0
+        },
+        {
+            "value": 1e+21,
+            "type": "number",
+            "cell": "1e+21",
+            "back": 1e+21
+        },
+        {
+            "value": 0.1,
+            "type": "number",
+            "cell": "0.1",
+            "back": 0.1
+        },
+        {
+            "value": true,
+            "type": "boolean",
+            "cell": "true",
+            "back": true
+        },
+        {
+            "value": false,
+            "type": "boolean",
+            "cell": "false",
+            "back": false
+        },
+        {
+            "value": "2026-11-02",
+            "type": "string",
+            "cell": "2026-11-02",
+            "back": "2026-11-02"
+        },
+        {
+            "value": "2026-11-02T10:00:00Z",
+            "type": "string",
+            "cell": "2026-11-02T10:00:00Z",
+            "back": "2026-11-02T10:00:00Z"
+        },
+        {
+            "value": [
+                "a",
+                "b"
+            ],
+            "type": "array",
+            "cell": "[\"a\",\"b\"]",
+            "back": [
+                "a",
+                "b"
+            ]
+        },
+        {
+            "value": {
+                "k": 1,
+                "x": [
+                    true,
+                    null
+                ]
+            },
+            "type": "object",
+            "cell": "{\"k\":1,\"x\":[true,null]}",
+            "back": {
+                "k": 1,
+                "x": [
+                    true,
+                    null
+                ]
+            }
+        },
+        {
+            "value": "Ünïcödé ß",
+            "type": "string",
+            "cell": "Ünïcödé ß",
+            "back": "Ünïcödé ß"
+        }
+    ],
+    "reads": [
+        {
+            "cell": "'=1+1",
+            "type": "string",
+            "value": "=1+1"
+        },
+        {
+            "cell": "'abc",
+            "type": "string",
+            "value": "'abc"
+        },
+        {
+            "cell": "''=x",
+            "type": "string",
+            "value": "''=x"
+        },
+        {
+            "cell": "",
+            "type": "integer",
+            "value": null
+        },
+        {
+            "cell": "-0",
+            "type": "integer",
+            "value": 0
+        },
+        {
+            "cell": "3",
+            "type": "number",
+            "value": 3
+        },
+        {
+            "cell": "2.50",
+            "type": "number",
+            "value": 2.5
+        },
+        {
+            "cell": "true",
+            "type": "boolean",
+            "value": true
+        },
+        {
+            "cell": "[\"x\",1]",
+            "type": "array",
+            "value": [
+                "x",
+                1
+            ]
+        }
+    ],
+    "refusals": [
+        {
+            "cell": "12,5",
+            "type": "number"
+        },
+        {
+            "cell": "1.0",
+            "type": "integer"
+        },
+        {
+            "cell": "yes",
+            "type": "boolean"
+        },
+        {
+            "cell": "{\"a\":1}",
+            "type": "array"
+        },
+        {
+            "cell": "[1]",
+            "type": "object"
+        },
+        {
+            "cell": "01",
+            "type": "integer"
+        },
+        {
+            "cell": "9007199254740993",
+            "type": "integer"
+        }
+    ],
+    "lines": [
+        {
+            "cells": [
+                "id",
+                "Firma",
+                "Ort"
+            ],
+            "delimiter": ",",
+            "line": "id,Firma,Ort"
+        },
+        {
+            "cells": [
+                "'=Acme",
+                "a,b",
+                "say \"hi\""
+            ],
+            "delimiter": ",",
+            "line": "'=Acme,\"a,b\",\"say \"\"hi\"\"\""
+        },
+        {
+            "cells": [
+                "a;b",
+                "c,d",
+                ""
+            ],
+            "delimiter": ";",
+            "line": "\"a;b\";c,d;"
+        },
+        {
+            "cells": [
+                "two\nlines",
+                "cr\rhere",
+                "x"
+            ],
+            "delimiter": ",",
+            "line": "\"two\nlines\",\"cr\rhere\",x"
+        }
+    ],
+    "parses": [
+        {
+            "text": "Nr,Firma\r\nA-1,\"Acme, Inc.\"\r\nA-2,\"say \"\"hi\"\"\"\r\n",
+            "delimiter": ",",
+            "records": [
+                [
+                    "Nr",
+                    "Firma"
+                ],
+                [
+                    "A-1",
+                    "Acme, Inc."
+                ],
+                [
+                    "A-2",
+                    "say \"hi\""
+                ]
+            ]
+        },
+        {
+            "text": "﻿Nr;Firma\nA-1;x\nA-2;\"two\nlines\"\n",
+            "delimiter": ";",
+            "records": [
+                [
+                    "Nr",
+                    "Firma"
+                ],
+                [
+                    "A-1",
+                    "x"
+                ],
+                [
+                    "A-2",
+                    "two\nlines"
+                ]
+            ]
+        },
+        {
+            "text": "a,b\r\n1,\r\n,2",
+            "delimiter": ",",
+            "records": [
+                [
+                    "a",
+                    "b"
+                ],
+                [
+                    "1",
+                    ""
+                ],
+                [
+                    "",
+                    "2"
+                ]
+            ]
+        },
+        {
+            "text": "\"=1+1\",'=1+1\r\n",
+            "delimiter": ",",
+            "records": [
+                [
+                    "=1+1",
+                    "'=1+1"
+                ]
+            ]
+        }
+    ]
+}

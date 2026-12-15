@@ -1,6 +1,7 @@
 import { type FeelNode, readFeel } from '../../feel/feel.ts';
 import { CALLER, objectOf } from '../../lint/accessRules.ts';
 import type { ConstraintPlan, Operand, QueryPlan, SearchPlan, Selector } from '../../model/queryPlan.ts';
+import { ANNOTATION } from '../../model/marks.ts';
 import type { Query, ReadModel } from '../../model/types.ts';
 import { camel, snake, studly } from '../../support/str.ts';
 import { compileFeel, FEEL_OPERATORS, FEEL_PATH, feelImport, type Scope } from './feelTs.ts';
@@ -120,6 +121,8 @@ export const ROW_HELPERS = ['rowAmong', 'rowCompare', 'rowHolds', 'rowKnown', 'r
 export const PERSONAL_PATH = 'src/shared/personal.ts';
 export const CUSTOM_FIELDS_PATH = 'src/shared/customFields.ts';
 export const SELECT_ORDER_PATH = 'src/shared/selectOrder.ts';
+export const EXPORT_DOOR_PATH = 'src/shared/exportDoor.ts';
+const CUSTOM_DEFINITIONS_PATH = 'src/system/customFieldDefs.ts';
 
 const CALLER_SCOPE: Scope = (name) => name === 'caller' ? 'caller' : undefined;
 const FLIPPED: Record<string, string> = { '=': '=', '!=': '!=', '<': '>', '<=': '>=', '>': '<', '>=': '<=' };
@@ -493,8 +496,119 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
         lines.push('    }');
     }
     lines.push('};');
+    if (exported(query) && plan.list && !search) {
+        const exportLines = exportSourceLines(ctx, {
+            fn,
+            key,
+            rows,
+            personal: personal !== null,
+            custom,
+            own,
+            constraintsOf,
+        });
+        lines.splice(lines.indexOf(''), 0, ...exportLines.imports);
+        lines.push('', ...exportLines.body);
+    }
 
     return lines;
+};
+
+/** Whether a query has `esdm-extensions.io/export` (0008 export amendment). */
+export const exported = (query: Query): boolean => (query.annotations[ANNOTATION.export] ?? '').trim() !== '';
+
+/**
+ * R17-114, R17-117: what the export door of a list query reads, the filter and the order of the paged answer with
+ * the same parameters, row rule and joins. Emitted only for a query with `export`, so other modules keep their bytes.
+ */
+const exportSourceLines = (
+    ctx: QueryEmitContext,
+    q: {
+        fn: string;
+        key: string;
+        rows: string | null;
+        personal: boolean;
+        custom: { table: string; record: string } | null;
+        own: boolean;
+        constraintsOf: string;
+    },
+): { imports: string[]; body: string[] } => {
+    const { plan } = ctx;
+    const collConst = snake(ctx.readModel.name).toUpperCase() + '_COLLECTION';
+    const imports = [
+        "import type { ExportRead } from '" + relImport(ctx.file, EXPORT_DOOR_PATH) + "';",
+        ...(hasExtras(ctx.extras)
+            ? []
+            : ["import type { RowCaller } from '" + relImport(ctx.file, ROW_RULES_PATH) + "';"]),
+        ...(q.custom === null
+            ? []
+            : ["import { readDefinitions } from '" + relImport(ctx.file, CUSTOM_DEFINITIONS_PATH) + "';"]),
+    ];
+    const lines = [
+        '/** R17-114, R17-117: the export reads the filter and the order of a page, every row, by keyset. */',
+        'export const ' + q.fn +
+        'Export = async (raw: [string, string][], caller: RowCaller): Promise<ExportRead> => {',
+        '    let p: Params;',
+    ];
+    if (q.custom !== null) lines.push('    let custom: CustomRequest;');
+    lines.push('    try {');
+    if (q.custom !== null) {
+        lines.push('        custom = await customRequest(QUERY, CUSTOM, raw, caller.tenant);');
+        lines.push('        if (custom.sort !== null) {');
+        lines.push(
+            "            throw new QueryRefusal('an export does not sort by a custom field', { errorCode: 'INVALID_PARAMETER', query: QUERY, parameter: 'sort' });",
+        );
+        lines.push('        }');
+        lines.push('        if (custom.asked !== null) {');
+        lines.push(
+            "            throw new QueryRefusal('an export counts no facets', { errorCode: 'INVALID_PARAMETER', query: QUERY, parameter: 'facets' });",
+        );
+        lines.push('        }');
+        lines.push('        p = parseParams(QUERY, PARAMS, custom.rest);');
+    } else {
+        lines.push('        p = parseParams(QUERY, PARAMS, raw);');
+    }
+    lines.push('    } catch (error) {');
+    lines.push('        throw invalid(error);');
+    lines.push('    }');
+    if (q.rows !== null) lines.push('    const rows = ROWS(caller);');
+    if (q.own) {
+        const parts = ['...CONSTRAINTS'];
+        if (q.rows !== null) parts.push('rowConstraint(rows)');
+        if (q.custom !== null) parts.push('...custom.constraints');
+        lines.push('    const constraints: Constraint[] = [' + parts.join(', ') + '];');
+    }
+    lines.push("    const env = getEnv({ variables: ['MONGO_DB'] });");
+    lines.push(
+        '    const collection = await getMongoConnectionManager().getCollection(env.MONGO_DB, ' + collConst + '.name);',
+    );
+    if (plan.keyLookup !== null) {
+        const param = camel(plan.keyLookup);
+        const byKey = 'p.' + param + ' === undefined ? {} : { ' + q.key + ': p.' + param + ' }';
+        lines.push('    const filter = ' + (q.rows === null ? byKey : '{ $and: [' + byKey + ', rows] }') + ';');
+    } else {
+        lines.push('    const filter = mongoFilter(' + q.constraintsOf + ', p);');
+    }
+    lines.push('    return {');
+    lines.push("        collection: collection as unknown as ExportRead['collection'],");
+    lines.push('        filter,');
+    lines.push("        order: mongoSort(SORTS[String(p.sort ?? '')] ?? [], " + "'" + q.key + "'),");
+    lines.push('        columns: COLUMNS,');
+    lines.push('        toRow,');
+    lines.push(
+        '        join: ' +
+            (q.personal ? '(items) => joinPersonal(items, PERSONAL),' : '(items) => Promise.resolve(items),'),
+    );
+    if (q.custom !== null && q.personal) {
+        lines.push('        custom: PERSONAL.customFields === null ? null : {');
+        lines.push('            column: PERSONAL.customFields,');
+        lines.push('            names: (await readDefinitions(caller.tenant, CUSTOM.record)).map((d) => d.name),');
+        lines.push('        },');
+    } else {
+        lines.push('        custom: null,');
+    }
+    lines.push('    };');
+    lines.push('};');
+    return { imports, body: lines };
 };
 
 // Raised when the sort copy, the word rule or the stemmer gives other values for the same text.

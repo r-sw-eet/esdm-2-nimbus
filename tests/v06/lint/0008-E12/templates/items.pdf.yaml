@@ -1,0 +1,7 @@
+locales:
+  en:
+    header: "As of {{ now }}, {{ total + }} items"
+table:
+  - { title: { en: Name }, from: row.name }
+fields:
+  - { title: { en: Name }, from: row.nope( }
