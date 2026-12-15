@@ -458,7 +458,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         return `// Cursors of an earlier release, read once at boot and carried over to the ids of 1001 section 4.
 
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import type { LegacyCursors } from '../shared/cursor.ts';
 
 const cursors = async () => {

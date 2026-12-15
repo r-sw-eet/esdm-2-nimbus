@@ -2,7 +2,7 @@
 
 import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { lookup } from 'node:dns/promises';
 import process from 'node:process';
 import { prepare as prepareEventStore, probe as probeEventStore } from '../eventstore/store.ts';

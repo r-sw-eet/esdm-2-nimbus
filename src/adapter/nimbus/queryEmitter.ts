@@ -314,7 +314,7 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     const lines = [
         "import { InvalidInputException, querySchema } from '@nimbus-cqrs/core';",
         "import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';",
-        "import { getEnv } from '@nimbus-cqrs/utils';",
+        "import { getEnv } from '@nimbus-cqrs/core';",
         "import { z } from 'zod';",
         ...(!search ? ["import { page as pageOf } from '" + relImport(ctx.file, ROWS_PATH) + "';"] : []),
         'import { ' + collConst + " } from '" + relImport(ctx.file, ctx.collectionFile) + "';",
@@ -657,7 +657,7 @@ export const hiddenModule = (
     const lines = [
         "import { getLogger } from '@nimbus-cqrs/core';",
         "import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';",
-        "import { getEnv } from '@nimbus-cqrs/utils';",
+        "import { getEnv } from '@nimbus-cqrs/core';",
         'import { ' + imports.join(', ') + " } from '" + relImport(file, RUNTIME_PATH) + "';",
         "import { type DerivedMarks, type UpgradeRows, upgradeRows } from '" + relImport(file, 'src/shared/rows.ts') +
         "';",

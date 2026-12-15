@@ -273,7 +273,11 @@ Deno.test(`every runtime module reads as its ${REFERENCE} bytes with 0.6 off`, a
         const old = new TextDecoder().decode(await git(['show', `${REFERENCE}:${path}`]));
         const now = await Deno.readTextFile(RUNTIME + path.slice('src/adapter/nimbus/runtime/'.length));
         for (const on05 of [true, false]) {
-            assertEquals(hooked(now, on05, false), hooked(old, on05), `${path} with 0.5 ${on05 ? 'on' : 'off'}`);
+            assertEquals(
+                beforeLibrary3(path, hooked(now, on05, false)),
+                hooked(old, on05),
+                `${path} with 0.5 ${on05 ? 'on' : 'off'}`,
+            );
         }
         compared++;
     }

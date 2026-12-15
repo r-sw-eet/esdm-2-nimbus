@@ -4,7 +4,7 @@
 import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { InvalidInputException } from '@nimbus-cqrs/core'; // @v05
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { ulid } from '@std/ulid';
 import { newId } from './reaction.ts';
 import type { Context } from 'hono';

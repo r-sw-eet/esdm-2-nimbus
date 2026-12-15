@@ -5,7 +5,7 @@ import { createEvent, type Event, Exception, getLogger, InvalidInputException } 
 import { getCorrelationId } from '@nimbus-cqrs/hono';
 import type { Hono } from 'hono';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { head, load, type StoreEvent, storeEventToNimbusEvent } from '../eventstore/store.ts';
 import { type Caller, callerMeta } from '../shared/caller.ts';
 import { ensure } from '../shared/cursor.ts';

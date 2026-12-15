@@ -4,7 +4,7 @@
 
 import { type Command, createCommand, createQuery, getLogger, getRouter, type Query } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { ANONYMOUS, type Caller } from './caller.ts';
 import { clockNow } from './clock.ts';
 import { nextDue, parseSchedule } from './cron.ts';

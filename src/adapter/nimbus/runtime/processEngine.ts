@@ -3,7 +3,7 @@
 
 import { createCommand, getLogger, getRouter } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import {
     COMMIT_RACES,
     commitDocument,

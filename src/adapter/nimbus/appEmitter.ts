@@ -1113,7 +1113,7 @@ export const stopHttpWorkers = (workers: Worker[]): Promise<unknown> =>
  */
 export function readinessTs(): string {
     return `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { DERIVED_FIELDS, SUBSCRIPTION_IDS } from './names.ts';
 
 const scope = globalThis as unknown as {
@@ -1379,7 +1379,7 @@ app.use(async (c: Context, next: Next) => {
 `;
     return `${hooksImport}import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { CORRELATION_ID_KEY, getCorrelationId, handleError, logger } from '@nimbus-cqrs/hono';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { trace } from '@opentelemetry/api';
 import { ulid } from '@std/ulid';
 import { type Context, Hono, type Next } from 'hono';
@@ -1680,7 +1680,7 @@ export function mongoTs(adapter: NimbusEventSourcingDbAdapter, appName: string, 
     MongoCollectionDefinition,
     setupMongoConnectionManager,
 } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { ServerApiVersion } from 'mongodb';
 import process from 'node:process';
 ${imports.join('\n')}${imports.length > 0 ? '\n' : ''}import { Misconfigured } from './shared/errors.ts';
@@ -1760,8 +1760,6 @@ export function denoJson(
         '@nimbus-cqrs/core': NIMBUS_CORE,
         '@nimbus-cqrs/hono': 'npm:@nimbus-cqrs/hono@^3.0.0',
         '@nimbus-cqrs/mongodb': 'npm:@nimbus-cqrs/mongodb@^3.0.0',
-        // 3.0.0 dropped the utils package; its getEnv lives in core, so the old name points there.
-        '@nimbus-cqrs/utils': NIMBUS_CORE,
         '@opentelemetry/api': 'npm:@opentelemetry/api@^1.9.1',
         '@opentelemetry/context-async-hooks': 'npm:@opentelemetry/context-async-hooks@^2.1.0',
         '@opentelemetry/core': 'npm:@opentelemetry/core@^2.1.0',

@@ -3,7 +3,7 @@
 
 import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { runningDoc, type SubscriptionDoc, subscriptionDocs, type SubscriptionState } from './cursor.ts';
 import { classify, delay, DETERMINISTIC_ATTEMPTS, sleep } from './failure.ts';
 

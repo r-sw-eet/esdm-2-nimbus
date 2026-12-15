@@ -2,7 +2,7 @@
 
 import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { VERSIONS } from '../versions.ts'; // @v06
 
 export type SubscriptionState = 'running' | 'retrying' | 'halted';

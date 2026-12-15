@@ -3,7 +3,7 @@
 
 import { getLogger } from '@nimbus-cqrs/core';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import process from 'node:process';
 
 export const HEARTBEAT_EVERY_MS = 5_000;

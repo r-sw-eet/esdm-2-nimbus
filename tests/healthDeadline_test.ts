@@ -76,7 +76,7 @@ for (const target of TARGETS) {
 // read (listCollections) shows the store DOWN (row 23, 1001 M16).
 const NO_RIGHTS_DRIVER = `import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { initMongoDB } from './src/mongodb.ts';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 
 initMongoDB();
 const env = getEnv({ variables: ['MONGO_DB'] });

@@ -386,7 +386,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
         ...(idempotent
             ? [
                 "import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';",
-                "import { getEnv } from '@nimbus-cqrs/utils';",
+                "import { getEnv } from '@nimbus-cqrs/core';",
             ]
             : []),
         "import { Hono } from 'hono';",

@@ -5,7 +5,7 @@
 import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { getCorrelationId } from '@nimbus-cqrs/hono';
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { ulid } from '@std/ulid';
 import type { Context, Hono } from 'hono';
 import process from 'node:process';

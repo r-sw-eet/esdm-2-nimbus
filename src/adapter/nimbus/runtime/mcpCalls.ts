@@ -2,7 +2,7 @@
 // `mcp_calls`: a running call holds a claim row, so a second call with the same key waits for its answer.
 
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
-import { getEnv } from '@nimbus-cqrs/utils';
+import { getEnv } from '@nimbus-cqrs/core';
 import { clockNow } from './clock.ts';
 import { sleep } from './failure.ts';
 import type { DoorAnswer } from './mcpTools.ts';

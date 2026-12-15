@@ -210,7 +210,7 @@ Deno.test('every runtime module reads as its 0.4 bytes with the hooks off', asyn
                 .catch(() => null);
             if (old === null) continue;
             const now = await Deno.readTextFile(`${ROOT}src/adapter/nimbus/runtime/${entry.name}`);
-            assertEquals(hooked(now, false), old, entry.name);
+            assertEquals(beforeLibrary3(entry.name, hooked(now, false)), old, entry.name);
         }
     } finally {
         await Deno.remove(reference.dir, { recursive: true });

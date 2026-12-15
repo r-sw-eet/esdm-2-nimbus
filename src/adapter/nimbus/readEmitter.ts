@@ -116,7 +116,7 @@ export function emitRepository(
         '    getMongoConnectionManager,',
         '    MongoDBRepository,',
         "} from '@nimbus-cqrs/mongodb';",
-        "import { getEnv } from '@nimbus-cqrs/utils';",
+        "import { getEnv } from '@nimbus-cqrs/core';",
         "import { Document, Filter, ObjectId } from 'mongodb';",
         'import { ' + (removes ? 'delete as remove, type Deleted, ' : '') + "update, upsert } from '" +
         relImport(
@@ -515,7 +515,7 @@ export function emitCustomIndex(
     const key = camel(readModel.key);
     const lines = [
         "import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';",
-        "import { getEnv } from '@nimbus-cqrs/utils';",
+        "import { getEnv } from '@nimbus-cqrs/core';",
         "import { rebuildIndex } from '" + relImport(base + '.customIndex.ts', CUSTOM_FIELDS_PATH) + "';",
         'import { ' + collConst + " } from './" + camel(readModel.name) + ".collection.ts';",
         '',
