@@ -1,0 +1,13 @@
+# Tokens from an OIDC issuer (0011). In C4 the runner serves the issuer (scenario key `issuer:
+# runner`) and sets AUTH_ISSUER. The back-channel door takes the provider's logout tokens for the
+# client id below (0011 early token end amendment section 3).
+auth:
+  issuer: ${AUTH_ISSUER}
+  audience: people
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
+  logout:
+    backChannel: true
+    clientId: people-app

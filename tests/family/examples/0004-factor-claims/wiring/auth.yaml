@@ -1,0 +1,10 @@
+# Token config of 0004: the C4 runner signs its test tokens with this key. claims.factor (0004
+# second factor amendment) says which tokens show a second factor: amr holding mfa.
+auth:
+  key: ${AUTH_PUBLIC_KEY}
+  audience: directory-test
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
+    factor: { amr: [mfa] }

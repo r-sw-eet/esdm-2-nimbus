@@ -195,7 +195,7 @@ export const v05Findings = (model: Model): Findings => {
         }
     }
 
-    // R16-46: only a model that uses 0004 is warned about its open write doors.
+    // R16-46: only a model that uses 0004 is warned about its open doors; in any other model every door is open.
     const uses0004 = actorNames.length > 0 || views.some((v) => v.door.actors !== null || v.door.openOnPurpose);
     const called = calledCommands(model);
     for (const v of views.filter((v) => v.command !== null)) {
@@ -205,7 +205,7 @@ export const v05Findings = (model: Model): Findings => {
         const endsRecord = command.forget || command.publishes.some((e) => ends.has(e));
         const everyone = v.door.actors !== null && actorNames.length > 0 &&
             actorNames.every((a) => v.door.actors!.includes(a)) && v.door.access === null;
-        if (endsRecord && (v.door.actors === null || everyone)) {
+        if (uses0004 && endsRecord && (v.door.actors === null || everyone)) {
             warnings.push(
                 `0004-W4: ${v.at}: it ends a record and ${
                     v.door.actors === null

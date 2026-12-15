@@ -1,0 +1,11 @@
+# Own sign-in (0004 section 10) with a second factor (0004 second factor amendment): TOTP is
+# always there in issue mode; passkeys are switched on here. The default factor rule is amr: [mfa].
+auth:
+  issue:
+    privateKey: ${AUTH_PRIVATE_KEY}
+    accessMinutes: 15
+    refreshDays: 30
+    passkeys:
+      rpId: localhost
+      origins: ["http://localhost"]
+  audience: notes

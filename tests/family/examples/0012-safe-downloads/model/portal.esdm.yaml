@@ -1,0 +1,181 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: portal
+description: >-
+  A company portal where each company can set its logo and its brochure. The upload is a file at
+  the door and a file id in the event. A logo shows inline; a brochure (a document) downloads as an
+  attachment.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: listing
+scope:
+  domain: portal
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: company
+scope:
+  domain: portal
+  boundedContext: listing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+    logo: { type: string }
+    brochure: { type: string }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: company-listed
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: list-company
+description: A company is listed first; the logo and the brochure change a listed company.
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+publishes: [company-listed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: logo-set
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string }
+    logo: { type: string }
+  required: [id, logo]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: set-company-logo
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/upload-store: local
+data:
+  type: object
+  properties:
+    id: { type: string }
+    logo:
+      type: string
+      metadata:
+        annotations:
+          esdm-extensions.io/upload: image
+          esdm-extensions.io/upload-max: 5MB
+  required: [id, logo]
+publishes: [logo-set]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: brochure-set
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string }
+    brochure: { type: string }
+  required: [id, brochure]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: set-company-brochure
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/upload-store: local
+data:
+  type: object
+  properties:
+    id: { type: string }
+    brochure:
+      type: string
+      metadata:
+        annotations:
+          esdm-extensions.io/upload: document
+          esdm-extensions.io/upload-max: 10MB
+  required: [id, brochure]
+publishes: [brochure-set]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: companies
+scope:
+  domain: portal
+  boundedContext: listing
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
+    brochure: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
+  required: [id]
+projections:
+  - boundedContext: listing
+    aggregate: company
+    event: company-listed
+    rule: Insert a row with the id.
+  - boundedContext: listing
+    aggregate: company
+    event: logo-set
+    rule: Insert the row when it is missing, then set logo.
+  - boundedContext: listing
+    aggregate: company
+    event: brochure-set
+    rule: Insert the row when it is missing, then set brochure.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-companies
+description: Public, as every command that sets a file is public; so the files are public too.
+scope:
+  domain: portal
+  boundedContext: listing
+readModel: companies
+result:
+  type: array
+  items:
+    type: object

@@ -1,0 +1,60 @@
+{
+  "rule": "R16-16",
+  "note": "computed with Python hashlib and hmac, not by the code under test",
+  "cases": [
+    {
+      "name": "hex secret, door register",
+      "door": "register",
+      "expires": 1765000000,
+      "saltRandom": "0123456789abcdef01234567",
+      "number": 31337,
+      "maxnumber": 50000,
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expect": {
+        "algorithm": "SHA-256",
+        "challenge": "40e3cebad736314df0388836a841ac3dd85d5d5366d23c1494458dd5b6f680fd",
+        "maxnumber": 50000,
+        "salt": "0123456789abcdef01234567?door=register&expires=1765000000",
+        "signature": "ff1983ecc196762513b2d4ae89254999c8dc948fe7a09888646e6f50332f2f1a"
+      },
+      "xChallenge": "eyJhbGdvcml0aG0iOiJTSEEtMjU2IiwiY2hhbGxlbmdlIjoiNDBlM2NlYmFkNzM2MzE0ZGYwMzg4ODM2YTg0MWFjM2RkODVkNWQ1MzY2ZDIzYzE0OTQ0NThkZDViNmY2ODBmZCIsIm51bWJlciI6MzEzMzcsInNhbHQiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc/ZG9vcj1yZWdpc3RlciZleHBpcmVzPTE3NjUwMDAwMDAiLCJzaWduYXR1cmUiOiJmZjE5ODNlY2MxOTY3NjI1MTNiMmQ0YWU4OTI1NDk5OWM4ZGM5NDhmZTdhMDk4ODg2NDZlNmY1MDMzMmYyZjFhIn0=",
+      "id": "398c1d2f96aa79d4dfb2a96982bb43c21668b473450088536372078c81b3f095"
+    },
+    {
+      "name": "base64 secret, a door with a slash",
+      "door": "auth/sign-in",
+      "expires": 1765000300,
+      "saltRandom": "a1b2c3d4e5f60718293a4b5c",
+      "number": 0,
+      "maxnumber": 1,
+      "secret": "ZGV2LWluc2VjdXJlLWNoYWxsZW5nZS1rZXktZG8tbm90LXVzZS1pbi1wcm9kdWN0aW9u",
+      "expect": {
+        "algorithm": "SHA-256",
+        "challenge": "d1df2a1374a5b0f4abd155be7df524d88188850a939ed126135331df5286934e",
+        "maxnumber": 1,
+        "salt": "a1b2c3d4e5f60718293a4b5c?door=auth/sign-in&expires=1765000300",
+        "signature": "a884a0fb86fb491a0c019078e516231fc33315b25d73535d41cf537a5dfe5dbf"
+      },
+      "xChallenge": "eyJhbGdvcml0aG0iOiJTSEEtMjU2IiwiY2hhbGxlbmdlIjoiZDFkZjJhMTM3NGE1YjBmNGFiZDE1NWJlN2RmNTI0ZDg4MTg4ODUwYTkzOWVkMTI2MTM1MzMxZGY1Mjg2OTM0ZSIsIm51bWJlciI6MCwic2FsdCI6ImExYjJjM2Q0ZTVmNjA3MTgyOTNhNGI1Yz9kb29yPWF1dGgvc2lnbi1pbiZleHBpcmVzPTE3NjUwMDAzMDAiLCJzaWduYXR1cmUiOiJhODg0YTBmYjg2ZmI0OTFhMGMwMTkwNzhlNTE2MjMxZmMzMzMxNWIyNWQ3MzUzNWQ0MWNmNTM3YTVkZmU1ZGJmIn0=",
+      "id": "5f497bfcb2d999276235f9d2bbeb9dc0ae1fd35d98d14f54ba086ae02a6db3fb"
+    },
+    {
+      "name": "the largest number",
+      "door": "unsubscribe",
+      "expires": 1999999999,
+      "saltRandom": "ffffffffffffffffffffffff",
+      "number": 50000,
+      "maxnumber": 50000,
+      "secret": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "expect": {
+        "algorithm": "SHA-256",
+        "challenge": "5d513ca10d4d562204f4e323ce699f0acf50e3237123aa48d3813443db5bd2ef",
+        "maxnumber": 50000,
+        "salt": "ffffffffffffffffffffffff?door=unsubscribe&expires=1999999999",
+        "signature": "82e9d93243abad4a14388cf75100f06b46068bd111509603efa118b17402f7d3"
+      },
+      "xChallenge": "eyJhbGdvcml0aG0iOiJTSEEtMjU2IiwiY2hhbGxlbmdlIjoiNWQ1MTNjYTEwZDRkNTYyMjA0ZjRlMzIzY2U2OTlmMGFjZjUwZTMyMzcxMjNhYTQ4ZDM4MTM0NDNkYjViZDJlZiIsIm51bWJlciI6NTAwMDAsInNhbHQiOiJmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY/ZG9vcj11bnN1YnNjcmliZSZleHBpcmVzPTE5OTk5OTk5OTkiLCJzaWduYXR1cmUiOiI4MmU5ZDkzMjQzYWJhZDRhMTQzODhjZjc1MTAwZjA2YjQ2MDY4YmQxMTE1MDk2MDNlZmExMThiMTc0MDJmN2QzIn0=",
+      "id": "3f6b3b669edb65d99e9b1d5580908348e5f2b5e0f3de077f688e4940110315b0"
+    }
+  ]
+}

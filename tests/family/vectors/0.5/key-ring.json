@@ -1,0 +1,70 @@
+{
+  "description": "R16-21 subkeys: HKDF-SHA256 (RFC 5869) with an empty salt over fixed root keys, computed with Python hmac/hashlib, cross-checked with openssl kdf HKDF. legacyLookup is the 0.4 lookup key HMAC-SHA256(root, 'personal-lookup'). lookupOf hashes one normalised value under the lookup subkey and under the 0.4 lookup key.",
+  "hash": "SHA-256",
+  "salt": "",
+  "info": {
+    "aead": "esdm/aead/v1",
+    "lookup": "esdm/lookup/v1",
+    "keyId": "esdm/key-id/v1"
+  },
+  "lengths": {
+    "aead": 32,
+    "lookup": 32,
+    "keyId": 8
+  },
+  "legacyLookupLabel": "personal-lookup",
+  "keys": [
+    {
+      "rootHex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "rootBase64": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+      "aead": "669652d5848972e5fd52b623119ce9f406d37caa4569b5fde42d2824c36e8371",
+      "lookup": "14f5fc3b99e0881a4241af2eff8dae34946729bca7184ad709ef0b74b93bf1f4",
+      "keyId": "c208b4afadf1a4cb",
+      "legacyLookup": "efe19c680f5036dd6ca0f0fcd58b45faf2ed15a863ca24e4439ebb256283f107",
+      "lookupOf": {
+        "text": "ann@example.test",
+        "hash": "2f35b05e08775dd84e8501243b05dd7bfa259564a9c87ae248ad1a4c489255bf",
+        "legacyHash": "44f6937c2ae022aa2ba9a5b14b4921bccad417497f9772ad22c16643c959afd5"
+      }
+    },
+    {
+      "rootHex": "0202020202020202020202020202020202020202020202020202020202020202",
+      "rootBase64": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+      "aead": "eab43ced9a959eb251ac20b26fe829feddaf373814c874dc0ad87b94e10aca0a",
+      "lookup": "ffa69e800e4c36f978e020ceee38d0e98ccffacae3b5e36a7926e9deba3951fd",
+      "keyId": "2796ba567f2d1da6",
+      "legacyLookup": "d4cba5b94217daffe16ee3bc04cab725a9fdc6c378210bdd4681b6a86fc3b488",
+      "lookupOf": {
+        "text": "ann@example.test",
+        "hash": "88f75e1b50a25e8fec517f829bb403d8309324d721110a52dd5a79c63adebd58",
+        "legacyHash": "cb50bc4be3683b52ec462196e2b546c77ca42542df154371b704418c96db5233"
+      }
+    },
+    {
+      "rootHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "rootBase64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "aead": "7cd5514e2c77d3402e3d60936133c96bac8713aced03ae689d0a8133ff817651",
+      "lookup": "80a14d633673d0cbdadd4ca2916632c5557a288062be509103990064dd29ddf7",
+      "keyId": "32d1155a21d8f3cd",
+      "legacyLookup": "8a026f98622d524e4919a865409f6170fd7b629e0437a4aec5655d13e2ddf29f",
+      "lookupOf": {
+        "text": "ann@example.test",
+        "hash": "885d27ed1f47476dd7287ede2fbad51c789ebc004fccf52a4d5d06fb07ccd8d0",
+        "legacyHash": "5feac92c3b9b004810532702604f3392b66e3ce89426f1bebc9602c2d3b6401e"
+      }
+    },
+    {
+      "rootHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "rootBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+      "aead": "f44b414a6736defd073ff279b5fd6a7c7bf829f5f1290c35f9d8d159877b81cc",
+      "lookup": "125aba58945638396a03fba368ebaa834a1bda4ae23bbcd2a4dc6fbd2f13a46b",
+      "keyId": "5c4f9e2f11270e4c",
+      "legacyLookup": "22b5ecfabce441834e2c6bec2e96eed4bf6d5d8d2aff7e9b58abd62c8b6f882b",
+      "lookupOf": {
+        "text": "ann@example.test",
+        "hash": "9cd4c1667cd49d846e29027b43ba4e07a397387310ebb1a8869830759d3ef13d",
+        "legacyHash": "5776c31539fe4cdbb8ec51d9887abccf2c1f650ace9f22f448c6c00d618179fe"
+      }
+    }
+  ]
+}

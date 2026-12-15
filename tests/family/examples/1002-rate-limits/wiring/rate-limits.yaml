@@ -1,0 +1,9 @@
+# Rate limit settings (1002 amendment section 2). They win over the model's annotations.
+rate-limits:
+  doors:
+    list-companies: { limit: 3/1m }
+    list-company: { limit: off }
+  tenants:
+    c-b: { factor: 2 }
+  challenge:
+    doors: [unsubscribe]

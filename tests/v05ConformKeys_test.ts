@@ -818,36 +818,31 @@ Deno.test('values: { repeat, times } anywhere in a body; the eicar file kind is 
 
 Deno.test('scenarios: the 0.5 keys are found, the 0.4 ones keep the 0.4 runner; 0.5 keys run in order', async () => {
     const dir = new URL('../../esdm-extensions/conformance/scenarios/', import.meta.url).pathname;
-    let publicCount = 0;
+    const v05 = new Set([
+        'rate-limits',
+        'framing',
+        'challenge',
+        'key-ring',
+        'forget-after-restore',
+        'audit-log',
+        'second-factor',
+        'factor-claims',
+        'passkeys',
+        'account-lock',
+        'early-token-end',
+        'safe-downloads',
+        'upload-scan',
+        'production-setup',
+    ]);
+    const seen: string[] = [];
     for await (const entry of Deno.readDir(dir)) {
         if (!entry.name.endsWith('.yaml')) continue;
-        publicCount++;
-        assertEquals(usesV05Keys(parse(await Deno.readTextFile(dir + entry.name))), false, entry.name);
+        const name = entry.name.slice(0, -5);
+        seen.push(name);
+        assertEquals(usesV05Keys(parse(await Deno.readTextFile(dir + entry.name))), v05.has(name), entry.name);
     }
-    assertEquals(publicCount, 18);
-    const extra = Deno.env.get('C4_EXTRA_DIR');
-    if (extra !== undefined) {
-        for (
-            const n of [
-                'rate-limits',
-                'framing',
-                'challenge',
-                'key-ring',
-                'forget-after-restore',
-                'audit-log',
-                'second-factor',
-                'factor-claims',
-                'passkeys',
-                'account-lock',
-                'early-token-end',
-                'safe-downloads',
-                'upload-scan',
-                'production-setup',
-            ]
-        ) {
-            assertEquals(usesV05Keys(parse(await Deno.readTextFile(`${extra}/scenarios/${n}.yaml`))), true, n);
-        }
-    }
+    assertEquals(seen.length, 32);
+    assertEquals([...v05].filter((n) => !seen.includes(n)), []);
     for (
         const key of [
             'boot',

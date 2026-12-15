@@ -10,8 +10,9 @@ const imports = (files: Map<string, string>): string[] =>
     Object.keys(JSON.parse(files.get('deno.json')!).imports).filter((name) => OPTIONAL.includes(name)).sort();
 
 Deno.test('the import map names a package of 0.4 only in an app that imports it', async () => {
-    assertEquals(imports(await familyApp('library', 'nimbus-esdb')), []);
-    assertEquals(imports(await familyApp('library', 'nimbus-postgres')), ['postgres']);
+    // Since 0.5 every app has ops/audit.ts, which reads its waivers with @std/yaml.
+    assertEquals(imports(await familyApp('library', 'nimbus-esdb')), ['@std/yaml']);
+    assertEquals(imports(await familyApp('library', 'nimbus-postgres')), ['@std/yaml', 'postgres']);
     // Own sign-in on EventSourcingDB: the token config, Argon2id, the field checks and the sign-in store.
     assertEquals(imports(await v04App('v04-sign-in', 'nimbus-esdb')), [
         '@std/yaml',
