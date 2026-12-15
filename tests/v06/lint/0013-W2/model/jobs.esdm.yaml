@@ -1,0 +1,177 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: jobs
+description: A help desk whose open tickets a system actor closes on a schedule.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: desk
+scope:
+  domain: jobs
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+description: Opens tickets and reads them.
+scope:
+  domain: jobs
+  boundedContext: desk
+type: human
+responsibilities:
+  - open tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: closer
+description: Closes the open tickets every night.
+scope:
+  domain: jobs
+  boundedContext: desk
+type: system
+responsibilities:
+  - close open tickets
+metadata:
+  annotations:
+    esdm-extensions.io/schedule: "0 3 * * * UTC"
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: ticket
+scope:
+  domain: jobs
+  boundedContext: desk
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: opened
+scope:
+  domain: jobs
+  boundedContext: desk
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string }
+    status: { type: string, default: open }
+  required: [id, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: closed
+scope:
+  domain: jobs
+  boundedContext: desk
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string }
+    closedOn: { type: string, format: date }
+    status: { type: string, default: closed }
+  required: [id, closedOn, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: open-ticket
+scope:
+  domain: jobs
+  boundedContext: desk
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: clerk
+data:
+  type: object
+  properties:
+    id: { type: string }
+  required: [id]
+actors: [clerk]
+publishes: [opened]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: close-ticket
+scope:
+  domain: jobs
+  boundedContext: desk
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: mutate
+    esdm-extensions.io/actors: closer
+data:
+  type: object
+  properties:
+    id: { type: string }
+    closedOn: { type: string, format: date }
+  required: [id, closedOn]
+actors: [closer]
+publishes: [closed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: tickets
+scope:
+  domain: jobs
+  boundedContext: desk
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    status: { type: string }
+  required: [id, status]
+projections:
+  - boundedContext: desk
+    aggregate: ticket
+    event: opened
+    rule: Insert a row with the id and the status open.
+  - boundedContext: desk
+    aggregate: ticket
+    event: closed
+    rule: Set status to closed.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-tickets
+scope:
+  domain: jobs
+  boundedContext: desk
+readModel: tickets
+metadata:
+  annotations:
+    esdm-extensions.io/actors: clerk
+actors: [clerk]
+result:
+  type: array
+  items:
+    type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: open-tickets
+scope:
+  domain: jobs
+  boundedContext: desk
+readModel: tickets
+metadata:
+  annotations:
+    esdm-extensions.io/actors: closer
+    esdm-extensions.io/rows: row.status = "open"
+actors: [closer]
+result:
+  type: array
+  items:
+    type: object
