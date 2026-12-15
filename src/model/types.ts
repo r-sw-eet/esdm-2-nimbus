@@ -252,7 +252,24 @@ export interface Door {
     needsConfirmed: boolean;
     /** 0002 flags `when`: one FEEL predicate over `flags` and, on a command, `data`. */
     when: string | null;
+    /** 1002 amendment: `rate-limit`, `rate-burst`, `rate-key` as written (R16-5); the lint checks them. */
+    rate: RateMarks;
+    /** `challenge: "true"` (R16-15). */
+    challenge: boolean;
+    /** `needs-factor: "true"` (R16-35). */
+    needsFactor: boolean;
+    /** `actors: [anonymous]`: open on purpose; `actors` is then null, as anonymous matches every caller. */
+    openOnPurpose: boolean;
 }
+
+/** The three rate annotations of a door or of the domain, as written; null where absent. */
+export interface RateMarks {
+    limit: string | null;
+    burst: string | null;
+    key: string | null;
+}
+
+export const NO_RATE: RateMarks = { limit: null, burst: null, key: null };
 
 export const PUBLIC_DOOR: Door = {
     actors: null,
@@ -262,7 +279,30 @@ export const PUBLIC_DOOR: Door = {
     grantable: true,
     needsConfirmed: false,
     when: null,
+    rate: NO_RATE,
+    challenge: false,
+    needsFactor: false,
+    openOnPurpose: false,
 };
+
+/** 0003 audit log amendment: `audit`, `audit-access`, `audit-personal` of an aggregate (R16-28), as written. */
+export interface AuditMarks {
+    actors: string[];
+    access: string | null;
+    personal: string | null;
+}
+
+/** `audit-callers` and `audit-callers-access` of the domain (R16-28), as written. */
+export interface AuditCallersMarks {
+    actors: string[];
+    access: string | null;
+}
+
+/** The `rate-limits.yaml` the CLI found beside the model (R16-9): its path and raw content. */
+export interface RateLimitsFile {
+    path: string | null;
+    raw: Record<string, unknown> | null;
+}
 
 /** The register command of own sign-in (0004 section 10). */
 export interface SignInRegister {
@@ -373,6 +413,8 @@ export class StateMachine {
 
 export class Aggregate {
     stateMachine: StateMachine | null = null;
+    /** The audit marks of 0.5 (R16-28); null without `audit`. */
+    audit: AuditMarks | null = null;
     /** The model the aggregate belongs to; set by the model, so a rule of the aggregate knows its callers (R15-13). */
     owner: Model | null = null;
 
@@ -702,6 +744,12 @@ export interface AuthConfig {
     audience: string;
     /** Claim names, dotted paths allowed; defaults `sub`, `tenant`, `roles`. */
     claims: { subject: string; tenant: string; actors: string };
+    /** `claims.factor` as written (R16-36): `{amr: [...]}` or `{acr: [...]}`; absent without it. */
+    factor?: Record<string, unknown>;
+    /** `issue.passkeys` as written (R16-43); absent without it. */
+    passkeys?: Record<string, unknown>;
+    /** `logout` as written (R16-49): `backChannel`, `clientId`; absent without it. */
+    logout?: Record<string, unknown>;
 }
 
 /** The `auth.yaml` the CLI found: its path, its raw content, and the config when it is valid. */
@@ -742,6 +790,12 @@ export class Model {
     fieldTypes: Map<string, NamedFieldType> = new Map();
     /** Set by the CLI from `auth.yaml` beside the model (0004, 0011). */
     auth: AuthFile = { path: null, raw: null, config: null };
+    /** The domain's rate annotations, the default of every door without its own (R16-5). */
+    rate: RateMarks = NO_RATE;
+    /** The domain's caller audit door (R16-28); null without `audit-callers`. */
+    auditCallers: AuditCallersMarks | null = null;
+    /** Set by the CLI from `rate-limits.yaml` beside the model (R16-9). */
+    rateLimits: RateLimitsFile = { path: null, raw: null };
 
     actor(name: string): Actor | null {
         return this.actors.find((a) => a.name === name) ?? null;

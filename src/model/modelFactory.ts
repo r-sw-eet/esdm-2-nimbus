@@ -1,11 +1,12 @@
 import { hasFeelPrefix, withoutFeelPrefix } from '../feel/feel.ts';
 import type { RawDocument } from './documentLoader.ts';
 import { FIELD_TYPES_API, FIELD_TYPES_KIND, parseFieldTypes, resolveFieldType } from './fieldTypes.ts';
-import { ANNOTATION, flag, names, UPLOAD_STORES, type UploadStore } from './marks.ts';
+import { ANNOTATION, ANONYMOUS_ACTOR, flag, names, UPLOAD_STORES, type UploadStore } from './marks.ts';
 import {
     Actor,
     Admit,
     Aggregate,
+    type AuditMarks,
     Boundary,
     BoundaryKey,
     BoundedContext,
@@ -31,6 +32,7 @@ import {
     ProcessManager,
     Projection,
     Query,
+    type RateMarks,
     ReadModel,
     Scenario,
     Schema,
@@ -112,6 +114,17 @@ const ANNOTATIONS: Record<string, string[]> = {
     'upload-store': [],
     'flags': ['domain'],
     'when': [],
+    // 0.5: the 1002 amendment (rate limits, challenge), 0004 second factor, 0003 audit log; the lint checks values.
+    'rate-limit': ['domain', 'command', 'query'],
+    'rate-burst': ['domain', 'command', 'query'],
+    'rate-key': ['domain', 'command', 'query'],
+    'challenge': ['command', 'query'],
+    'needs-factor': ['command', 'query'],
+    'audit': ['aggregate'],
+    'audit-access': ['aggregate'],
+    'audit-personal': ['aggregate'],
+    'audit-callers': ['domain'],
+    'audit-callers-access': ['domain'],
 };
 
 const MACHINE_KEYS = {
@@ -282,6 +295,7 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
                     'both have it, and event types and subjects name no context, so the streams would meet',
             );
         }
+        aggregate.audit = auditOf(document);
         context(contextName).aggregates.push(aggregate);
         aggregateIndex.set(`${contextName}/${aggregate.name}`, aggregate);
     }
@@ -702,6 +716,11 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
         source: flagSource === 'url' ? 'url' : 'env',
     };
     model.uploadStore = uploadStore;
+    model.rate = rateOf(domainDocument);
+    const auditCallers = annotation(domainDocument, ANNOTATION.auditCallers);
+    model.auditCallers = auditCallers === null
+        ? null
+        : { actors: names(auditCallers), access: annotation(domainDocument, ANNOTATION.auditCallersAccess) };
     for (const document of byKind.get(FIELD_TYPES_KIND) ?? []) {
         if (document['apiVersion'] !== FIELD_TYPES_API) {
             findings.errors.push(`0017-E7: field-types: the apiVersion is not "${FIELD_TYPES_API}"`);
@@ -903,17 +922,41 @@ const record = (value: unknown): Record<string, unknown> =>
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : value == null ? [] : [value]);
 
-/** The 0004 and 0002-flags marks of a command or query document. */
+/** The three rate annotations of a document as written (R16-5). */
+const rateOf = (document: RawDocument): RateMarks => ({
+    limit: annotation(document, ANNOTATION.rateLimit),
+    burst: annotation(document, ANNOTATION.rateBurst),
+    key: annotation(document, ANNOTATION.rateKey),
+});
+
+/** The audit marks of an aggregate document (R16-28); null without `audit`. */
+const auditOf = (document: RawDocument): AuditMarks | null => {
+    const actors = annotation(document, ANNOTATION.audit);
+    return actors === null ? null : {
+        actors: names(actors),
+        access: annotation(document, ANNOTATION.auditAccess),
+        personal: annotation(document, ANNOTATION.auditPersonal),
+    };
+};
+
+/** The 0004, 0002-flags and 0.5 marks of a command or query document. */
 const doorOf = (document: RawDocument): Door => {
     const actors = annotation(document, ANNOTATION.actors);
+    // `actors: [anonymous]` is open on purpose: anonymous matches every caller, so the door is public.
+    const listed = actors === null ? null : names(actors);
+    const openOnPurpose = listed !== null && listed.includes(ANONYMOUS_ACTOR);
     return {
-        actors: actors === null ? null : names(actors),
+        actors: listed === null || openOnPurpose ? null : listed,
         access: annotation(document, ANNOTATION.access),
         rows: annotation(document, ANNOTATION.rows),
         refusesActingAs: annotation(document, ANNOTATION.actingAs) === 'refuse',
         grantable: flag(annotation(document, ANNOTATION.grantable)) !== false,
         needsConfirmed: flag(annotation(document, ANNOTATION.needsConfirmed)) === true,
         when: annotation(document, ANNOTATION.when),
+        rate: rateOf(document),
+        challenge: flag(annotation(document, ANNOTATION.challenge)) === true,
+        needsFactor: flag(annotation(document, ANNOTATION.needsFactor)) === true,
+        openOnPurpose,
     };
 };
 

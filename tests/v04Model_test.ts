@@ -53,6 +53,10 @@ Deno.test('0004: doors carry actors, access, rows, acting-as and grantable', asy
         grantable: true,
         needsConfirmed: false,
         when: null,
+        rate: { limit: null, burst: null, key: null },
+        challenge: false,
+        needsFactor: false,
+        openOnPurpose: false,
     });
     assertEquals(command(model, 'delist-company').door.refusesActingAs, true);
     assertEquals(command(model, 'list-company').door.grantable, false);

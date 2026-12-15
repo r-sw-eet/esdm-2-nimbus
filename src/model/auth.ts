@@ -1,6 +1,6 @@
 import { parseMapping } from './documentLoader.ts';
 import { authFindings } from './nameGate.ts';
-import type { AuthConfig, AuthFile, Findings } from './types.ts';
+import type { AuthConfig, AuthFile, Findings, RateLimitsFile } from './types.ts';
 
 // `auth.yaml` (0004 section 2, 0011, 0004 section 10): where it is found, what it holds, and the lint of
 // 0004 E5 and 0011 E1, E2.
@@ -14,6 +14,7 @@ export const ACCESS_MINUTES_DEFAULT = 15;
 export const REFRESH_DAYS_DEFAULT = 30;
 const ENV_REF = /^\$\{[A-Z][A-Z0-9_]*\}$/;
 const MODES = ['key', 'issuer', 'issue'] as const;
+const ISSUE_KEYS = ['privateKey', 'accessMinutes', 'refreshDays', 'passkeys'];
 
 /** The env var a `${NAME}` value reads, or null for a literal. */
 export const envName = (value: string | null): string | null => {
@@ -50,6 +51,31 @@ export const loadAuth = async (modelDir: string, explicit: string | null): Promi
     return { path, raw, config: readAuth(raw).config };
 };
 
+/** RATE_LIMITS_FILE (R16-9): the rate settings beside the model, found as `auth.yaml` is. */
+export const RATE_LIMITS_FILE = 'rate-limits.yaml';
+
+/**
+ * Finds `rate-limits.yaml` beside the model: `<model>/../rate-limits.yaml` or `<model>/../wiring/rate-limits.yaml`,
+ * or the file the CLI names. Two candidates at once are an error. Only read here; the 0.5 lint checks the content.
+ */
+export const loadRateLimits = async (modelDir: string, explicit: string | null): Promise<RateLimitsFile> => {
+    const exists = (path: string) => Deno.stat(path).then((i) => i.isFile, () => false);
+    let path: string;
+    if (explicit !== null) {
+        if (!(await exists(explicit))) throw new Error(`the rate limits file "${explicit}" does not exist`);
+        path = explicit;
+    } else {
+        const found = [];
+        for (const candidate of [`${modelDir}/../${RATE_LIMITS_FILE}`, `${modelDir}/../wiring/${RATE_LIMITS_FILE}`]) {
+            if (await exists(candidate)) found.push(candidate);
+        }
+        if (found.length === 0) return { path: null, raw: null };
+        if (found.length > 1) throw new Error(`two rate limits files, ${found.join(' and ')}; keep one`);
+        path = found[0];
+    }
+    return { path, raw: parseMapping(await Deno.readTextFile(path), RATE_LIMITS_FILE) };
+};
+
 /** The config of a parsed `auth.yaml`, null when it breaks 0004 E5 or 0011 E1, E2; the findings say why. */
 export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => {
     const errors: string[] = [];
@@ -57,7 +83,7 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
     const auth = rec(raw['auth']);
     const at = (code: string, message: string) => errors.push(`${code}: ${AUTH_FILE}: ${message}`);
     for (const key of Object.keys(raw).filter((k) => k !== 'auth')) at('0004-E5', `the key "${key}" is not auth`);
-    for (const key of Object.keys(auth).filter((k) => ![...MODES, 'audience', 'claims'].includes(k))) {
+    for (const key of Object.keys(auth).filter((k) => ![...MODES, 'audience', 'claims', 'logout'].includes(k))) {
         at('0004-E5', `auth has the unknown key "${key}"`);
     }
     const modes = MODES.filter((m) => auth[m] != null);
@@ -75,7 +101,7 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
     if (key != null && (typeof key !== 'string' || key.trim() === '')) at('0004-E5', 'the key is not a text');
     const issue = rec(auth['issue']);
     if (auth['issue'] != null) {
-        for (const k of Object.keys(issue).filter((k) => !['privateKey', 'accessMinutes', 'refreshDays'].includes(k))) {
+        for (const k of Object.keys(issue).filter((k) => !ISSUE_KEYS.includes(k))) {
             at('0004-E5', `issue has the unknown key "${k}"`);
         }
         if (typeof issue['privateKey'] !== 'string' || issue['privateKey'] === '') {
@@ -89,6 +115,8 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
     }
     const claims = { ...DEFAULT_CLAIMS };
     for (const [name, value] of Object.entries(rec(auth['claims']))) {
+        // R16-36: the factor rule is no claim path; the 0.5 lint checks it.
+        if (name === 'factor') continue;
         if (!(name in DEFAULT_CLAIMS)) {
             at('0004-E5', `claims has the unknown key "${name}" (subject, tenant, actors)`);
             continue;
@@ -123,9 +151,16 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
                 : null,
             audience: String(audience),
             claims,
+            // The keys of 0.5 only where the file has them, so a 0.4 file reads as before.
+            ...present('factor', rec(auth['claims'])['factor']),
+            ...present('passkeys', mode === 'issue' ? issue['passkeys'] : undefined),
+            ...present('logout', auth['logout']),
         },
     };
 };
+
+/** A 0.5 key as written, for the lint and the parts; nothing when absent. */
+const present = (name: string, value: unknown): Record<string, Rec> => (value == null ? {} : { [name]: rec(value) });
 
 const isHttpsUrl = (text: string): boolean => {
     try {

@@ -8,6 +8,7 @@ import process from 'node:process';
 import { close as closeEventStore, connect, verify } from './eventstore/store.ts';
 import { initMongoDB } from './mongodb.ts';
 import { PROCESS_MANAGERS, SUBSCRIPTION_IDS } from './names.ts';
+import { OPS_VERBS } from './opsVerbs.ts'; // @v05
 import { classify, isMisconfigured } from './shared/failure.ts';
 import { healthReport } from './shared/health.ts';
 import { HEARTBEAT_STALE_MS, heartbeatFile } from './shared/heartbeat.ts';
@@ -28,7 +29,14 @@ const answer = (code: number, body: unknown): never => {
 const refuse = (code: number, error: string, message: string): never => answer(code, { error, message });
 
 const usage = (): never => {
-    console.error(USAGE + ACCOUNT_USAGE);
+    // @v05 {
+    console.error(
+        USAGE + ACCOUNT_USAGE + Object.values(OPS_VERBS).map((verb) => '\n       ops ' + verb.usage).join(''),
+    );
+    // @v05 }
+    // @v04 {
+    // console.error(USAGE + ACCOUNT_USAGE);
+    // @v04 }
     process.exit(64);
 };
 
@@ -137,6 +145,17 @@ const opsLockAccount = (lock: boolean) => async (rest: string[]): Promise<never>
     }
 };
 
+// @v05 {
+/** The verbs of the 0.5 parts (src/opsVerbs.ts): null from a verb prints the usage. */
+const partVerbs = (): Record<string, (rest: string[]) => Promise<never>> =>
+    Object.fromEntries(
+        Object.entries(OPS_VERBS).map(([name, verb]) => [name, async (rest: string[]): Promise<never> => {
+            const done = await verb.run(rest);
+            return done === null ? usage() : answer(done.code, done.body);
+        }]),
+    );
+
+// @v05 }
 const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {
     status: opsStatus,
     retry: opsRetry,
@@ -146,6 +165,7 @@ const COMMANDS: Record<string, (rest: string[]) => Promise<never>> = {
     verify: opsVerify,
     'lock-account': opsLockAccount(true),
     'unlock-account': opsLockAccount(false),
+    ...partVerbs(), // @v05
 };
 
 const run = async (args: string[]): Promise<never> => {

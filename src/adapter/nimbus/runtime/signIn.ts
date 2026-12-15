@@ -6,6 +6,9 @@ import { type Context, Hono } from 'hono';
 import { commandBody } from '../write/body.ts';
 import { passwordHash, setPassword } from '../eventstore/store.ts';
 import { argonVerifyOrDummy } from './argon.ts';
+import { ANONYMOUS } from './caller.ts'; // @v05
+import { clockNow } from './clock.ts'; // @v05
+import { namedDoor } from './doorChecks.ts'; // @v05
 import {
     actingAsRefused,
     invalidInput,
@@ -169,12 +172,18 @@ const setClaim = (payload: Record<string, unknown>, path: string, value: unknown
 export const accessToken = async (
     account: store.Account,
     family: string,
+    amr?: readonly string[], // @v05
 ): Promise<{ token: string; seconds: number }> => {
     const keys = keySource();
     if (keys?.signing == null) throw new Error('own sign-in has no signing key');
     const settings = keys.settings;
     const seconds = settings.issue!.accessMinutes * 60;
-    const iat = Math.floor(Date.now() / 1000);
+    // @v05 {
+    const iat = Math.floor(clockNow() / 1000);
+    // @v05 }
+    // @v04 {
+    // const iat = Math.floor(Date.now() / 1000);
+    // @v04 }
     const payload: Record<string, unknown> = {};
     setClaim(payload, settings.claims.subject, account.account);
     setClaim(payload, settings.claims.tenant, account.tenant);
@@ -185,18 +194,31 @@ export const accessToken = async (
         iat,
         exp: iat + seconds,
         jti: `${family}.${randomToken().slice(0, 16)}`,
+        ...(amr === undefined ? {} : { amr: [...amr] }), // @v05
     });
     return { token: await signJwt(payload, keys.signing), seconds };
 };
 
 const refreshMs = (): number => keySource()!.settings.issue!.refreshDays * 86_400_000;
 
-const pair = async (account: store.Account, family: string, refresh: string) => {
-    const { token, seconds } = await accessToken(account, family);
+// @v04 {
+// const pair = async (account: store.Account, family: string, refresh: string) => {
+//     const { token, seconds } = await accessToken(account, family);
+// @v04 }
+// @v05 {
+const pair = async (account: store.Account, family: string, refresh: string, amr?: readonly string[]) => {
+    const { token, seconds } = await accessToken(account, family, amr);
+    // @v05 }
     return { accessToken: token, refreshToken: refresh, tokenType: 'Bearer', expiresIn: seconds };
 };
 
-const newSession = async (account: store.Account) => {
+// @v04 {
+// const newSession = async (account: store.Account) => {
+// @v04 }
+// @v05 {
+/** A new session family of the account; `amr` says how it signed in (R16-41). */
+export const newSession = async (account: store.Account, amr: readonly string[] = ['pwd']) => {
+    // @v05 }
     const family = crypto.randomUUID();
     const refresh = randomToken();
     await store.startSession(
@@ -205,7 +227,10 @@ const newSession = async (account: store.Account) => {
         account.account,
         new Date(Date.now() + refreshMs()),
     );
-    return pair(account, family, refresh);
+    return pair(account, family, refresh, amr); // @v05
+    // @v04 {
+    // return pair(account, family, refresh);
+    // @v04 }
 };
 
 /** The family of an access token of this app: the part of `jti` before the dot. */
@@ -294,6 +319,7 @@ export const signInRouter = (): Hono => {
 
     router.post('/auth/sign-in', async (c) => {
         const { name, password } = await texts(c, ['name', 'password']);
+        await namedDoor(c, 'auth/sign-in'); // @v05
         const nameKey = `name:${store.foldName(name)}`;
         const addressKey = `address:${clientAddress(c)}`;
         // R15-70: the check and the count are one step; the try is counted before the hash runs.
@@ -314,6 +340,7 @@ export const signInRouter = (): Hono => {
 
     router.post('/auth/refresh', async (c) => {
         const { refreshToken } = await texts(c, ['refreshToken']);
+        await namedDoor(c, 'auth/refresh'); // @v05
         const next = randomToken();
         const rotated = await store.rotateSession(
             await store.tokenHash(refreshToken),
@@ -333,6 +360,7 @@ export const signInRouter = (): Hono => {
 
     router.post('/auth/sign-out', async (c) => {
         const { refreshToken } = await texts(c, ['refreshToken']);
+        await namedDoor(c, 'auth/sign-out'); // @v05
         const family = await store.liveFamily(await store.tokenHash(refreshToken));
         if (family === null) throw tokenInvalid();
         await store.endFamily(family);
@@ -342,6 +370,7 @@ export const signInRouter = (): Hono => {
     router.post('/auth/change-password', async (c) => {
         const { account, family } = await ownPayload(c);
         const { currentPassword, newPassword } = await texts(c, ['currentPassword', 'newPassword']);
+        await namedDoor(c, 'auth/change-password', { ...ANONYMOUS, subject: account }); // @v05
         const next = newPasswordChecked(newPassword, 'newPassword');
         const hash = await passwordHash(account);
         if (!await busyAnswer(c, () => argonVerifyOrDummy(currentPassword.normalize('NFC'), hash))) {
@@ -354,6 +383,7 @@ export const signInRouter = (): Hono => {
 
     router.post('/auth/reset-request', async (c) => {
         const { name } = await texts(c, ['name']);
+        await namedDoor(c, 'auth/reset-request'); // @v05
         const address = clientAddress(c);
         // The same answer whether the name exists or not, or the mail limit holds the mail back (R15-72).
         void (async () => {
@@ -375,6 +405,7 @@ export const signInRouter = (): Hono => {
     router.post('/auth/reset', async (c) => {
         // R15-91: one new password, so its field is `password`.
         const { token, password } = await texts(c, ['token', 'password']);
+        await namedDoor(c, 'auth/reset'); // @v05
         const next = newPasswordChecked(password, 'password');
         const account = await store.useToken(await store.tokenHash(token), 'reset');
         if (account === null) throw tokenInvalid();
@@ -387,6 +418,7 @@ export const signInRouter = (): Hono => {
 
     router.post('/auth/confirm', async (c) => {
         const { token } = await texts(c, ['token']);
+        await namedDoor(c, 'auth/confirm'); // @v05
         const account = await store.useToken(await store.tokenHash(token), 'confirm');
         if (account === null) throw tokenInvalid();
         await store.confirmAccount(account);

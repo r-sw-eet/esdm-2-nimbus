@@ -2,6 +2,7 @@
 // signing key, JWT verification with WebCrypto, and the claim mapping into a caller.
 
 import { parse as parseYaml } from '@std/yaml';
+import { clockNow } from './clock.ts'; // @v05
 import { Misconfigured } from './errors.ts';
 
 export const CLOCK_SKEW_S = 60;
@@ -28,8 +29,34 @@ export interface AuthSettings {
     } | null;
     audience: string;
     claims: { subject: string; tenant: string; actors: string };
+    // @v05 {
+    /** R16-36: `claims.factor`; in issue mode `{amr: [mfa]}` by default. */
+    factor?: FactorRule | null;
+    /** R16-43: `issue.passkeys`. */
+    passkeys?: PasskeySettings | null;
+    /** R16-49: `logout`. */
+    logout?: LogoutSettings | null;
+    // @v05 }
 }
 
+// @v05 {
+/** R16-36: passes when the token's `amr` holds one of `amr`, or its `acr` is one of `acr`. */
+export interface FactorRule {
+    amr?: readonly string[];
+    acr?: readonly string[];
+}
+
+export interface PasskeySettings {
+    rpId: string;
+    origins: readonly string[];
+}
+
+export interface LogoutSettings {
+    backChannel: boolean;
+    clientId: string | null;
+}
+
+// @v05 }
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Rec : {});
 const MODES = ['key', 'issuer', 'issue'] as const;
@@ -70,6 +97,7 @@ export const readAuthSettings = (
     }
     const claims = { ...DEFAULT_CLAIMS };
     for (const [name, value] of Object.entries(rec(auth['claims']))) {
+        if (name === 'factor') continue; // @v05
         const path = String(value ?? '');
         if (
             !(name in claims) || path.split('.').some((s) => !CLAIM_SEGMENT.test(s) || UNSAFE_KEYS.has(s)) ||
@@ -85,6 +113,7 @@ export const readAuthSettings = (
     }
     const mode = modes[0];
     const audience = resolve(auth['audience'], 'audience', env);
+    const extra = readV05Auth(auth, mode, env); // @v05
     if (mode === 'issuer') {
         const issuer = resolve(auth['issuer'], 'issuer', env).replace(/\/+$/, '');
         let https = false;
@@ -92,7 +121,12 @@ export const readAuthSettings = (
             https = new URL(issuer).protocol === 'https:' || env('AUTH_ISSUER_INSECURE') === 'true';
         } catch { /* not a URL */ }
         if (!https) throw new Misconfigured(`the issuer "${issuer}" is not an absolute HTTPS URL`);
-        return { mode, key: null, issuer, issue: null, audience, claims };
+        // @v05 {
+        return { mode, key: null, issuer, issue: null, audience, claims, ...extra };
+        // @v05 }
+        // @v04 {
+        // return { mode, key: null, issuer, issue: null, audience, claims };
+        // @v04 }
     }
     if (mode === 'issue') {
         const issue = rec(auth['issue']);
@@ -117,10 +151,62 @@ export const readAuthSettings = (
             },
             audience,
             claims,
+            ...extra, // @v05
         };
     }
-    return { mode, key: resolve(auth['key'], 'key', env), issuer: null, issue: null, audience, claims };
+    // @v05 {
+    return { mode, key: resolve(auth['key'], 'key', env), issuer: null, issue: null, audience, claims, ...extra };
+    // @v05 }
+    // @v04 {
+    // return { mode, key: resolve(auth['key'], 'key', env), issuer: null, issue: null, audience, claims };
+    // @v04 }
 };
+// @v05 {
+
+const textList = (value: unknown, what: string): string[] => {
+    if (!Array.isArray(value) || value.length === 0 || value.some((v) => typeof v !== 'string' || v === '')) {
+        throw new Misconfigured(`auth.yaml: ${what} is not a list of texts`);
+    }
+    return value as string[];
+};
+
+/** The keys of auth.yaml that 0.5 adds: `claims.factor`, `issue.passkeys` and `logout`. */
+const readV05Auth = (
+    auth: Rec,
+    mode: AuthSettings['mode'],
+    env: (name: string) => string | undefined,
+): { factor: FactorRule | null; passkeys: PasskeySettings | null; logout: LogoutSettings | null } => {
+    const rawFactor = rec(auth['claims'])['factor'];
+    let factor: FactorRule | null = mode === 'issue' ? { amr: ['mfa'] } : null;
+    if (rawFactor !== undefined) {
+        const rule = rec(rawFactor);
+        const keys = Object.keys(rule);
+        if (keys.length !== 1 || (keys[0] !== 'amr' && keys[0] !== 'acr')) {
+            throw new Misconfigured('auth.yaml: claims.factor is {amr: [...]} or {acr: [...]}, one of them');
+        }
+        factor = { [keys[0]]: textList(rule[keys[0]], `claims.factor.${keys[0]}`) };
+    }
+    const rawPasskeys = rec(auth['issue'])['passkeys'];
+    let passkeys: PasskeySettings | null = null;
+    if (mode === 'issue' && rawPasskeys !== undefined) {
+        const rpId = rec(rawPasskeys)['rpId'];
+        if (typeof rpId !== 'string' || rpId === '') throw new Misconfigured('auth.yaml: issue.passkeys has no rpId');
+        passkeys = { rpId, origins: textList(rec(rawPasskeys)['origins'], 'issue.passkeys.origins') };
+    }
+    let logout: LogoutSettings | null = null;
+    if (auth['logout'] !== undefined) {
+        const raw = rec(auth['logout']);
+        if (raw['backChannel'] !== undefined && typeof raw['backChannel'] !== 'boolean') {
+            throw new Misconfigured('auth.yaml: logout.backChannel is true or false');
+        }
+        logout = {
+            backChannel: raw['backChannel'] === true,
+            clientId: raw['clientId'] == null ? null : resolve(raw['clientId'], 'logout.clientId', env),
+        };
+    }
+    return { factor, passkeys, logout };
+};
+// @v05 }
 
 /** The base URL of this app, the `iss` of its own tokens. */
 export const ownIssuer = (env: (name: string) => string | undefined = (name) => Deno.env.get(name)): string =>
@@ -325,7 +411,13 @@ export const verifyJwt = async (
         }
     }
     if (!valid) throw new TokenError('the signature does not verify', kid);
-    const now = options.nowS ?? Math.floor(Date.now() / 1000);
+    // @v05 {
+    // While DEV_CONSOLE=true the token times follow the app clock that advance-clock moves.
+    const now = options.nowS ?? Math.floor(clockNow() / 1000);
+    // @v05 }
+    // @v04 {
+    // const now = options.nowS ?? Math.floor(Date.now() / 1000);
+    // @v04 }
     const exp = payload['exp'];
     if (typeof exp !== 'number') throw new TokenError('the token has no exp', kid);
     if (now > exp + CLOCK_SKEW_S) throw new TokenError('the token expired', kid);

@@ -1,5 +1,6 @@
 // The gate of a door (R15-1), after the body and the flag gate (flags.ts): token (401), actor list and custom roles
 // (403), acting-as mode (403), confirmed account (403). It answers the caller the command or query carries on.
+// In 0.5 the checks of doorChecks.ts run between the token and the actor list (R16-1). // @v05
 
 import { getLogger } from '@nimbus-cqrs/core';
 import type { Context } from 'hono';
@@ -13,6 +14,8 @@ import {
     tokenInvalid,
     tokenMissing,
 } from './errors.ts';
+import { afterToken, type RateLimitSpec } from './doorChecks.ts'; // @v05
+import { tokenFactor } from './factor.ts'; // @v05
 import { delay, describe, sleep } from './failure.ts';
 import { AUTH_FILE_DEFAULT, KeySource, mapClaims, readAuthSettings, TokenError } from './token.ts';
 
@@ -25,6 +28,14 @@ export interface DoorSpec {
     actors: readonly string[] | null;
     refusesActingAs: boolean;
     needsConfirmed: boolean;
+    // @v05 {
+    /** R16-5: the door's own rate limit; absent: the domain default or the settings file decide. */
+    limit?: RateLimitSpec | null;
+    /** R16-15: the door takes a challenge. */
+    challenge?: boolean;
+    /** R16-35: the door needs a second factor. */
+    factor?: boolean;
+    // @v05 }
 }
 
 /** What the gate needs of the model: every actor of the domain, the actors that may act as another user. */
@@ -43,21 +54,28 @@ export type RoleLookup = (subject: string, tenant: string) => Promise<{ name: st
 export type OwnTokenCheck = (
     payload: Record<string, unknown>,
 ) => Promise<{ alive: boolean; confirmed: boolean; actors: readonly string[] }>;
+// @v05 {
+/** R16-47: the reason a token ended early (its `iat` before the subject's not-before row), or null. */
+export type NotBeforeCheck = (subject: string, actSubject: string | null, iat: unknown) => Promise<string | null>;
+// @v05 }
 
 const hooks: {
     actingSession: ActingSessionCheck;
     roles: RoleLookup;
     ownToken: OwnTokenCheck | null;
+    notBefore: NotBeforeCheck; // @v05
 } = {
     // Closed until the acting sessions exist: an acting token never passes unchecked.
     actingSession: () => Promise.resolve(false),
     roles: () => Promise.resolve([]),
     ownToken: null,
+    notBefore: () => Promise.resolve(null), // @v05
 };
 
 export const setActingSessionCheck = (check: ActingSessionCheck): void => void (hooks.actingSession = check);
 export const setRoleLookup = (lookup: RoleLookup): void => void (hooks.roles = lookup);
 export const setOwnTokenCheck = (check: OwnTokenCheck): void => void (hooks.ownToken = check);
+export const setNotBeforeCheck = (check: NotBeforeCheck): void => void (hooks.notBefore = check); // @v05
 
 // ---- the token config of this isolate ---------------------------------
 
@@ -149,6 +167,11 @@ export const callerOfToken = async (token: string | null): Promise<Caller | null
     let actors = mapped.actors;
     if (subject === null) return refuse('the token names no subject', null);
     const act = payload['act'];
+    // @v05 {
+    const actSub = act !== null && typeof act === 'object' ? (act as Record<string, unknown>)['sub'] : undefined;
+    const ended = await hooks.notBefore(subject, typeof actSub === 'string' ? actSub : null, payload['iat']);
+    if (ended !== null) return refuse(ended, null);
+    // @v05 }
     let realSubject: string | null = null;
     if (act !== undefined) {
         const real = act !== null && typeof act === 'object' ? (act as Record<string, unknown>)['sub'] : undefined;
@@ -166,7 +189,12 @@ export const callerOfToken = async (token: string | null): Promise<Caller | null
         // R15-80: a changed actor list takes effect at the next request, not at the next sign-in.
         actors = [...new Set(own.actors.filter((a) => model.actors.includes(a)))];
     }
-    return { ...ANONYMOUS, subject, tenant, actors, confirmed, realSubject };
+    // @v05 {
+    return { ...ANONYMOUS, subject, tenant, actors, confirmed, realSubject, factor: tokenFactor(payload) };
+    // @v05 }
+    // @v04 {
+    // return { ...ANONYMOUS, subject, tenant, actors, confirmed, realSubject };
+    // @v04 }
 };
 
 /** R15-1 from the token up to the field checks. */
@@ -175,8 +203,10 @@ export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
     const found = await callerOfToken(token);
     if (found === null) {
         if (door.actors !== null) throw tokenMissing();
+        await afterToken(c, door, ANONYMOUS); // @v05
         return ANONYMOUS;
     }
+    await afterToken(c, door, found); // @v05
     let caller = found;
     if (door.actors !== null) {
         const roles = caller.tenant === null ? [] : await hooks.roles(caller.subject!, caller.tenant);

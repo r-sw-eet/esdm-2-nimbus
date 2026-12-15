@@ -20,7 +20,45 @@ export const ANNOTATION = {
     file: `${NS}file`,
     flags: `${NS}flags`,
     when: `${NS}when`,
+    rateLimit: `${NS}rate-limit`,
+    rateBurst: `${NS}rate-burst`,
+    rateKey: `${NS}rate-key`,
+    challenge: `${NS}challenge`,
+    needsFactor: `${NS}needs-factor`,
+    audit: `${NS}audit`,
+    auditAccess: `${NS}audit-access`,
+    auditPersonal: `${NS}audit-personal`,
+    auditCallers: `${NS}audit-callers`,
+    auditCallersAccess: `${NS}audit-callers-access`,
 } as const;
+
+/** The actor of `actors: [anonymous]`: it matches every caller, with or without a token (0004 amendment of 0.5). */
+export const ANONYMOUS_ACTOR = 'anonymous';
+
+/** RATE_WINDOWS (R16-5): the window of a rate limit in seconds. */
+export const RATE_WINDOWS: Record<string, number> = { '1s': 1, '1m': 60, '1h': 3_600, '1d': 86_400 };
+
+/** `rate-key` kinds (R16-7). */
+export const RATE_KEYS = ['caller', 'tenant', 'address'] as const;
+export type RateKeyKind = typeof RATE_KEYS[number];
+
+/** `<count>/<window>` as count and window seconds; null when it is no limit (a count of at least 1, a known window). */
+export const parseRateLimit = (text: string | null): { count: number; windowS: number } | null => {
+    const match = /^\s*(\d+)\s*\/\s*(\w+)\s*$/.exec(text ?? '');
+    if (match === null || Number(match[1]) < 1 || !Object.hasOwn(RATE_WINDOWS, match[2])) return null;
+    return { count: Number(match[1]), windowS: RATE_WINDOWS[match[2]] };
+};
+
+/** `rate-burst`: a whole number of at least 1; null otherwise. */
+export const parseRateBurst = (text: string | null): number | null =>
+    /^\s*\d+\s*$/.test(text ?? '') && Number(text) >= 1 ? Number(text) : null;
+
+/** `rate-key`: a comma list of caller, tenant, address without repeats; null when an entry is none of them. */
+export const parseRateKey = (text: string | null): RateKeyKind[] | null => {
+    const kinds = names(text);
+    if (kinds.length === 0 || new Set(kinds).size !== kinds.length) return null;
+    return kinds.every((k) => (RATE_KEYS as readonly string[]).includes(k)) ? kinds as RateKeyKind[] : null;
+};
 
 export type DataClass = 'none' | 'personal' | 'secret';
 export const DATA_CLASSES: DataClass[] = ['none', 'personal', 'secret'];

@@ -11,6 +11,7 @@ import { compilePredicate, FEEL_PATH, feelImport } from './feelTs.ts';
 import { q } from './quote.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
 import { CUSTOM_DEFS_PATH, customProperty, systemParts } from './systemEmitter.ts';
+import { activeParts, partList } from './parts.ts';
 
 export const GATE_PATH = 'src/shared/gate.ts';
 export const CALLER_PATH = 'src/shared/caller.ts';
@@ -18,6 +19,7 @@ export const FLAGS_PATH = 'src/shared/flags.ts';
 export const FIELDS_PATH = 'src/shared/fields.ts';
 export const LINKS_PATH = 'src/shared/links.ts';
 export const SIGN_IN_PATH = 'src/shared/signIn.ts';
+export const DOOR_CHECKS_PATH = 'src/shared/doorChecks.ts';
 export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 128;
 
@@ -57,18 +59,41 @@ const whenConsts = (entries: [string, Door][]): string[] =>
 const flagLine = (name: string, door: Door, data: string): string[] =>
     door.when === null ? [] : ['    flagGate(' + q(name) + ', ' + q(door.when) + ', ' + whenConst(name) + data + ');'];
 
+/** The marks the 0.5 parts give a door (Part05.doorMarks), each as `name: value`. */
+const doorMarks = (model: Model | null, door: Door): string[] =>
+    model === null ? [] : partList((part) => part.doorMarks?.(model, door));
+
 /** The gate's view of a door (R15-1). */
-const doorSpec = (name: string, door: Door, context: string): string =>
+const doorSpec = (name: string, door: Door, context: string, model: Model | null = null): string =>
     '{ name: ' + q(name) + ', path: ' + q(context + '/' + name) + ', actors: ' +
     (door.actors === null ? 'null' : JSON.stringify(door.actors)) +
-    ', refusesActingAs: ' + door.refusesActingAs + ', needsConfirmed: ' + door.needsConfirmed + ' }';
+    ', refusesActingAs: ' + door.refusesActingAs + ', needsConfirmed: ' + door.needsConfirmed +
+    doorMarks(model, door).map((mark) => ', ' + mark).join('') + ' }';
 
-const doorsConst = (entries: [string, Door][], context: string): string[] => [
+const doorsConst = (entries: [string, Door][], context: string, model: Model | null = null): string[] => [
     'const DOORS: Record<string, DoorSpec> = {',
-    ...entries.map(([name, door]) => '    ' + q(name) + ': ' + doorSpec(name, door, context) + ','),
+    ...entries.map(([name, door]) => '    ' + q(name) + ': ' + doorSpec(name, door, context, model) + ','),
     '};',
     '',
 ];
+
+/** R16-1 in an app without a gate: whether a part checks the door after the (absent) token. */
+const openChecked = (model: Model | null, door: Door): boolean =>
+    model !== null && activeParts().some((part) => part.doorChecked?.(model, door) === true);
+
+/** The doors of an app without a gate that a part checks, with their marks (doorChecks.ts DoorMarks). */
+const openDoorsConst = (entries: [string, Door][], context: string, model: Model | null): string[] => [
+    'const OPEN_DOORS: Record<string, DoorMarks> = {',
+    ...entries.map(([name, door]) =>
+        '    ' + q(name) + ': { name: ' + q(name) + ', path: ' + q(context + '/' + name) +
+        doorMarks(model, door).map((mark) => ', ' + mark).join('') + ' },'
+    ),
+    '};',
+    '',
+];
+
+/** The call of the checks after the token on an open door of an app without a gate. */
+const openCheckLine = (name: string): string => '    await afterToken(c, OPEN_DOORS[' + q(name) + '], ANONYMOUS);';
 
 /** Whether a command's fields are checked at the door before the router: typed fields (0017) or own sign-in. */
 export const checksFields = (model: Model | null, command: Command): boolean =>
@@ -204,6 +229,7 @@ export function emitCommandHttp(
         checksFields(model, command) &&
         [...command.data].some((field) => field.fieldType?.base === 'link' && field.upload === null);
     const linked = aggregate.commands.some(linksOf);
+    const openDoors = auth ? [] : aggregate.commands.filter((command) => openChecked(model, command.door));
     if (register !== null && register.uploadFields().length > 0) {
         throw new Error(`0012: the register command "${register.name}" of own sign-in takes no file`);
     }
@@ -213,7 +239,12 @@ export function emitCommandHttp(
         "import { createCommand, getRouter } from '@nimbus-cqrs/core';",
         "import { getCorrelationId } from '@nimbus-cqrs/hono';",
         "import { Hono } from 'hono';",
-        ...(uploading.length > 0 && !auth ? ["import { ANONYMOUS } from '" + relImport(path, CALLER_PATH) + "';"] : []),
+        ...((uploading.length > 0 || openDoors.length > 0) && !auth
+            ? ["import { ANONYMOUS } from '" + relImport(path, CALLER_PATH) + "';"]
+            : []),
+        ...(openDoors.length > 0
+            ? ["import { afterToken, type DoorMarks } from '" + relImport(path, DOOR_CHECKS_PATH) + "';"]
+            : []),
         "import { DOOR } from '" + relImport(path, 'src/shared/door.ts') + "';",
         ...(checked.length > 0
             ? ["import { checkFields, type FieldSpec } from '" + relImport(path, FIELDS_PATH) + "';"]
@@ -257,7 +288,20 @@ export function emitCommandHttp(
     const consts: string[] = [];
     if (auth) {
         consts.push(
-            ...doorsConst(aggregate.commands.map((command) => [command.name, command.door]), aggregate.boundedContext),
+            ...doorsConst(
+                aggregate.commands.map((command) => [command.name, command.door]),
+                aggregate.boundedContext,
+                model,
+            ),
+        );
+    }
+    if (openDoors.length > 0) {
+        consts.push(
+            ...openDoorsConst(
+                openDoors.map((command) => [command.name, command.door]),
+                aggregate.boundedContext,
+                model,
+            ),
         );
     }
     consts.push(...whenConsts(flagged.map((command) => [command.name, command.door])));
@@ -276,7 +320,11 @@ export function emitCommandHttp(
         const isRegister = command === register;
         const fields = checksFields(model, command);
         const upload = command.uploadFields().length > 0;
-        const gateLine = auth ? ['    const caller = await gate(c, DOORS[' + q(command.name) + ']);'] : [];
+        const gateLine = auth
+            ? ['    const caller = await gate(c, DOORS[' + q(command.name) + ']);']
+            : openDoors.includes(command)
+            ? [openCheckLine(command.name)]
+            : [];
         lines.push("httpCommandRouter.post('/" + command.name + "', async (c) => {");
         if (upload) {
             // 0012 section 3: the caller is checked before the body is read, unless the flag gate needs the body.
@@ -385,6 +433,8 @@ export function emitQueryHttp(
     const path = 'src/read/' + context.name + '/http.ts';
     const flagged = queries.filter(([query]) => query.door.when !== null);
     const whens = whenConsts(flagged.map(([query]) => [query.name, query.door]));
+    const model = adapter.model;
+    const openDoors = auth || hasAuth(model) ? [] : queries.filter(([query]) => openChecked(model, query.door));
 
     const lines = [
         ...(queries.length > 0
@@ -402,6 +452,12 @@ export function emitQueryHttp(
                 " } from '" + relImport(path, GATE_PATH) + "';",
             ]
             : []),
+        ...(openDoors.length > 0
+            ? [
+                "import { ANONYMOUS } from '" + relImport(path, CALLER_PATH) + "';",
+                "import { afterToken, type DoorMarks } from '" + relImport(path, DOOR_CHECKS_PATH) + "';",
+            ]
+            : []),
     ];
     for (const [query, readModel] of queries) {
         const queryClass = studly(query.name);
@@ -414,7 +470,10 @@ export function emitQueryHttp(
     }
     lines.unshift(...feelImport(whens.join('\n'), relImport(path, FEEL_PATH)));
     lines.push('');
-    if (auth) lines.push(...doorsConst(queries.map(([query]) => [query.name, query.door]), context.name));
+    if (auth) lines.push(...doorsConst(queries.map(([query]) => [query.name, query.door]), context.name, model));
+    if (openDoors.length > 0) {
+        lines.push(...openDoorsConst(openDoors.map(([query]) => [query.name, query.door]), context.name, model));
+    }
     lines.push(...whens);
     lines.push('const httpQueryRouter = new Hono();');
     lines.push('');
@@ -429,6 +488,7 @@ export function emitQueryHttp(
         );
         lines.push(...flagLine(query.name, query.door, ''));
         if (auth) lines.push('    const caller = await gate(c, DOORS[' + q(query.name) + ']);');
+        if (openDoors.some(([open]) => open === query)) lines.push(openCheckLine(query.name));
         lines.push('    const correlationId = getCorrelationId(c);');
         lines.push('');
         lines.push('    const query = createQuery<' + queryClass + 'Query>({');

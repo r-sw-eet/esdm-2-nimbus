@@ -80,10 +80,12 @@ import { RUNTIME as DOORS_RUNTIME } from './runtimeLists/doors.ts';
 import { RUNTIME as DECIDE_RUNTIME } from './runtimeLists/decide.ts';
 import { RUNTIME as STORES_RUNTIME } from './runtimeLists/stores.ts';
 import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
+import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
+import { activeParts, beginParts, hooked, needsPostgres, partList, v05On } from './parts.ts';
 
-/** A runtime module of the app, copied verbatim from ./runtime/ (real TypeScript, the same on both targets). */
+/** A runtime module of the app from ./runtime/ (real TypeScript, the same on both targets), its 0.5 hooks on or off. */
 export const runtimeFile = (name: string): string =>
-    Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url));
+    hooked(Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url)), v05On());
 
 /** The shared runtime modules (1001 M4 to M9, M16) and where each lands in the app. */
 export const SHARED_RUNTIME: readonly [string, string][] = [
@@ -103,6 +105,7 @@ export const SHARED_RUNTIME: readonly [string, string][] = [
     ...DECIDE_RUNTIME,
     ...STORES_RUNTIME,
     ...READS_RUNTIME,
+    ...V05_RUNTIME,
 ];
 
 /** The variable of the password of the PostgreSQL beside EventSourcingDB: never the event store's token. */
@@ -111,7 +114,8 @@ export const PERSONAL_PASSWORD = 'PG_PASSWORD';
 /** The PostgreSQL password in the form of the given store secret: the deployment's variable, or the local one. */
 const personalPassword = (secret: string): string => secret.startsWith('${') ? '${' + PERSONAL_PASSWORD + ':-}' : 'app';
 
-export type SubscriptionKind = 'projection' | 'policy' | 'process' | 'handler';
+/** `part`: a subscription of a 0.5 part (Part05.subscriptions), such as the audit index. */
+export type SubscriptionKind = 'projection' | 'policy' | 'process' | 'handler' | 'part';
 
 /** One M8 subscription as the generator plans it. */
 export interface SubscriptionSpec {
@@ -156,6 +160,8 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         const project = new GeneratedProject();
 
         this.model = model;
+        // Before anything is emitted: the runtime modules carry the hooks of 0.5 only when a part is used.
+        beginParts(model);
         this.plans = new Map();
         for (const context of model.boundedContexts) {
             for (const query of context.queries) {
@@ -262,6 +268,19 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                         ),
                 );
             }
+        }
+        for (const part of activeParts()) {
+            for (const [path, text] of part.files?.(model, this) ?? []) project.add(path, text);
+        }
+        const readme = activeParts().map((part) => part.readme?.(model)).filter((r): r is string => r !== undefined);
+        if (readme.length > 0) {
+            project.add(
+                'README.md',
+                [(project.files().get('README.md') ?? '').trimEnd(), ...readme].join('\n\n') + '\n',
+            );
+        }
+        for (const part of activeParts()) {
+            for (const [path, text] of part.finish?.(model, project.files()) ?? []) project.add(path, text);
         }
         // Last: it lists the files every module landed in.
         project.add(
@@ -471,6 +490,8 @@ export const legacyCursors: LegacyCursors = {
                 return 'pm_' + snake(item);
             case 'handler':
                 return 'handler_' + snake(item);
+            case 'part':
+                return null;
         }
     }
 
@@ -536,6 +557,7 @@ export const legacyCursors: LegacyCursors = {
                 handle: fn + 'Feed',
             });
         }
+        specs.push(...partList((part) => part.subscriptions?.(model, this)));
         return specs;
     }
 
@@ -944,7 +966,7 @@ export const legacyCursors: LegacyCursors = {
 
     /** Whether the model keeps personal values, secrets or custom fields (0003) or own sign-in: PostgreSQL then. */
     protected personalStore(): boolean {
-        return this.model !== null && needsPersonalStore(this.model);
+        return this.model !== null && needsPostgres(this.model);
     }
 
     /** SECRETS_KEY for an \`encrypt\` secret: the deployment's own, a known one on the local stack (R15-34). */

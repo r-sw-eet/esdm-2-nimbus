@@ -1,6 +1,10 @@
 // Who sent a request (0004): set by the gate of a door, read by the decide step, the query layer and the event
 // metadata. A command or query carries it in its `caller` attribute; a reaction builds its own with the system name.
 
+// @v05 {
+import type { TokenFactor } from './factor.ts';
+
+// @v05 }
 export interface Caller {
     /** Null on a public door without a token. */
     subject: string | null;
@@ -13,6 +17,10 @@ export interface Caller {
     realSubject: string | null;
     /** The policy or process manager document name in a reaction (R15-9). */
     system: string | null;
+    // @v05 {
+    /** R16-35: the `amr` and `acr` of the token; absent without a token. Never stored with an event. */
+    factor?: TokenFactor;
+    // @v05 }
 }
 
 /** The event metadata of R15-12: ids only, `realSubject` and `system` only when set. */

@@ -11,6 +11,7 @@ import { callerAware } from './decideEmitter.ts';
 import { compilePredicate, FEEL_PATH, feelImport } from './feelTs.ts';
 import { relImport } from './queryEmitter.ts';
 import { q } from './quote.ts';
+import { hooked, v05On } from './parts.ts';
 
 export const FLAGS_PATH = 'src/shared/flags.ts';
 export const WRITE_PATH = 'src/shared/writePath.ts';
@@ -119,7 +120,8 @@ export const systemParts = (model: Model): { roles: boolean; acting: boolean; fi
 /** Whether the app has a context of the generator's own: then main.ts boots it and http.ts mounts its doors. */
 export const needsSystem = (model: Model): boolean => Object.values(systemParts(model)).some((on) => on);
 
-const runtime = (name: string): string => Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url));
+const runtime = (name: string): string =>
+    hooked(Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url)), v05On());
 const feelSource = (name: string): string => Deno.readTextFileSync(new URL('../../feel/' + name, import.meta.url));
 
 const systemModelTs = (model: Model, source: string): string => {

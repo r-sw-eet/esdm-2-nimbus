@@ -9,6 +9,7 @@ import { getEnv } from '@nimbus-cqrs/utils';
 import { head, load, type StoreEvent, storeEventToNimbusEvent } from '../eventstore/store.ts';
 import { type Caller, callerMeta } from '../shared/caller.ts';
 import { ensure } from '../shared/cursor.ts';
+import { doorMarks } from '../shared/doorChecks.ts'; // @v05
 import { roleNotApplied } from '../shared/errors.ts';
 import { gate } from '../shared/gate.ts';
 import { run } from '../shared/subscription.ts';
@@ -295,6 +296,7 @@ export const mount = (web: Hono, context: string, doors: readonly SystemDoor[], 
             actors: door.actors,
             refusesActingAs,
             needsConfirmed: false,
+            ...doorMarks(`${context}/${door.name}`), // @v05
         };
         web.post(`/${context}/${door.name}`, async (c) => {
             const body = await commandBody(c);

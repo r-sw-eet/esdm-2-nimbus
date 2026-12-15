@@ -8,6 +8,8 @@ import { ulid } from '@std/ulid';
 import { newId } from './reaction.ts';
 import type { Context } from 'hono';
 import type { Caller } from './caller.ts';
+import { ANONYMOUS } from './caller.ts'; // @v05
+import { downloadHeaders, namedDoor, scanUploads } from './doorChecks.ts'; // @v05
 import { accessDenied, fileKind, notFound } from './errors.ts';
 import { describe } from './failure.ts';
 import { withMinted } from './fields.ts';
@@ -182,6 +184,10 @@ export const storePending = async (
     data: Record<string, unknown>,
     files: { field: string; bytes: Uint8Array<ArrayBuffer>; type: string }[],
 ): Promise<string[]> => {
+    // @v05 {
+    // R16-1, R16-51: every part is scanned after its size and kind check, before any id is minted.
+    await scanUploads(files, caller);
+    // @v05 }
     const ids: string[] = [];
     // R15-66: the record a create makes is the data subject; its id is known before the files are stored.
     if (spec.mint === true && spec.subject !== null && (data[spec.subject] ?? '') === '') data[spec.subject] = newId();
@@ -350,10 +356,12 @@ export const fileAnswer = async (
     if (meta === null || meta.state !== 'kept') throw notFound();
     if (!meta.public) {
         const caller = await callerOf(c);
+        await namedDoor(c, 'files', caller); // @v05
         let seen = false;
         for (const reader of readers) if (!seen) seen = await shows(reader, caller, id);
         if (!seen) throw accessDenied('files');
     }
+    if (meta.public) await namedDoor(c, 'files', ANONYMOUS); // @v05
     let bytes: Uint8Array<ArrayBuffer>;
     try {
         bytes = await Deno.readFile(`${fileRoot()}/${meta.path}`);
@@ -365,12 +373,24 @@ export const fileAnswer = async (
         }
         throw error;
     }
+    // @v05 {
     return new Response(bytes, {
-        headers: {
+        headers: downloadHeaders({
             'Content-Type': meta.type,
             'Content-Length': String(bytes.byteLength),
             'Cache-Control': meta.public ? 'public, max-age=300' : 'private, no-store',
             'X-Content-Type-Options': 'nosniff',
-        },
+        }, { id, type: meta.type, public: meta.public }),
     });
+    // @v05 }
+    // @v04 {
+    // return new Response(bytes, {
+    //     headers: {
+    //         'Content-Type': meta.type,
+    //         'Content-Length': String(bytes.byteLength),
+    //         'Cache-Control': meta.public ? 'public, max-age=300' : 'private, no-store',
+    //         'X-Content-Type-Options': 'nosniff',
+    //     },
+    // });
+    // @v04 }
 };

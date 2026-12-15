@@ -17,8 +17,10 @@ import { RUNTIME as DOORS_RUNTIME } from './runtimeLists/doors.ts';
 import { RUNTIME as DECIDE_RUNTIME } from './runtimeLists/decide.ts';
 import { RUNTIME as STORES_RUNTIME } from './runtimeLists/stores.ts';
 import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
+import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
 import { composeWithEnv } from './externalEmitter.ts';
 import { needsSystem } from './systemEmitter.ts';
+import { activeParts, type Part05, partLines, partList, v05On } from './parts.ts';
 
 // ---- routers + bootstrap ----------------------------------------------
 
@@ -459,12 +461,17 @@ export function devHttpTs(model: Model | null = null): string {
     const personal = model !== null && needsPersonalStore(model);
     const indexes = personal &&
         model!.boundedContexts.some((c) => c.readModels.some((r) => customFieldsColumn(r) !== null));
+    const clock = v05On();
     return `import { type Context, Hono } from 'hono';
 import { ${personal ? 'chainOf, load, ' : ''}recent${
         personal ? ', sweepRetention, verify, verifySecret' : ''
     } } from '../eventstore/store.ts';
 ${indexes ? "import { CUSTOM_INDEXES } from '../names.ts';\n" : ''}${
-        personal && hasSignIn(model!) ? "import { ageSignIn } from '../shared/signInStore.ts';\n" : ''
+        clock ? "import { advanceClock, clockStep } from '../shared/clock.ts';\n" : ''
+    }${
+        personal && hasSignIn(model!)
+            ? "import { ageSignIn } from '../shared/signInStore.ts';\n"
+            : ''
     }import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
@@ -483,23 +490,45 @@ const devEvents = async (c: Context) => c.json(await recent(50));
 httpDevRouter.get('/_dev/catalog', devCatalog);
 httpDevRouter.get('/_dev/bpmn', devBpmn);
 httpDevRouter.get('/_dev/events', devEvents);
-${personal ? devPersonalTs(indexes, hasSignIn(model!)) : ''}
+${clock ? devClockTs(personal, personal && hasSignIn(model!)) : ''}${
+        personal ? devPersonalTs(indexes, hasSignIn(model!), clock) : ''
+    }
 export default httpDevRouter;
 `;
 }
 
+/** The app clock of every isolate (1003, the shared clock of 0.5); the retention sweep and sign-in tables follow it. */
+const devClockTs = (personal: boolean, signIn: boolean): string => `
+const bodyOf = async (c: Context): Promise<Record<string, unknown>> => {
+    const body = await c.req.json().catch(() => ({}));
+    return body !== null && typeof body === 'object' && !Array.isArray(body) ? body : {};
+};
+
+httpDevRouter.post('/_dev/advance-clock', async (c) => {
+    const step = clockStep(await bodyOf(c));
+    if (step === null) {
+        return c.json({ error: 'seconds is a whole number from 1 to 86400, or minutes and days are at least 0' }, 400);
+    }
+    const now = await advanceClock(step);
+${signIn ? '    await ageSignIn(step);\n' : ''}    return c.json({ ok: true, now: new Date(now).toISOString()${
+    personal ? ', erased: await sweepRetention(now)' : ''
+} });
+});
+`;
+
 /** R15-84: the dev actions of an app with personal data, on the console's switch like the rest of 1003. */
-const devPersonalTs = (indexes: boolean, signIn: boolean): string => `
+const devPersonalTs = (indexes: boolean, signIn: boolean, clock = false): string =>
+    (clock ? '' : `
 const bodyOf = async (c: Context): Promise<Record<string, unknown>> => {
     const body = await c.req.json().catch(() => ({}));
     return body !== null && typeof body === 'object' && !Array.isArray(body) ? body : {};
 };
 
 // The test clock: how far this process is ahead of the wall clock; the retention sweep reads it${
-    signIn ? ', and the sign-in tables age by each step (R15-94)' : ''
-}.
+        signIn ? ', and the sign-in tables age by each step (R15-94)' : ''
+    }.
 let clockAhead = 0;
-
+`) + `
 httpDevRouter.get('/_dev/personal/:subject', async (c) => c.json(await chainOf(c.req.param('subject'))));
 
 httpDevRouter.post('/_dev/verify-secret', async (c) => {
@@ -507,7 +536,8 @@ httpDevRouter.post('/_dev/verify-secret', async (c) => {
     if (typeof key !== 'string' || typeof candidate !== 'string') return c.json({ error: 'key and candidate are texts' }, 400);
     return c.json({ value: await verifySecret(key, candidate) });
 });
-
+${
+        clock ? '' : `
 httpDevRouter.post('/_dev/advance-clock', async (c) => {
     const { minutes = 0, days = 0 } = await bodyOf(c);
     if (typeof minutes !== 'number' || typeof days !== 'number' || minutes < 0 || days < 0) {
@@ -518,14 +548,15 @@ httpDevRouter.post('/_dev/advance-clock', async (c) => {
 ${signIn ? '    await ageSignIn(step);\n' : ''}    const now = Date.now() + clockAhead;
     return c.json({ ok: true, now: new Date(now).toISOString(), erased: await sweepRetention(now) });
 });
-
+`
+    }
 httpDevRouter.post('/_dev/rebuild-read-models', async (c) => {
     const rebuilt: Record<string, number> = {};
 ${
-    indexes
-        ? '    for (const [name, rebuild] of Object.entries(CUSTOM_INDEXES)) rebuilt[name] = await rebuild();'
-        : '    // No read model of this app has custom fields: nothing is fed from personal_events.'
-}
+        indexes
+            ? '    for (const [name, rebuild] of Object.entries(CUSTOM_INDEXES)) rebuilt[name] = await rebuild();'
+            : '    // No read model of this app has custom fields: nothing is fed from personal_events.'
+    }
     return c.json({ ok: true, rebuilt });
 });
 
@@ -551,15 +582,23 @@ export function emitBootstrap(
     appName: string,
 ): void {
     const auth = authMode(model);
-    const app: AppParts = { flags: hasFlags(model), uploads: hasUploads(model), system: needsSystem(model) };
-    project.add('.env.example', envExample(adapter));
+    const v05 = v05On() ? v05Parts(model) : undefined;
+    const app: AppParts = { flags: hasFlags(model), uploads: hasUploads(model), system: needsSystem(model), v05 };
+    project.add('.env.example', envExample(adapter) + envLines(partList((part) => part.envNames?.(model))));
     project.add('.dockerignore', '.git/\n.env\n');
-    project.add('Dockerfile', dockerfile(auth !== null, app.uploads));
+    project.add('Dockerfile', dockerfile(auth !== null, app.uploads, v05?.dockerCopies ?? []));
     project.add(
         'compose.yaml',
-        composeWithEnv(composeYaml(adapter, appName, app), [...authEnvNames(model), ...flagEnvNames(model)]),
+        composeWithEnv(composeYaml(adapter, appName, app), [
+            ...authEnvNames(model),
+            ...flagEnvNames(model),
+            ...partList((part) => part.composeEnv?.(model)),
+        ]),
     );
-    project.add('compose.override.yaml', composeOverrideYaml(adapter));
+    project.add(
+        'compose.override.yaml',
+        withLocalEnv(composeOverrideYaml(adapter), partList((part) => part.composeLocal?.(model))),
+    );
     project.add('README.md', adapter.appReadme(appName));
     project.add('src/mongodb.ts', mongoTs(adapter, appName, model));
     project.add('src/http.ts', httpTs(adapter, auth, app));
@@ -580,20 +619,104 @@ export function emitBootstrap(
     project.add('src/names.ts', adapter.namesTs(model));
     project.add('src/wiring.ts', wiringTs(adapter, model));
     project.add('src/events.ts', adapter.eventsTs(model));
+    if (v05 !== undefined) {
+        project.add(HOOKS_PATH, hooksTs(partLines((part) => part.install?.(model))));
+        project.add(OPS_VERBS_PATH, opsVerbsTs(partList((part) => part.opsVerbs?.(model))));
+    }
     adapter.emitStoreBootstrap(project, model);
     const optional = new Set(
-        [...DOORS_RUNTIME, ...DECIDE_RUNTIME, ...STORES_RUNTIME, ...READS_RUNTIME].map(([, path]) => path),
+        [...DOORS_RUNTIME, ...DECIDE_RUNTIME, ...STORES_RUNTIME, ...READS_RUNTIME, ...V05_RUNTIME].map(([, path]) =>
+            path
+        ),
     );
     for (const [name, path] of SHARED_RUNTIME) {
         if (!optional.has(path)) project.add(path, runtimeFile(name));
     }
     // A 0.4 runtime file lands only where the app imports it, so an app without 0.4 is the app it was.
     const runtime = new Map(
-        SHARED_RUNTIME.filter(([, path]) => optional.has(path)).map(([name, path]) => [path, runtimeFile(name)]),
+        [...SHARED_RUNTIME.filter(([, path]) => optional.has(path)), ...partList((part) => part.runtime?.(model))]
+            .map(([name, path]) => [path, runtimeFile(name)]),
     );
     for (const path of reachable(project.files(), runtime)) project.add(path, runtime.get(path)!);
-    project.add('deno.json', denoJson(adapter, model.features.length > 0, project.files()));
+    project.add(
+        'deno.json',
+        denoJson(adapter, model.features.length > 0, project.files(), {
+            tasks: Object.assign({}, ...activeParts().map((part) => part.denoTasks?.(model) ?? {})),
+            packages: Object.assign({}, ...activeParts().map((part) => part.packages?.(model) ?? {})),
+        }),
+    );
 }
+
+/** What the 0.5 parts add to the bootstrap modules of an app that uses one. */
+export interface V05Parts {
+    routes: { imports: string[]; beforeReady: string[]; afterReady: string[] };
+    boot: { imports: string[]; lines: string[] };
+    health: { imports: string[]; status: string[] };
+    dockerCopies: string[];
+}
+
+const v05Parts = (model: Model): V05Parts => {
+    const routes = activeParts().map((part) => part.routes?.(model)).filter((r) => r !== undefined);
+    const health = activeParts().map((part) => part.healthLines?.(model)).filter((h) => h !== undefined);
+    return {
+        routes: {
+            imports: routes.flatMap((r) => r.imports),
+            beforeReady: routes.flatMap((r) => r.beforeReady),
+            afterReady: routes.flatMap((r) => r.afterReady),
+        },
+        boot: partLines((part: Part05) => part.bootLines?.(model)),
+        health: { imports: health.flatMap((h) => h.imports), status: health.flatMap((h) => h.status) },
+        dockerCopies: partList((part) => part.dockerCopies?.(model)),
+    };
+};
+
+/** The module every isolate that serves HTTP imports first: the parts install their checks there. */
+export const HOOKS_PATH = 'src/hooks.ts';
+
+const hooksTs = (install: { imports: string[]; lines: string[] }): string =>
+    [
+        '// The checks of the 0.5 parts: every isolate that serves HTTP imports this module before its routes.',
+        ...install.imports,
+        '',
+        ...install.lines,
+        ...(install.lines.length > 0 ? [''] : []),
+        'export {};',
+        '',
+    ].join('\n');
+
+/** The verbs of `ops` the 0.5 parts add (1001 M16). */
+export const OPS_VERBS_PATH = 'src/opsVerbs.ts';
+
+const opsVerbsTs = (verbs: { name: string; usage: string; imports: string[]; run: string }[]): string =>
+    [
+        '// The verbs of ops that the 0.5 parts add; each answers one JSON document, or null for the usage.',
+        ...new Set(verbs.flatMap((verb) => verb.imports)),
+        '',
+        '/** One answer of a verb: the exit code and the JSON document on stdout. */',
+        'export type OpsAnswer = { code: number; body: unknown };',
+        '',
+        'export interface OpsVerb {',
+        '    usage: string;',
+        '    run: (rest: string[]) => Promise<OpsAnswer | null>;',
+        '}',
+        '',
+        'export const OPS_VERBS: Record<string, OpsVerb> = {',
+        ...verbs.map((verb) => `    ${q(verb.name)}: { usage: ${q(verb.usage)}, run: ${verb.run} },`),
+        '};',
+        '',
+    ].join('\n');
+
+/** The lines of `.env.example` a part adds. */
+const envLines = (entries: { name: string; value: string; comment?: string }[]): string =>
+    entries.map((e) => (e.comment === undefined ? '' : `# ${e.comment}\n`) + `${e.name}=${e.value}\n`).join('');
+
+/** Adds local values to both app roles of compose.override.yaml. */
+const withLocalEnv = (override: string, entries: [string, string][]): string => {
+    if (entries.length === 0) return override;
+    const lines = entries.map(([name, value]) => `      ${name}: ${JSON.stringify(value)}`).join('\n') + '\n';
+    return override.replace('      DEV_CONSOLE: "true"\n', '      DEV_CONSOLE: "true"\n' + lines)
+        .replace(/(\n {2}worker:\n {4}environment:\n(?: {6}.*\n)*)/, (block) => block + lines);
+};
 
 /** What an app has beyond the 0.3 surface: the flags it reads, the files it takes, the contexts of its own. */
 export interface AppParts {
@@ -601,6 +724,8 @@ export interface AppParts {
     uploads: boolean;
     /** The contexts of the generator's own (`src/system/`): boot, doors and gate hooks. */
     system?: boolean;
+    /** The 0.5 parts; absent in an app without any. */
+    v05?: V05Parts;
 }
 
 const IMPORTED = /(?:^|\n)\s*(?:import|export)\b[^'"]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -644,13 +769,14 @@ const OPTIONAL_PACKAGES: Record<string, string> = {
     'postgres': 'npm:postgres@^3.4.9',
 };
 
-const packagesUsed = (files: Map<string, string>): Record<string, string> => {
+const packagesUsed = (files: Map<string, string>, more: Record<string, string> = {}): Record<string, string> => {
+    const known = { ...OPTIONAL_PACKAGES, ...more };
     const used: Record<string, string> = {};
     for (const [path, text] of files) {
         if (!path.endsWith('.ts')) continue;
         for (const specifier of importsOf(text)) {
-            const name = Object.keys(OPTIONAL_PACKAGES).find((p) => specifier === p || specifier.startsWith(p + '/'));
-            if (name !== undefined) used[name] = OPTIONAL_PACKAGES[name];
+            const name = Object.keys(known).find((p) => specifier === p || specifier.startsWith(p + '/'));
+            if (name !== undefined) used[name] = known[name];
         }
     }
     return used;
@@ -734,6 +860,8 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
     const signInImports = auth === 'issue' ? "import { prepareSignIn } from './shared/signIn.ts';\n" : '';
     const systemImport = app.system ? "import { bootSystem } from './system/boot.ts';\n" : '';
     const systemBoot = app.system ? "await atBoot('system', bootSystem);\n" : '';
+    const v05Imports = (app.v05?.boot.imports ?? []).map((line) => line + '\n').join('');
+    const v05Boot = (app.v05?.boot.lines ?? []).map((line) => line + '\n').join('');
     const authBoot = auth === null
         ? ''
         : "\n// R15-5: a token config that is missing or broken ends the process before anything else (exit 78).\nif (appRole !== 'worker') await atBoot('auth', () => prepareAuth(AUTH_MODEL));\n";
@@ -759,7 +887,7 @@ import { atBoot, probeStores, role } from './shared/boot.ts';
 import { sleep } from './shared/failure.ts';
 ${partImports}${gateImports}${signInImports}import { clearHeartbeat, startHeartbeat } from './shared/heartbeat.ts';
 import { STOP_DEADLINE_MS } from './shared/subscription.ts';
-${systemImport}import { startWorker, stopWorker } from './wiring.ts';
+${systemImport}${v05Imports}import { startWorker, stopWorker } from './wiring.ts';
 import { httpWorkerCount, startHttpWorkers, stopHttpWorkers } from './workers.ts';
 import { initCommandRouter } from './write/commandRouter.ts';
 
@@ -780,7 +908,7 @@ await atBoot('readStore', initMongoDB);
 if (appRole !== 'api') clearHeartbeat();
 await probeStores();
 await atBoot('readStore indexes', ensureIndexes);
-${signInBoot}${partBoot}
+${signInBoot}${partBoot}${v05Boot}
 // Routers must exist before the feeds start (policies and process managers send commands).
 initCommandRouter();
 initQueryRouter();
@@ -817,7 +945,14 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 /** Starts the HTTP isolates beside the main one; one deno isolate runs JavaScript on one core. */
 export function workersTs(adapter: NimbusEventSourcingDbAdapter): string {
-    const hooks = adapter.workerHooks();
+    const store = adapter.workerHooks();
+    // 0.5: the main isolate answers what a process counts once (rate buckets, used challenges, the clock).
+    const hooks = v05On()
+        ? {
+            imports: [...store.imports, "import { serveWorker } from './shared/mainIsolate.ts';"],
+            onWorker: [...store.onWorker, 'serveWorker(worker);'],
+        }
+        : store;
     return `import { getLogger } from '@nimbus-cqrs/core';
 import process from 'node:process';
 ${hooks.imports.map((line) => line + '\n').join('')}import { gatherListening } from './readiness.ts';
@@ -953,6 +1088,8 @@ export function workerTs(
 ): string {
     const systemImport = app.system ? "import { registerSystem } from './system/boot.ts';\n" : '';
     const systemLine = app.system ? 'registerSystem();\n' : '';
+    const joinImport = v05On() ? "import { joinMain } from './shared/mainIsolate.ts';\n" : '';
+    const joinLine = v05On() ? 'joinMain();\n' : '';
     return `import './otel.ts';
 import {
     jsonLogFormatter,
@@ -968,7 +1105,7 @@ import { initMongoDB } from './mongodb.ts';
 import { initQueryRouter } from './read/queryRouter.ts';
 ${
         adapter.isolateImports().map((line) => line + '\n').join('')
-    }${systemImport}import { initCommandRouter } from './write/commandRouter.ts';
+    }${systemImport}${joinImport}import { initCommandRouter } from './write/commandRouter.ts';
 
 setupLogger({
     logLevel: parseLogLevel(process.env.LOG_LEVEL),
@@ -978,7 +1115,7 @@ setupLogger({
     useConsoleColors: process.env.LOG_FORMAT === 'pretty',
 });
 
-initMongoDB();
+${joinLine}initMongoDB();
 initCommandRouter();
 initQueryRouter();
 ${systemLine}${adapter.isolateStoreLines().join('\n')}
@@ -1089,15 +1226,40 @@ export function httpTs(
         ? ''
         : '\n    // Every HTTP isolate loads its own keys; boot has checked the config already.\n    void prepareAuth(AUTH_MODEL).catch(() => {});\n' +
             (auth === 'issue' ? '    void prepareSignIn().catch(() => {});\n' : '');
-    return `import { Exception, getLogger } from '@nimbus-cqrs/core';
+    const v05 = app.v05;
+    const lines = (list: string[]) => list.map((line) => line + '\n').join('');
+    // 0.5: the parts install their checks first, and the framing headers have a module of their own (R16-13).
+    const hooksImport = v05 === undefined ? '' : "import './hooks.ts';\n";
+    const partImports = v05 === undefined
+        ? ''
+        : lines([...v05.routes.imports, ...v05.health.imports, "import { applyFraming } from './shared/framing.ts';"]);
+    const framing = v05 === undefined
+        ? `app.use(secureHeaders(devConsole ? { crossOriginResourcePolicy: 'cross-origin' } : {}));
+
+// No answer is a page: it loads nothing and no page frames it; a stored file is also sandboxed (R15-78).
+export const API_CSP = "default-src 'none'; frame-ancestors 'none'";
+app.use(async (c: Context, next: Next) => {
+    await next();
+    c.res.headers.set('Content-Security-Policy', c.req.path.startsWith('/files/') ? API_CSP + '; sandbox' : API_CSP);
+});`
+        : 'applyFraming(app, devConsole);';
+    const partStatus = v05 === undefined ? '' : v05.health.status.map((line) => '\n            ' + line).join('');
+    const earlyRoutes = v05 === undefined || v05.routes.beforeReady.length === 0
+        ? ''
+        : '\n// The doors of the 0.5 parts that need no ready worker.\n' + lines(v05.routes.beforeReady);
+    const lateRoutes = v05 === undefined ? '' : lines(v05.routes.afterReady);
+    return `${hooksImport}import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { CORRELATION_ID_KEY, getCorrelationId, handleError, logger } from '@nimbus-cqrs/hono';
 import { getEnv } from '@nimbus-cqrs/utils';
 import { trace } from '@opentelemetry/api';
 import { ulid } from '@std/ulid';
 import { type Context, Hono, type Next } from 'hono';
 import { cors } from 'hono/cors';
-import { secureHeaders } from 'hono/secure-headers';
-${authImports}import httpDevRouter from './dev/http.ts';
+${
+        v05 === undefined
+            ? "import { secureHeaders } from 'hono/secure-headers';\n"
+            : ''
+    }${authImports}import httpDevRouter from './dev/http.ts';
 import { probe as probeEventStore } from './eventstore/store.ts';
 ${fileImports}${flagImports}import { OPENAPI } from './openapi.ts';
 import { PROCESS_MANAGERS, SUBSCRIPTION_IDS } from './names.ts';
@@ -1109,7 +1271,7 @@ import { healthReport } from './shared/health.ts';
 import { classify, describe } from './shared/failure.ts';
 ${gateImports}import { statuses } from './shared/registry.ts';
 ${signInImports}${systemImport}import httpCommandRouter from './write/http.ts';
-
+${partImports}
 export const app = new Hono();
 
 const CORRELATION_HEADERS = ['x-correlation-id', 'x-request-id', 'request-id'];
@@ -1131,14 +1293,7 @@ app.use(async (c: Context, next: Next) => {
 // 1003: the console surface and the headers that let a page of another origin use the app; off unless asked for.
 const devConsole = Deno.env.get('DEV_CONSOLE') === 'true';
 if (devConsole) app.use(cors({ origin: '*', allowMethods: ['GET', 'POST', 'OPTIONS'] }));
-app.use(secureHeaders(devConsole ? { crossOriginResourcePolicy: 'cross-origin' } : {}));
-
-// No answer is a page: it loads nothing and no page frames it; a stored file is also sandboxed (R15-78).
-export const API_CSP = "default-src 'none'; frame-ancestors 'none'";
-app.use(async (c: Context, next: Next) => {
-    await next();
-    c.res.headers.set('Content-Security-Policy', c.req.path.startsWith('/files/') ? API_CSP + '; sandbox' : API_CSP);
-});
+${framing}
 
 // Deno.serve has no read timeouts, so the body is read against two deadlines here (R15-78).
 export const BODY_READ_TIMEOUT_MS = Number(Deno.env.get('BODY_READ_TIMEOUT_MS')) || 60_000;
@@ -1250,7 +1405,7 @@ const health = async (c: Context) => {
             readStore,
             subscriptions: report.status.subscriptions,
             processes: report.status.processes,
-            worker: report.status.worker,${authStatus}${flagsStatus}
+            worker: report.status.worker,${authStatus}${flagsStatus}${partStatus}
             // The keys of the previous release, kept for one more.
             mongoDb: readStore,
             ${adapter.legacyEventStoreHealthKey()}: eventStore,
@@ -1278,7 +1433,7 @@ app.get('/health/subscriptions', healthSubscriptions);
 // The client contract of 1004, the same bytes as openapi.json; a door's shape is no secret (R15-52).
 app.get('/openapi.json', (c: Context) =>
     c.body(OPENAPI, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }));
-${signInRoutes}
+${signInRoutes}${earlyRoutes}
 // Rows without the fields of this release would miss in answers, and a command taken before the subscriptions know
 // where they start would miss the policies that start at the end.
 app.use(async (c: Context, next: Next) => {
@@ -1291,7 +1446,7 @@ app.use(async (c: Context, next: Next) => {
 // client can't tell which backend is behind it.
 ${systemRoutes}app.route('/', httpCommandRouter);
 app.route('/', httpQueryRouter);
-${fileRoutes}
+${fileRoutes}${lateRoutes}
 // Dev-only 1003 surface for an external domain console.
 if (devConsole) app.route('/', httpDevRouter);
 
@@ -1465,6 +1620,7 @@ export function denoJson(
     adapter: NimbusEventSourcingDbAdapter,
     hasTests: boolean,
     files: Map<string, string> = new Map(),
+    parts: { tasks: Record<string, string>; packages: Record<string, string> } = { tasks: {}, packages: {} },
 ): string {
     const packages: Record<string, string> = {
         '@nimbus-cqrs/core': 'jsr:@nimbus-cqrs/core@^2.1.2',
@@ -1486,10 +1642,11 @@ export function denoJson(
         'mongodb': 'npm:mongodb@7.1.1',
         'zod': 'npm:zod@^4.3.6',
         ...adapter.storePackages(),
-        ...packagesUsed(files),
+        ...packagesUsed(files, parts.packages),
     };
     const imports = Object.keys(packages).sort().map((name) => '        ' + q2(name) + ': ' + q2(packages[name]));
-    const testTask = hasTests ? ',\n        "test": "deno test -A"' : '';
+    const testTask = (hasTests ? ',\n        "test": "deno test -A"' : '') +
+        Object.entries(parts.tasks).map(([name, task]) => ',\n        ' + q2(name) + ': ' + q2(task)).join('');
     return `{
     "tasks": {
         "dev": "APP_ROLE=all deno run -A --watch src/main.ts",
@@ -1553,7 +1710,7 @@ export const denoRights = (uploads: boolean): string[] => [
     `--allow-write=${uploads ? '/app/files,' : ''}${HEARTBEAT_FILE}`,
 ];
 
-export function dockerfile(auth = false, uploads = false): string {
+export function dockerfile(auth = false, uploads = false, copies: string[] = []): string {
     const rights = denoRights(uploads);
     return `FROM ${DENO_IMAGE}
 
@@ -1561,7 +1718,7 @@ WORKDIR /app
 # The packages of deno.lock and nothing else; without the file the build stops (see README).
 COPY deno.json deno.lock ./
 COPY src src
-${auth ? 'COPY auth.yaml auth.yaml\n' : ''}
+${auth ? 'COPY auth.yaml auth.yaml\n' : ''}${copies.map((file) => `COPY ${file} ${file}\n`).join('')}
 RUN deno cache --frozen src/main.ts src/worker.ts src/ops.ts
 # The repair CLI of 1001 M16: docker compose exec worker ops status
 RUN printf '%s\\n' '#!/bin/sh' 'exec deno run ${rights.join(' ')} --quiet /app/src/ops.ts "$@"' > /usr/local/bin/ops \\

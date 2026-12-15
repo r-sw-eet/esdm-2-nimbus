@@ -2,6 +2,7 @@
 // changes in the emitted store (a PostgreSQL beside EventSourcingDB, the split before the append).
 
 import { planBoundary } from '../../model/boundaryPlan.ts';
+import { partLines } from './parts.ts';
 import type { Field, Model } from '../../model/types.ts';
 import { snake } from '../../support/str.ts';
 import { hasUploads } from './doorEmitter.ts';
@@ -126,16 +127,19 @@ export const classesTs = (model: Model): string => {
     const signIn = signsIn(model);
     const files = hasUploads(model);
     const password = passwordSecret(model);
+    // 0.5: the parts erase what they keep of a subject (passkeys, factor secrets, the not-before row, ...).
+    const parts = partLines((part) => part.forgetLines?.(model));
     const forget = [
         ...(signIn ? ['    await prepareSignInStore();', '    await forgetAccount(subject);'] : []),
         ...(files ? ['    await forgetFiles(subject);'] : []),
+        ...parts.lines,
     ];
     return `// The field marks of 0003 per event type, from the model: the store splits every write by them.
 
 import type { EventClasses } from './personalStore.ts';
 ${files ? "import { forgetFiles } from '../shared/files.ts';\n" : ''}${
         signIn ? "import { forgetAccount, prepareSignInStore } from '../shared/signInStore.ts';\n" : ''
-    }
+    }${parts.imports.map((line) => line + '\n').join('')}
 export type Classes = Record<string, EventClasses>;
 
 export const CLASSES: Classes = {

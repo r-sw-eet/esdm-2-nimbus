@@ -104,7 +104,8 @@ export const legacyCursors: LegacyCursors = {
     }
 
     /** The cursors move from the PostgreSQL table to the read store; only a policy's id changed (`<policy>_1`). */
-    protected override legacyId(kind: SubscriptionKind, item: string): string {
+    protected override legacyId(kind: SubscriptionKind, item: string): string | null {
+        if (kind === 'part') return null;
         const prefix = { projection: '', policy: '', process: 'pm_', handler: 'handler_' }[kind];
         return prefix + snake(item) + '_1';
     }

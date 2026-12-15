@@ -4,6 +4,7 @@ import { commonScope, scopeOf } from '../../feel/feel.ts';
 import type { Model } from '../../model/types.ts';
 import { compileFeel, compilePredicate, feelImport, mappedField, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
+import { v05On } from './parts.ts';
 import { flagsLiteral, reactionWhen, whenPredicate } from './systemEmitter.ts';
 
 /** Emission of external systems (proposal 0010) for the Nimbus targets. */
@@ -211,6 +212,8 @@ const routeBlock = (route: RoutePlan, source: string): string[] => {
         '            401,',
         '        );',
         '    }',
+        // R16-10: an inbound route takes its limit after its token, as the door `inbound/<route>`.
+        ...(v05On() ? [`    await namedDoor(c, ${q('inbound/' + route.name)});`] : []),
         '    const body = parseBody(raw);',
         "    if (body === null || typeof body !== 'object' || Array.isArray(body)) {",
         "        throw new InvalidInputException('the body must be a JSON object', { errorCode: 'INVALID_INPUT' });",
@@ -271,6 +274,7 @@ export const externalRoutes = (plan: WiringPlan, source: string): string => {
         "import { Hono } from 'hono';",
         ...(plan.routes.some((r) => r.actor !== null) ? ["import { ANONYMOUS } from '../shared/caller.ts';"] : []),
         "import { DOOR } from '../shared/door.ts';",
+        ...(v05On() ? ["import { namedDoor } from '../shared/doorChecks.ts';"] : []),
         "import { parseBody, rawBody } from '../write/body.ts';",
         `import { ${runtime.join(', ')} } from './runtime.ts';`,
         ...[...imports].map(([path, names]) => `import { ${[...names].join(', ')} } from '${path}';`),
