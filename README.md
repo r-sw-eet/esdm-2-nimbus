@@ -1,10 +1,9 @@
 # esdm-2-nimbus
 
-Version: v0.5.0 (blueprint 0.5: rate limits, framing and proof of work, a key ring for secrets, the audit log, a
-second factor with passkeys and account locks, early token end, safe downloads with an upload scan, and a production
-setup)
+Version: v0.6.0 (blueprint 0.6: recurring jobs, mail content, outbound webhooks, live app events, model versioning,
+exports and imports, personal data export, notifications, custom code stubs, telemetry and an agent MCP server)
 
-Implements blueprint 0.5
+Implements blueprint 0.6
 ([esdm-extensions/blueprint](https://github.com/r-sw-eet/esdm-extensions/blob/main/blueprint/BLUEPRINT.md)).
 
 ## The ESDM generator family
@@ -12,7 +11,7 @@ Implements blueprint 0.5
 | Generator | Language / framework                                                     | Repository                                                     |
 |-----------|--------------------------------------------------------------------------|----------------------------------------------------------------|
 | symfony   | PHP / Symfony 7                                                          | [esdm-2-symfony](https://github.com/r-sw-eet/esdm-2-symfony)   |
-| nimbus    | TypeScript / NestJS                                                      | [esdm-2-nimbus](https://github.com/r-sw-eet/esdm-2-nimbus)     |
+| nimbus    | TypeScript / Nimbus                                                      | [esdm-2-nimbus](https://github.com/r-sw-eet/esdm-2-nimbus)     |
 | python    | Python / Django                                                          | [esdm-2-python](https://github.com/r-sw-eet/esdm-2-python)     |
 | rust      | Rust                                                                     | [esdm-2-rust](https://github.com/r-sw-eet/esdm-2-rust)         |
 | opencqrs  | Java / Spring + [spec repo](https://github.com/r-sw-eet/esdm-extensions) | [esdm-2-opencqrs](https://github.com/r-sw-eet/esdm-2-opencqrs) |
@@ -37,7 +36,7 @@ is kept):
 
 | Layer                | Technology                                                                                                                                     |
 |----------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| Model / input format | [ESDM](https://www.esdm.io/) + [esdm-extensions](https://github.com/r-sw-eet/esdm-extensions) proposals 0001-0010, 1001-1003                   |
+| Model / input format | [ESDM](https://www.esdm.io/) + [esdm-extensions](https://github.com/r-sw-eet/esdm-extensions) proposals 0001-0020, 1001-1009                   |
 | Generator runtime    | [Deno](https://deno.com/) · [TypeScript](https://www.typescriptlang.org/)                                                                      |
 | Generated app        | [Nimbus](https://nimbus.overlap.at/) (`@nimbus-cqrs`) · [Hono](https://hono.dev/) HTTP                                                         |
 | Event store          | [EventSourcingDB](https://www.eventsourcingdb.io/) (`nimbus-eventsourcingdb`) or [PostgreSQL](https://www.postgresql.org/) (`nimbus-postgres`) |
@@ -185,9 +184,11 @@ nimbus is the reference the other generators of the family compare against, so t
 The wiring directory is found next to the model (`<model>/external-systems` or `<model>/../external-systems`) or given
 with `--wiring`.
 
-The model layer is framework-agnostic; `src/adapter/nimbus/` is the only place that knows the target stack. Generated
-apps have **no manual-code seam** — reactions are `policy` documents in the model and external egress consumes the event
-stream downstream, so you change behavior by changing the model and regenerating, never by hand-editing the output.
+The model layer is framework-agnostic; `src/adapter/nimbus/` is the only place that knows the target stack. Hand-written
+code has one place in a generated app: the stubs of proposal 1005. The annotation `esdm-extensions.io/custom` on a command
+or a policy names a stub, the generator writes its body once to `custom/` and never overwrites it after you changed it
+(`deno task custom` shows and resets stubs). Everything else changes by changing the model and generating again, never by
+editing the output; side effects are calls and webhooks of the model, or a consumer of the event stream.
 
 ## Prerequisites
 
