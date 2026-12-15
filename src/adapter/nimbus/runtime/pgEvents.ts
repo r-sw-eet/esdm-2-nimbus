@@ -23,6 +23,7 @@ export type StoreEvent = {
     /** Who wrote it (R15-12): `{subject, tenant}`, plus `realSubject` and `system` when set; null before 0.4. */
     caller: Record<string, unknown> | null;
     version: number; // @v06
+    traceparent?: string | null; // @v06
 };
 
 // Named, never `*`: a later release adds a column under this one's prepared statements.
@@ -39,6 +40,7 @@ export const EVENT_COLUMNS = [
     'recorded_on',
     'caller',
     'event_version', // @v06
+    'traceparent', // @v06
 ];
 
 export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
@@ -57,6 +59,7 @@ export const rowToStoreEvent = (row: Record<string, unknown>): StoreEvent => {
         recordedOn: row.recorded_on as Date,
         caller: row.caller !== null && typeof row.caller === 'object' ? row.caller as Record<string, unknown> : null,
         version: Number(row.event_version ?? 1), // @v06
+        traceparent: typeof row.traceparent === 'string' ? row.traceparent : null, // @v06
     };
 };
 

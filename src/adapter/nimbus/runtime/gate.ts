@@ -255,7 +255,7 @@ export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
         const byActor = caller.actors.some((a) => door.actors!.includes(a));
         // @v06 {
         if (!byActor && !roles.some((r) => r.doors.includes(door.path))) {
-            count('esdm_access_refused_total', { door: door.name, code: 'ACCESS_DENIED' });
+            count('esdm_access_refused_total', { door: door.name, code: 'FORBIDDEN' });
             throw forbidden(door.name, [...door.actors]);
         }
         // @v06 }
