@@ -6,6 +6,7 @@ import { findingsOf, generateApp, privateApp, privateExample, privateTest } from
 import { versionsTableTs } from '../src/adapter/nimbus/v06/versions.ts';
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { readSteps } from '../src/lint/v06/versionsPlan.ts';
+import { checkFeel, parseFeel } from '../src/feel/feel.ts';
 
 const VECTOR = JSON.parse(Deno.readTextFileSync(new URL('./v06/upcast-steps.json', import.meta.url)));
 
@@ -147,4 +148,21 @@ Deno.test('each lint code of 0018 is raised by its fixture, and an error refuses
         );
         assertEquals(out.code, severity === 'error' ? 1 : 0, `0018-${code}`);
     }
+});
+
+Deno.test('string() and number() parse anywhere in a step; the checker refuses them outside the steps', () => {
+    assertEquals(parseFeel('number(data.amount) * 100'), {
+        t: 'bin',
+        op: '*',
+        l: { t: 'call', fn: 'number', args: [{ t: 'path', target: { t: 'id', name: 'data' }, property: 'amount' }] },
+        r: { t: 'num', v: 100 },
+    });
+    assertEquals(parseFeel('string(number(x))'), {
+        t: 'call',
+        fn: 'string',
+        args: [{ t: 'call', fn: 'number', args: [{ t: 'id', name: 'x' }] }],
+    });
+    assertEquals(checkFeel(parseFeel('string(amount) = "1"'), { amount: { is: 'number' } }, 'predicate'), [
+        'string() is read only in the steps of a versions document (0018)',
+    ]);
 });

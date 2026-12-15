@@ -195,22 +195,20 @@ export const usesVersions = (model: Model): boolean => model.v06.versions.length
 
 // ---- the 0002 expressions of the steps -----------------------------------------------------------------------
 
-/** The conversion functions a step may call outermost (FEEL `string()` and `number()`), beside 0002. */
+/** The conversion functions of a step (FEEL `string()` and `number()`); the parser reads them anywhere. */
 export type Conversion = 'string' | 'number';
 
-/** A step expression: an optional outer conversion around one 0002 expression. */
+/** A step expression: the conversion it answers through when that is its outermost call, and the whole node. */
 export interface StepExpression {
     convert: Conversion | null;
     node: FeelNode;
 }
 
-const OUTER = /^\s*(string|number)\s*\(([\s\S]*)\)\s*$/;
-
 /** Parses a step expression; throws with the parser's message when it is not one. */
 export const parseStepExpression = (source: string): StepExpression => {
-    const outer = OUTER.exec(source);
-    if (outer !== null) return { convert: outer[1] as Conversion, node: parseFeel(outer[2]) };
-    return { convert: null, node: parseFeel(source) };
+    const node = parseFeel(source);
+    const convert = node.t === 'call' && (node.fn === 'string' || node.fn === 'number') ? node.fn : null;
+    return { convert, node };
 };
 
 // ---- shapes of the lock file (R17-104) ------------------------------------------------------------------------

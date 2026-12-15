@@ -9,6 +9,7 @@ import type { Caller } from './caller.ts';
 import { accessDenied, actingAsRefused, invalidInput } from './errors.ts';
 import { type DoorSpec, gate } from './gate.ts';
 import { callerPage, type IndexedEvent, type PersonalRow, personalRowsOf } from '../eventstore/auditIndex.ts';
+import { typesOf } from './upcast.ts'; // @v06
 
 /** AUDIT_PAGE_DEFAULT and AUDIT_PAGE_MAX of the blueprint constants. */
 export const AUDIT_PAGE_DEFAULT = 50;
@@ -35,6 +36,7 @@ export interface AuditEvent {
     caller: Record<string, unknown> | null;
     /** The `event_id` its rows of `personal_events` carry: the event id, the outbox id on EventSourcingDB. */
     key: string | null;
+    version: number; // @v06
 }
 
 /** The record door of one aggregate with `audit` (R16-28). */
@@ -262,12 +264,20 @@ export const changesOf = (
     return changes;
 };
 
-/** One entry: the store event id, its time, its model type name, version 1 (0018 is 0.6), the caller as stored. */
+// @v05only {
+// /** One entry: the store event id, its time, its model type name, version 1 (0018 is 0.6), the caller as stored. */
+// @v05only }
+// @v06 {
+/** One entry: the store event id and time, its current model name, its stored version, the stored caller. */
+// @v06 }
 const entryOf = (event: AuditEvent, type: AuditEventType, changes: Change[]) => ({
     event: event.id,
     time: event.time,
     type: type.name,
-    version: 1,
+    // @v05only {
+    // version: 1,
+    // @v05only }
+    version: event.version, // @v06
     caller: event.caller ?? {},
     changes,
 });
@@ -355,7 +365,10 @@ export const callerDoor = (model: AuditModel) => async (c: Context) => {
     const { total, rows: found } = await callerPage({
         subject,
         tenant: own ? null : caller.tenant,
-        types: storedTypes,
+        // @v05only {
+        // types: storedTypes,
+        // @v05only }
+        types: storedTypes === null ? null : storedTypes.flatMap(typesOf), // @v06
         from: params.from,
         to: params.to,
         oldestFirst: params.oldestFirst,
@@ -368,7 +381,10 @@ export const callerDoor = (model: AuditModel) => async (c: Context) => {
         : new Map();
     const items = found.flatMap((hit) => {
         const event = (events.get(hit.storeSubject) ?? []).find((e) => e.id === hit.eventId);
-        const type = model.events[hit.type];
+        // @v05only {
+        // const type = model.events[hit.type];
+        // @v05only }
+        const type = event === undefined ? undefined : model.events[event.type]; // @v06
         if (event === undefined || type === undefined) return [];
         const door = model.records[`${type.context}/${type.aggregate}`];
         const mine = rows.get(event.id) ?? [];

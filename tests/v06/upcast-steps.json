@@ -631,6 +631,92 @@
                 ]
             },
             "fails": "step 3 convert amount"
+        },
+        {
+            "name": "number() inside arithmetic",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "12.5"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount) * 100"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "amount": 1250.0
+            }
+        },
+        {
+            "name": "string() inside a condition",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "n": 3
+            },
+            "steps": {
+                "2": [
+                    {
+                        "add": {
+                            "field": "label",
+                            "value": "if data.n > 0 then string(data.n) else \"none\""
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "n": 3,
+                "label": "3"
+            }
+        },
+        {
+            "name": "number() of string() nested",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "zip": "012345"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "zip",
+                            "type": "number",
+                            "value": "number(string(data.zip))"
+                        }
+                    }
+                ]
+            },
+            "expect": {
+                "zip": 12345
+            }
+        },
+        {
+            "name": "number() of no number inside arithmetic fails",
+            "current": 2,
+            "version": 1,
+            "input": {
+                "amount": "n/a"
+            },
+            "steps": {
+                "2": [
+                    {
+                        "convert": {
+                            "field": "amount",
+                            "type": "number",
+                            "value": "number(data.amount) * 100"
+                        }
+                    }
+                ]
+            },
+            "fails": "it answers null"
         }
     ]
 }

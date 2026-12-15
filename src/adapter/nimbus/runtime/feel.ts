@@ -163,3 +163,20 @@ export const now = (): string => new Date().toISOString();
 
 /** A mapped optional field: a null states nothing, so the field is left out. */
 export const given = (name: string, value: Feel): Record<string, Feel> => value == null ? {} : { [name]: value };
+// @v06 {
+
+/** FEEL `string()` (0018 steps): the text of a number, a text or a boolean; null for anything else. */
+export const asText = (value: Feel): string | null =>
+    typeof value === 'string'
+        ? value
+        : (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean'
+        ? String(value)
+        : null;
+
+/** FEEL `number()` (0018 steps): the number a text spells (decimal, optional exponent), a number as it is. */
+export const asNumber = (value: Feel): number | null => {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value !== 'string' || !/^\s*-?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(value)) return null;
+    return Number(value);
+};
+// @v06 }

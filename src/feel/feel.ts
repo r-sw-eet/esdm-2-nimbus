@@ -99,6 +99,8 @@ const ARITY: Record<string, number> = {
     'list contains': 2,
     'count': 1,
     'sum': 1,
+    'string': 1,
+    'number': 1,
 };
 
 const open = (type: FeelType): boolean => type.is === 'any' || type.is === 'null';
@@ -409,6 +411,10 @@ class Check {
                 }
                 return { is: 'number', whole: item.is === 'number' ? item.whole : undefined };
             }
+            case 'string':
+            case 'number':
+                // The app's FEEL runtime has them only with a 0.6 part; a step is compiled, not checked.
+                return this.fail(`${node.fn}() is read only in the steps of a versions document (0018)`);
             case 'list contains':
                 if (types[0].is === 'list') {
                     this.equal(node.args[0], types[0].item, node.args[1], types[1]);

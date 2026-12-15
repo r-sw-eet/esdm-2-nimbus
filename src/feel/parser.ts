@@ -27,7 +27,10 @@ export type FeelNode =
     // the item, which the check sets from the schema.
     | { t: 'filter'; list: FeelNode; cond: FeelNode; names?: string[] };
 
-const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum'];
+// @v05only {
+// const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum'];
+// @v05only }
+const FUNCTIONS = ['date', 'duration', 'contains', 'count', 'sum', 'string', 'number']; // @v06
 
 const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 

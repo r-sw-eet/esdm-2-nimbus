@@ -8,7 +8,7 @@ import type { Aggregate, Field, Model } from '../../../model/types.ts';
 import { camel, studly } from '../../../support/str.ts';
 import { compileFeel } from '../feelTs.ts';
 import type { NimbusEventSourcingDbAdapter, SubscriptionSpec } from '../nimbusAdapter.ts';
-import type { OpsVerb, Part05 } from '../parts.ts';
+import { type OpsVerb, type Part05, v06On } from '../parts.ts';
 import { q } from '../quote.ts';
 import { needsPersonalStore } from '../storeEmitter.ts';
 
@@ -58,9 +58,9 @@ export const auditModelTs = (model: Model, adapter: NimbusEventSourcingDbAdapter
         classed
             ? "import { load as storedEvents } from './eventstore/raw.ts';"
             : "import { load as storedEvents } from './eventstore/store.ts';",
-        `import { ${
-            classed && esdb ? 'outboxOf, ' : ''
-        }type StoreEvent, storeEventToNimbusEvent } from './eventstore/store.ts';`,
+        `import { ${classed && esdb ? 'outboxOf, ' : ''}type StoreEvent, storeEventToNimbusEvent${
+            v06On() && esdb ? ', storedVersion' : ''
+        } } from './eventstore/store.ts';`,
         `import { type AuditRow, insertRows${
             esdb && !classed ? ', useOwnDb' : ''
         } } from './eventstore/auditIndex.ts';`,
@@ -86,6 +86,8 @@ export const auditModelTs = (model: Model, adapter: NimbusEventSourcingDbAdapter
         '        subject: event.subject,',
         '        data: (event.data ?? {}) as Record<string, unknown>,',
         '        caller: event.caller ?? null,',
+        // R17-96: the version the event was stored at.
+        ...(v06On() ? [`        version: ${esdb ? 'storedVersion(stored)' : 'stored.version'},`] : []),
         `        key: ${!classed ? 'null' : esdb ? 'outboxOf(stored)' : 'event.id'},`,
         '    };',
         '};',

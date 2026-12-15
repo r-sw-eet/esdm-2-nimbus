@@ -2,7 +2,7 @@ import type { FeelNode } from '../../feel/parser.ts';
 import type { BoundaryPlan } from '../../model/boundaryPlan.ts';
 import { compilePredicate } from './feelTs.ts';
 import { q } from './quote.ts';
-import { v05On } from './parts.ts';
+import { v05On, v06On } from './parts.ts';
 import { lookupKind } from './storeEmitter.ts';
 
 /** Emission of dynamic consistency boundaries (proposal 0007) for the Nimbus targets. */
@@ -313,7 +313,7 @@ import {
 `;
 
 /** EventSourcingDB: read position, EventQL read, and one bounded precondition (0007 section 5). */
-export const esdbBoundaryStore = (personal = false): string =>
+const esdbStore = (personal: boolean): string =>
     `import { InvalidInputException } from '@nimbus-cqrs/core';
 ${
         personal
@@ -346,6 +346,12 @@ const literal = (value: unknown): string => {
     throw new InvalidInputException('A boundary key is a text, a number or a boolean', { errorCode: 'UNSAFE_KEY' });
 };
 ${personal ? (v05On() ? esdbPersonalRing() : ESDB_PERSONAL) : ESDB_PLAIN}${CHECKED}`;
+
+/** EventSourcingDB with 0018: the earlier type names asked for, and every stored event read upcast. */
+export const esdbBoundaryStore = (personal = false): string => {
+    const text = esdbStore(personal);
+    return v06On() ? versioned(text, [ESDB_VERSION, ...(personal ? ESDB_PERSONAL_EDITS : ESDB_PLAIN_EDITS)]) : text;
+};
 
 const ESDB_PLAIN = `
 const selector = (instances: Instance[]): string =>
@@ -596,8 +602,10 @@ const postgresPersonalRing = (): string => {
 };
 
 /** PostgreSQL: read without the append lock, then append in one statement on unchanged instances (0007 section 5). */
-export const postgresBoundaryStore = (personal = false): string =>
-    personal && v05On() ? postgresPersonalRing() : postgresStore(personal);
+export const postgresBoundaryStore = (personal = false): string => {
+    const text = personal && v05On() ? postgresPersonalRing() : postgresStore(personal);
+    return v06On() ? versioned(text, personal ? PG_PERSONAL_EDITS : PG_PLAIN_EDITS) : text;
+};
 
 const postgresStore = (personal: boolean): string =>
     personal
@@ -655,3 +663,143 @@ export const guard = async (instances: Instance[], judge: (stored: Item[]) => vo
     return [isInstanceUnchangedSince(clauses, position)];
 };
 ${CHECKED}`;
+
+// ---- 0018 (R17-93, R17-96): a boundary asks for every stored name of its types and reads the current shape ----
+
+type TextEdit = readonly [string, string];
+
+const IMPORTS_END = "    writeEvents,\n} from './decide.ts';\n";
+
+const VERSIONED_HELPERS = `import { typesOf, upcast } from '../shared/upcast.ts';
+
+/** R17-96: one clause per stored name of its type, the current one and every \`was\` name. */
+const stored = <C extends { type: string }>(clauses: C[]): C[] =>
+    clauses.flatMap((clause) => typesOf(clause.type).map((type) => ({ ...clause, type })));
+
+/** R17-93: a stored event as the invariants read it, in its current type and shape. */
+const current = (id: string, type: string, version: number, data: Record<string, unknown>): Item => {
+    const shape = upcast(type, version, data, id);
+    return { type: shape.type, data: shape.data };
+};
+`;
+
+const ESDB_VERSION: TextEdit = [
+    IMPORTS_END,
+    IMPORTS_END + VERSIONED_HELPERS + `
+/** R17-92: the version an event was stored at; one without a version part is version 1. */
+const versionOf = (data: unknown): number => {
+    const version = (data as { nimbusMeta?: { version?: unknown } } | null)?.nimbusMeta?.version;
+    return typeof version === 'number' && Number.isInteger(version) && version > 1 ? version : 1;
+};
+`,
+];
+
+const ESDB_PLAIN_EDITS: TextEdit[] = [
+    [
+        'instances.flatMap((instance) => instance.clauses).map((clause) =>',
+        'stored(instances.flatMap((instance) => instance.clauses)).map((clause) =>',
+    ],
+    [
+        `    return rows.map((row) => ({
+        type: row.type,
+        data: (row.data?.payload ?? row.data) as Record<string, unknown>,
+    }));`,
+        `    return rows.map((row) =>
+        current(row.id, row.type, versionOf(row.data), (row.data?.payload ?? row.data) as Record<string, unknown>)
+    );`,
+    ],
+];
+
+const ESDB_PERSONAL_EDITS: TextEdit[] = [
+    ['await resolve(clauses);', 'await resolve(stored(clauses));'],
+    [
+        'type Read = Item & { outbox: string | null };',
+        'type Read = Item & { outbox: string | null; id: string; version: number };',
+    ],
+    [
+        `            outbox: typeof outbox === 'string' ? outbox : null,
+        };`,
+        `            outbox: typeof outbox === 'string' ? outbox : null,
+            id: row.id,
+            version: versionOf(row.data),
+        };`,
+    ],
+    [
+        `    return items.map((item) => ({
+        type: item.type,
+        data: item.outbox === null
+            ? item.data
+            : joinData(item.data, rows.get(item.outbox) ?? []) as Record<string, unknown>,
+    }));`,
+        `    return items.map((item) =>
+        current(
+            item.id,
+            item.type,
+            item.version,
+            item.outbox === null ? item.data : joinData(item.data, rows.get(item.outbox) ?? []) as Record<string, unknown>,
+        )
+    );`,
+    ],
+];
+
+// The store's query answers each row's stored version beside the fields its type names.
+const PG_VERSION: TextEdit = [
+    IMPORTS_END,
+    IMPORTS_END + VERSIONED_HELPERS + `
+/** R17-92: the version a row was stored at; the store's query answers it beside the type, id and data. */
+const storedVersion = (row: object): number => (row as { version?: number }).version ?? 1;
+`,
+];
+
+const PG_PLAIN_EDITS: TextEdit[] = [
+    PG_VERSION,
+    [
+        `    const clauses = [
+        ...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values(),
+    ];
+    const position = (await head()) ?? 0;
+    judge(await query(clauses));`,
+        `    const clauses = stored([
+        ...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values(),
+    ]);
+    const position = (await head()) ?? 0;
+    judge((await query(clauses)).map((row) => current(row.id, row.type, storedVersion(row), row.data)));`,
+    ],
+];
+
+const PG_PERSONAL_EDITS: TextEdit[] = [
+    PG_VERSION,
+    [
+        `    const position = (await head()) ?? 0;
+    judge(await joined(await query(clauses)));
+
+    return [isInstanceUnchangedSince(clauses, position)];`,
+        `    const read = stored(clauses);
+    const position = (await head()) ?? 0;
+    judge(await joined(await query(read)));
+
+    return [isInstanceUnchangedSince(read, position)];`,
+    ],
+    [
+        `const joined = async (items: { id: string; type: string; data: Record<string, unknown> }[]): Promise<Item[]> => {
+    const rows = await rowsOfEvents(items.map((item) => item.id));
+    return items.map((item) => ({
+        type: item.type,
+        data: joinData(item.data, rows.get(item.id) ?? []) as Record<string, unknown>,
+    }));
+};`,
+        `const joined = async (items: { id: string; type: string; data: Record<string, unknown> }[]): Promise<Item[]> => {
+    const rows = await rowsOfEvents(items.map((item) => item.id));
+    return items.map((item) =>
+        current(item.id, item.type, storedVersion(item), joinData(item.data, rows.get(item.id) ?? []) as Record<string, unknown>)
+    );
+};`,
+    ],
+];
+
+/** Applies each edit once; a store text that has changed under an edit is a generator bug, never a silent skip. */
+const versioned = (text: string, edits: readonly TextEdit[]): string =>
+    edits.reduce((out, [from, to]) => {
+        if (out.split(from).length !== 2) throw new Error('the boundary store has changed: ' + from.slice(0, 60));
+        return out.replace(from, () => to);
+    }, text);

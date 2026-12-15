@@ -26,14 +26,11 @@ const MAP_PATH = 'src/shared/versionMap.ts';
 
 // ---- src/versions.ts ---------------------------------------------------------------------------------------
 
-const CONVERT: Record<string, string> = { string: 'asText', number: 'asNumber' };
-
 /** A step expression as TypeScript over its one root (`data`, or `row` for `back`). */
 const compiled = (source: string, root: 'data' | 'row'): string => {
-    const { convert, node } = parseStepExpression(source);
-    const body = compileFeel(node, (name) => name === root ? root : undefined);
+    const body = compileFeel(parseStepExpression(source).node, (name) => name === root ? root : undefined);
     const param = new RegExp(`\\b${root}\\b`).test(body) ? root : '_' + root;
-    return `(${param}) => ${convert === null ? body : `${CONVERT[convert]}(${body})`}`;
+    return `(${param}) => ${body}`;
 };
 
 const stepTs = (step: Step): string | null => {
@@ -110,13 +107,12 @@ export const versionsTableTs = (
     }
     lines.push('};');
     const body = lines.join('\n');
-    const helpers = ['asNumber', 'asText'].filter((name) => body.includes(name + '('));
     return [
         '// The versions of the model (0018): the steps of every event and of the API, generated from its `versions`',
         '// documents. Every reader of the event store upcasts through them; nothing stored is ever rewritten.',
         '',
         ...(body.includes('feel.') ? ["import * as feel from './shared/feel.ts';"] : []),
-        `import { ${[...helpers, 'type Versions'].join(', ')} } from './shared/upcast.ts';`,
+        "import type { Versions } from './shared/upcast.ts';",
         '',
         body,
         '',

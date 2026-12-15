@@ -108,21 +108,6 @@ const drop = (data: Doc, path: string): void => {
     if (at !== null) delete at[0][at[1]];
 };
 
-/** FEEL `string()`: the text of a number, a text or a boolean; null for anything else. */
-export const asText = (value: unknown): string | null =>
-    typeof value === 'string'
-        ? value
-        : (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean'
-        ? String(value)
-        : null;
-
-/** FEEL `number()`: the number a text spells (decimal, optional exponent), a number as it is; null for anything else. */
-export const asNumber = (value: unknown): number | null => {
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'string' || !/^\s*-?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?\s*$/.test(value)) return null;
-    return Number(value);
-};
-
 /** Whether a value is of a JSON Schema type. */
 export const ofType = (type: string, value: unknown): boolean => {
     switch (type) {

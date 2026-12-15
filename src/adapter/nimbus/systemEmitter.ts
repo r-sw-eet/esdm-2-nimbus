@@ -131,7 +131,8 @@ export const needsSystem = (model: Model): boolean => Object.values(systemParts(
 
 const runtime = (name: string): string =>
     hooked(Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url)), v05On(), v06On());
-const feelSource = (name: string): string => Deno.readTextFileSync(new URL('../../feel/' + name, import.meta.url));
+const feelSource = (name: string): string =>
+    hooked(Deno.readTextFileSync(new URL('../../feel/' + name, import.meta.url)), v05On(), v06On());
 
 const systemModelTs = (model: Model, source: string): string => {
     const doors = model.doors().map((door) => {

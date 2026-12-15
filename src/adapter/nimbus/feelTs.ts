@@ -31,6 +31,8 @@ const FUNCTIONS: Record<string, string> = {
     'ends with': 'endsWith',
     'contains': 'contains',
     'list contains': 'listContains',
+    'string': 'asText',
+    'number': 'asNumber',
 };
 
 /** What a name of the expression is in the emitted code at one site; undefined names nothing there. */

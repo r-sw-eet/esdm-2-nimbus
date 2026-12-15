@@ -555,12 +555,16 @@ export const query = async (
                 })`;
             })
             .reduce((a, b) => sql`${a} OR ${b}`);
-        return sql`SELECT id, event, payload FROM eventstore WHERE ${where} ORDER BY id`;
+        // @v05only {
+        // return sql`SELECT id, event, payload FROM eventstore WHERE ${where} ORDER BY id`;
+        // @v05only }
+        return sql`SELECT id, event, payload, event_version FROM eventstore WHERE ${where} ORDER BY id`; // @v06
     });
     return rows.map((row) => ({
         id: String(row.id),
         type: String(row.event),
         data: row.payload as Record<string, unknown>,
+        version: Number(row.event_version ?? 1), // @v06
     }));
 };
 
