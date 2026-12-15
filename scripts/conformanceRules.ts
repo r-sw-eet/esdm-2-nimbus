@@ -1,6 +1,9 @@
 // The pure steps of the conformance runner (../esdm-extensions/conformance/README.md): capture, normalize, compare.
 
+import { createHmac } from 'node:crypto';
 import { withTimes } from './conformanceAuth.ts';
+import { csvMisses, zipMisses } from './conformanceBodies.ts';
+import { sameTrace } from './conformanceOtel.ts';
 
 // deno-lint-ignore no-explicit-any
 export type Json = any;
@@ -314,7 +317,8 @@ export const ACTION_KEYS = [
 /** A step or checkpoint that writes or reads outside a plain GET runs once, in order. */
 export const isSequential = (cp: Json): boolean =>
     cp.post !== undefined || cp.dev !== undefined || cp.files !== undefined ||
-    ACTION_KEYS.some((k) => cp[k] !== undefined) || cp.challenge !== undefined || cp.repeat !== undefined ||
+    ACTION_KEYS.some((k) => cp[k] !== undefined) || V06_ACTION_KEYS.some((k) => cp[k] !== undefined) ||
+    cp.challenge !== undefined || cp.repeat !== undefined ||
     cp.within !== undefined;
 
 const V05_STEP_KEYS = [
@@ -352,6 +356,62 @@ export const usesV05Keys = (scenario: Json): boolean =>
         (isObject(c?.capture) && Object.values<Json>(c.capture).some((f) => String(f).includes('.'))) ||
         JSON.stringify(c ?? null).includes('$totp:')
     );
+
+/** The scenario keys of 0.6 (runner keys of 0.6). */
+export const V06_SCENARIO_KEYS = ['generator-options', 'receivers', 'collector', 'hosts', 'host-organisations'];
+
+/** The step keys of 0.6 that make their own call. */
+export const V06_ACTION_KEYS = [
+    'put',
+    'delete',
+    'received',
+    'receiver',
+    'push-subscribe',
+    'push-received',
+    'stream',
+    'telemetry',
+    'mcp',
+    'generate',
+    'stub-file',
+    'custom',
+] as const;
+
+const V06_STEP_KEYS = [...V06_ACTION_KEYS, 'text', 'content-type', 'bom', 'body-from', 'contexts'];
+const V06_EXPECT_KEYS = [
+    'some-items',
+    'list-has',
+    'distinct',
+    'items-count',
+    'pages-equal',
+    'csv',
+    'zip',
+    'pdf-text',
+    'header-contains',
+    'signed',
+    'same-trace',
+];
+
+/** Whether a scenario uses a key of 0.6; such a scenario runs its checkpoints once, in order, as with 0.5. */
+export const usesV06Keys = (scenario: Json): boolean =>
+    V06_SCENARIO_KEYS.some((k) => scenario?.[k] !== undefined) ||
+    [...(scenario?.steps ?? []), ...(scenario?.checkpoints ?? [])].some((c: Json) =>
+        V06_STEP_KEYS.some((k) => c?.[k] !== undefined) ||
+        (isObject(c?.boot) && c.boot['not-ready'] !== undefined) ||
+        (isObject(c?.expect) && V06_EXPECT_KEYS.some((k) => c.expect[k] !== undefined)) ||
+        (c?.repeat !== undefined && /\$i(?![A-Za-z0-9_])/.test(JSON.stringify(c)))
+    );
+
+/** `$i` of a repeated step: the 1-based number of the repetition, in every string of the value. */
+export const withRepetition = (value: Json, i: number): Json => {
+    if (typeof value === 'string') return value.replace(/\$i(?![A-Za-z0-9_])/g, String(i));
+    if (Array.isArray(value)) return value.map((v) => withRepetition(v, i));
+    if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, withRepetition(v, i)]));
+    return value;
+};
+
+/** The raw body of `text:`: a list is joined, an entry `{ repeat, times }` is that string repeated. */
+export const rawText = (value: Json): string =>
+    Array.isArray(value) ? value.map((v) => String(expandValue(v))).join('') : String(expandValue(value));
 
 /** `within: 30s` (also `ms`, `m`) in milliseconds. */
 export const durationMs = (value: Json): number => {
@@ -394,7 +454,10 @@ export const caseRequest = (
 
 // ---- expectations ------------------------------------------------------------
 
-/** An answer: HTTP status, parsed body and raw text, lower-case headers; `exit` and `output` of an ops verb. */
+/**
+ * An answer: HTTP status, parsed body and raw text, lower-case headers; `exit` and `output` of an ops verb. The 0.6
+ * keys add the body's bytes, every page of `pages-equal` and the text of `pdf-text`, read by the runner beforehand.
+ */
 export type Answer = {
     status: number;
     body: Json;
@@ -402,11 +465,18 @@ export type Answer = {
     raw?: string;
     exit?: number;
     output?: string;
+    bytes?: Uint8Array;
+    pages?: Json[] | string;
+    pdfText?: string;
 };
 
-/** The value at a dotted path (`details.challenge`, `recoveryCodes.0`; a number is a list index). */
+/** The value at a dotted path (`details.challenge`, `recoveryCodes.0`; a number is a list index, `-1` the last). */
 export const pathValue = (value: Json, path: string): Json =>
-    String(path).split('.').reduce((v: Json, key) => (v === null || v === undefined ? undefined : v[key]), value);
+    String(path).split('.').reduce((v: Json, key) => {
+        if (v === null || v === undefined) return undefined;
+        if (Array.isArray(v) && /^-\d+$/.test(key)) return v[v.length + Number(key)];
+        return v[key];
+    }, value);
 
 /** The payload of a JWT, decoded without any check; null when the text is no JWT. */
 export const jwtPayload = (token: Json): Json => {
@@ -464,7 +534,100 @@ const RESERVED = new Set([
     'empty-body',
     'exit',
     'output-contains',
+    'some-items',
+    'list-has',
+    'distinct',
+    'items-count',
+    'pages-equal',
+    'csv',
+    'zip',
+    'pdf-text',
+    'header-contains',
+    'signed',
+    'same-trace',
 ]);
+
+const asList = (value: Json): Json[] => (Array.isArray(value) ? value : [value]);
+
+/** Each entry is a subset of a distinct element of `list`, in the listed order (a subsequence). */
+export const hasSubsequence = (list: Json, entries: Json[]): boolean => {
+    if (!Array.isArray(list)) return false;
+    let at = 0;
+    for (const entry of entries) {
+        while (at < list.length && !subset(entry, list[at])) at++;
+        if (at === list.length) return false;
+        at++;
+    }
+    return true;
+};
+
+/** The lower-case hex HMAC-SHA256 of a text. */
+export const hmacHex = (secret: string, raw: string): string => createHmac('sha256', secret).update(raw).digest('hex');
+
+const answerBytes = (answer: Answer): Uint8Array => answer.bytes ?? new TextEncoder().encode(answer.raw ?? '');
+
+/** The 0.6 expectation keys (runner keys of 0.6, "Expectations"); null for a key they do not know. */
+const v06Misses = (key: string, value: Json, answer: Answer): string[] | null => {
+    const { body } = answer;
+    const items: Json[] = Array.isArray(body?.items) ? body.items : [];
+    const miss = (ok: boolean, what: string) => (ok ? [] : [what]);
+    switch (key) {
+        case 'some-items':
+            return asList(value).flatMap((v) =>
+                miss(items.some((item) => subset(v, item)), `some-items: none is ${canonical(v).slice(0, 300)}`)
+            );
+        case 'list-has':
+            return Object.entries<Json>(value ?? {}).flatMap(([path, entries]) =>
+                miss(
+                    hasSubsequence(pathValue(body, path), asList(entries)),
+                    `list-has ${path}: ${canonical(pathValue(body, path) ?? null).slice(0, 600)}`,
+                )
+            );
+        case 'distinct': {
+            const seen = new Set(items.map((item) => canonical(pathValue(item, String(value?.at)) ?? null)));
+            return miss(seen.size === Number(value?.count), `distinct ${value?.at}: ${seen.size}`);
+        }
+        case 'items-count':
+            return miss(
+                Array.isArray(body?.items) && body.items.length === Number(value),
+                `items-count ${Array.isArray(body?.items) ? body.items.length : 'no items'}`,
+            );
+        case 'pages-equal':
+            if (typeof answer.pages === 'string') return [`pages-equal: ${answer.pages}`];
+            return miss(
+                answer.pages !== undefined && canonical(answer.pages) === canonical(body?.items ?? null),
+                `pages-equal: ${answer.pages === undefined ? 'not read' : `${answer.pages.length} paged rows differ`}`,
+            );
+        case 'csv':
+            return csvMisses(answerBytes(answer), value ?? {});
+        case 'zip':
+            return zipMisses(answerBytes(answer), value ?? {});
+        case 'pdf-text': {
+            if (answer.pdfText === undefined) return ['pdf-text: no text extracted (not a PDF)'];
+            return asList(value).flatMap((t) =>
+                miss(answer.pdfText!.includes(String(t)), `pdf-text: no ${JSON.stringify(t)}`)
+            );
+        }
+        case 'header-contains':
+            return Object.entries<Json>(value ?? {}).flatMap(([name, text]) => {
+                const got = answer.headers?.[name.toLowerCase()];
+                return miss(
+                    got !== undefined && got.includes(String(text)),
+                    `header-contains ${name}: ${JSON.stringify(got ?? null)}`,
+                );
+            });
+        case 'signed': {
+            const header = String(value?.header ?? '').toLowerCase();
+            const bad = items.filter((item) =>
+                item?.headers?.[header] !== hmacHex(String(value?.secret ?? ''), String(item?.raw ?? ''))
+            );
+            return miss(bad.length === 0, `signed: ${bad.length} of ${items.length} items without the signature`);
+        }
+        case 'same-trace':
+            return miss(sameTrace(items, asList(value).map(String)), `same-trace: no chain ${canonical(value)}`);
+    }
+    return null;
+};
 
 /** The raw body of an earlier step or checkpoint of this run, by name (`same-as`). */
 export type Earlier = (name: string) => string | undefined;
@@ -524,8 +687,11 @@ export const expectationMisses = (
     const isEvents = String(cp.get ?? '').split('?')[0] === '_dev/events';
     for (const [key, value] of Object.entries<Json>(expect)) {
         if (key === 'status') want(status === value, `status ${status} instead of ${value}`);
-        else if (key === 'code') want(body?.details?.errorCode === value, `code ${body?.details?.errorCode}`);
-        else if (key === 'header') want(answer.headers?.[String(value).toLowerCase()] !== undefined, `no ${value}`);
+        else if (key === 'code') {
+            // An MCP tool result carries the door's envelope (runner keys of 0.6, "The MCP client").
+            const code = body?.details?.errorCode ?? body?.envelope?.details?.errorCode;
+            want(code === value, `code ${code}`);
+        } else if (key === 'header') want(answer.headers?.[String(value).toLowerCase()] !== undefined, `no ${value}`);
         else if (key === 'headers') {
             for (const [name, v] of Object.entries<Json>(value ?? {})) {
                 const got = answer.headers?.[name.toLowerCase()];
@@ -564,7 +730,11 @@ export const expectationMisses = (
             want(((answer.raw ?? '') === '') === (value === true), `empty-body: ${JSON.stringify(answer.raw ?? '')}`);
         } else if (key === 'exit') want(answer.exit === value, `exit ${answer.exit} instead of ${value}`);
         else if (key === 'output-contains') {
-            want((answer.output ?? '').includes(String(value)), `output-contains: no ${JSON.stringify(value)}`);
+            for (const text of asList(value)) {
+                want((answer.output ?? '').includes(String(text)), `output-contains: no ${JSON.stringify(text)}`);
+            }
+        } else if (RESERVED.has(key) && v06Misses(key, value, answer) !== null) {
+            for (const m of v06Misses(key, value, answer)!) want(false, m);
         } else if (key === 'field' || key === 'rule') {
             if (key === 'rule' && expect.field !== undefined) continue;
             const hit = issuesOf(body).some((i) =>

@@ -1,31 +1,46 @@
 // The parts of the conformance runner that meet the outside: the outbound mock, the compose file, the wait for rest.
 
 import { canonical, type Json, rowsOf } from './conformanceRules.ts';
+import { RECEIVERS_JS, RECORDER_JS } from './conformanceRecorder.ts';
 
 export const WEBHOOK_SECRET = 'c4-webhook-secret';
 export const MOCK_INTERNAL = 9000;
 export const API_INTERNAL = 3100;
 
-/** The outbound mock (0010): the first call of a capability answers 500, later ones 200. Args: routes, port. */
-export const MOCK_SOURCE = `const routes = JSON.parse(Deno.args[0]);
+/**
+ * The outbound mock (0010): the first call of a capability answers 500, later ones 200; a `{param}` segment of a
+ * route matches any one segment. Every request it gets is recorded (`GET /mock/<system>/recorded`, runner keys of
+ * 0.6). Args: routes, port.
+ */
+export const MOCK_SOURCE = `${RECORDER_JS}const routes = JSON.parse(Deno.args[0]);
 const calls = new Map();
 let order = 0;
 const trim = (path) => path.replace(/^\\/+|\\/+$/g, '');
+const same = (route, path) => {
+    const want = trim(route).split('/');
+    const got = path.split('/');
+    return want.length === got.length && want.every((w, i) => /^\\{[^}]+\\}$/.test(w) ? got[i] !== '' : w === got[i]);
+};
 Deno.serve({ hostname: '0.0.0.0', port: Number(Deno.args[1] ?? ${MOCK_INTERNAL}) }, async (req) => {
-    const [system, ...rest] = trim(new URL(req.url).pathname).replace(/^mock\\//, '').split('/');
+    const url = new URL(req.url);
+    const [system, ...rest] = trim(url.pathname).replace(/^mock\\//, '').split('/');
     const path = rest.join('/');
     if (req.method === 'GET' && path === 'calls') {
         const seen = [...calls.values()].filter((c) => c.system === system).sort((a, b) => b.order - a.order);
         return Response.json({ capability: seen[0]?.capability ?? null, attempts: seen[0]?.attempts ?? 0 });
     }
-    await req.text();
-    const capability = (routes[system] ?? []).find((r) => r.method === req.method && trim(r.path) === path)?.capability;
-    if (capability === undefined) return Response.json({}, { status: 404 });
-    const entry = calls.get(system + ' ' + capability) ?? { system, capability, attempts: 0, order: 0 };
+    if (req.method === 'GET' && path === 'recorded') return recordedAnswer(system, url.searchParams.get('bytes') === '1');
+    const capability = (routes[system] ?? []).find((r) => r.method === req.method && same(r.path, path))?.capability;
+    const entry = capability === undefined
+        ? null
+        : calls.get(system + ' ' + capability) ?? { system, capability, attempts: 0, order: 0 };
+    const status = entry === null ? 404 : entry.attempts === 0 ? 500 : 200;
+    await recordRequest(system, req, '/' + path + url.search, status);
+    if (entry === null) return Response.json({}, { status });
     entry.attempts += 1;
     entry.order = ++order;
     calls.set(system + ' ' + capability, entry);
-    return Response.json({ ok: entry.attempts > 1 }, { status: entry.attempts === 1 ? 500 : 200 });
+    return Response.json({ ok: status === 200 }, { status });
 });
 `;
 
@@ -33,16 +48,20 @@ export const SIDE_INTERNAL = 9001;
 
 /**
  * The runner's side service: the flag values of a `flags: url` app (PUT /values sets them, GET /flags/<role> serves
- * them, GET /reads says which roles read them since the last change), and the sign-in tokens the app delivers
- * (POST /deliveries, GET /last-token?account=&purpose=). Arg: port.
+ * them, GET /reads says which roles read them since the last change), the sign-in tokens the app delivers
+ * (POST /deliveries, GET /last-token?account=&purpose=), and the receivers of the 0.6 recorder (POST
+ * /receivers/<name>, PUT /receivers/<name>/answers, GET /received/<name>). Arg: port.
  */
-export const SIDE_SOURCE = `let values = {};
+export const SIDE_SOURCE = `${RECORDER_JS}${RECEIVERS_JS}let values = {};
 let changedAt = 0;
 const reads = {};
 const tokens = {};
-Deno.serve({ hostname: '0.0.0.0', port: Number(Deno.args[0] ?? ${SIDE_INTERNAL}) }, async (req) => {
+const ownPort = Number(Deno.args[0] ?? ${SIDE_INTERNAL});
+Deno.serve({ hostname: '0.0.0.0', port: ownPort }, async (req) => {
     const url = new URL(req.url);
     const path = url.pathname.replace(/^\\/+|\\/+$/g, '');
+    const receiver = await receiverRoute(req, url, path, ownPort);
+    if (receiver !== null) return receiver;
     if (req.method === 'PUT' && path === 'values') {
         values = await req.json();
         changedAt = performance.now();
@@ -117,7 +136,7 @@ export const runCompose = (
     ports: { api: number; mock: number; side?: number },
     wiring: Wiring | null,
     mockFile: string,
-    side: { file: string; flags: boolean; deliveries: boolean } | null = null,
+    side: { file: string; flags: boolean; deliveries: boolean; receivers?: boolean } | null = null,
 ): Json => {
     const compose = structuredClone(emitted);
     for (const [name, service] of Object.entries<Json>(compose.services ?? {})) {
@@ -132,6 +151,8 @@ export const runCompose = (
                 ...service.environment,
                 ...(side.flags ? { FLAGS_URL: `http://c4side:${SIDE_INTERNAL}/flags/${role}` } : {}),
                 ...(side.deliveries ? { SIGN_IN_DELIVERY_URL: `http://c4side:${SIDE_INTERNAL}/deliveries` } : {}),
+                // The receivers are plain http inside the network; the URL checks let this one host pass.
+                ...(side.receivers ? { WEBHOOK_PRIVATE_HOSTS: 'c4side' } : {}),
             };
         }
         compose.services.c4side = {

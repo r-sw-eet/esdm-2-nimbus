@@ -35,6 +35,7 @@ import {
     type Observation,
     parseSize,
     type Part,
+    rawText,
     resolvePlaceholders,
     rowsOf,
     runsOf,
@@ -44,6 +45,8 @@ import {
     tokenClaims,
     uploadDoors,
     usesV05Keys,
+    usesV06Keys,
+    withRepetition,
 } from './conformanceRules.ts';
 import {
     converge,
@@ -53,6 +56,7 @@ import {
     MOCK_SOURCE,
     pendingFiles,
     runCompose,
+    SIDE_INTERNAL,
     SIDE_SOURCE,
     signToken,
     tokenKey,
@@ -63,6 +67,46 @@ import {
     withOpsFolder,
     withRunExtras,
 } from './conformanceParts.ts';
+import {
+    itemBytes,
+    received,
+    receiverUrl,
+    resolveReceivers,
+    setReceiver,
+    usesReceivers,
+} from './conformanceRecorder.ts';
+import {
+    decryptPush,
+    hasPushChannel,
+    type PushKeys,
+    pushKeys,
+    subscriptionBody,
+    vapidSettings,
+    vapidValid,
+} from './conformancePush.ts';
+import { StreamClient } from './conformanceStream.ts';
+import { COLLECTOR_READY, collectorConfig, parseMetrics, parseSpans, withCollector } from './conformanceOtel.ts';
+import { HOST_SOURCE, hostKeys, hostsOf, type HostSpec, hostToken, withHosts } from './conformanceHosts.ts';
+import {
+    answeredVersion,
+    mcpBody,
+    mcpHeaders,
+    mcpPath,
+    mcpRequest,
+    McpState,
+    resourceMetadataUrl,
+} from './conformanceMcp.ts';
+import {
+    copyModel,
+    customArgs,
+    emptyOutput,
+    genArgs,
+    generateAnswer,
+    type GenSpec,
+    optionsFile,
+    stubFile,
+} from './conformanceGenerate.ts';
+import { pdfText } from './conformanceBodies.ts';
 import {
     Authenticator,
     challengeHeader,
@@ -176,12 +220,22 @@ export async function call(
     port: number | Endpoint,
     method: string,
     path: string,
-    opts: { json?: unknown; parts?: Part[]; form?: Record<string, string>; headers?: Record<string, string> } = {},
+    opts: {
+        json?: unknown;
+        parts?: Part[];
+        form?: Record<string, string>;
+        headers?: Record<string, string>;
+        /** A raw body (`text:`, `body-from:`) with its content type (0.6). */
+        raw?: { bytes: Uint8Array; type: string | null };
+    } = {},
 ): Promise<Answer> {
     const endpoint = endpointOf(port);
     let headers: Record<string, string> = { ...opts.headers };
     let body: BodyInit | undefined;
-    if (opts.form !== undefined) {
+    if (opts.raw !== undefined) {
+        if (opts.raw.type !== null) headers = withHeaders({ 'Content-Type': opts.raw.type }, headers);
+        body = opts.raw.bytes as BodyInit;
+    } else if (opts.form !== undefined) {
         headers = withHeaders({ 'Content-Type': 'application/x-www-form-urlencoded' }, headers);
         body = new URLSearchParams(opts.form).toString();
     } else if (opts.parts !== undefined) {
@@ -211,12 +265,14 @@ export async function call(
         // A server that stops reading an oversized body may close the connection before it answers.
         return { status: 0, body: `no answer: ${(error as Error).message}` };
     }
-    const raw = await res.text();
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    // Decoded as `Response.text()` would (a byte order mark dropped); the bytes are kept as they came.
+    const raw = new TextDecoder().decode(bytes);
     const answerHeaders = Object.fromEntries([...res.headers].map(([k, v]) => [k.toLowerCase(), v]));
     try {
-        return { status: res.status, body: raw ? JSON.parse(raw) : null, headers: answerHeaders, raw };
+        return { status: res.status, body: raw ? JSON.parse(raw) : null, headers: answerHeaders, raw, bytes };
     } catch {
-        return { status: res.status, body: raw, headers: answerHeaders, raw };
+        return { status: res.status, body: raw, headers: answerHeaders, raw, bytes };
     }
 }
 
@@ -263,14 +319,57 @@ export interface Run {
     prod: boolean;
     expandBodies: boolean;
     boots: number;
+    /** The 0.6 part: streams, the MCP client, push keys, host issuers, the collector, the generator. */
+    streams: StreamClient;
+    mcp: McpState;
+    pushKeys: Map<string, PushKeys>;
+    /** The app's VAPID public key, read when a subscription is made. */
+    pushKey: string | null;
+    hosts: HostSpec[];
+    hostKeys: Map<string, IssuerKey>;
+    /** The published port of the runner's issuer (`issuer: runner`), for `mcp: discover`. */
+    issuerPort: number | null;
+    otelDir: string | null;
+    gen: GenSpec | null;
+    /** The model of the run's last `generate:` (`custom:` reads it), and the generations so far. */
+    genModel: string | null;
+    generations: number;
+    /** The bytes and content type of each answer so far, by step name (`body-from:`). */
+    bodies: Map<string, { bytes: Uint8Array; type: string | null }>;
 }
+
+/** The 0.6 part of a target run's state. */
+export const v06Run = () => ({
+    streams: new StreamClient(),
+    mcp: new McpState(),
+    pushKeys: new Map<string, PushKeys>(),
+    pushKey: null as string | null,
+    hosts: [] as HostSpec[],
+    hostKeys: new Map<string, IssuerKey>(),
+    issuerPort: null as number | null,
+    otelDir: null as string | null,
+    gen: null as GenSpec | null,
+    genModel: null as string | null,
+    generations: 0,
+    bodies: new Map<string, { bytes: Uint8Array; type: string | null }>(),
+});
 
 /** The runner's copy of the app clock in milliseconds. */
 const clockNow = (run: Run): number => Date.now() + run.clockAheadMs;
 
-/** `$NAME` and `$totp:NAME` in a value, at the moment the step is sent. */
+/** `$receiver:NAME`, `$NAME` and `$totp:NAME` in a value, at the moment the step is sent. */
 const resolveStep = (run: Run, value: Json): Json =>
-    resolvePlaceholders(resolveTotp(value, run.captures, clockNow(run)), run.captures);
+    resolvePlaceholders(resolveTotp(resolveReceivers(value, SIDE_INTERNAL), run.captures, clockNow(run)), run.captures);
+
+/** Whether `/health/ready` answers 200 at any read (every second) within the duration. */
+export async function readyWithin(run: Run, ms: number): Promise<boolean> {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+        if ((await call(run.endpoint, 'GET', 'health/ready')).status === 200) return true;
+        await sleep(1000);
+    }
+    return false;
+}
 
 /** Waits for the readiness of the api (300 s). */
 async function waitReady(run: Run): Promise<boolean> {
@@ -319,8 +418,13 @@ async function authHeaders(run: Run, step: Json, defaultTenant: boolean): Promis
         return { Authorization: `Bearer ${resolvePlaceholders(choice.token, run.captures)}` };
     }
     const now = Math.floor(clockNow(run) / 1000);
+    // A claim may hold `$NAME`, resolved when the token is signed (runner keys of 0.6).
+    const token = choice.kind === 'as' ? resolveStep(run, scenario.tokens?.[choice.name]) : null;
+    if (token?.via !== undefined) {
+        return { Authorization: `Bearer ${await hostToken(token, run.hosts, run.hostKeys, now)}` };
+    }
     const claims = choice.kind === 'as'
-        ? tokenClaims(scenario.tokens, choice.name, run.audience, now)
+        ? tokenClaims({ [choice.name]: token }, choice.name, run.audience, now)
         : tenantClaims(choice.tenant, run.roleAdmins, run.claims, run.audience, now);
     if (run.issuer !== null) {
         return { Authorization: `Bearer ${await signEs256({ iss: ISSUER_URL, ...claims }, run.issuer)}` };
@@ -393,6 +497,11 @@ async function bootStep(run: Run, step: Json): Promise<{ endpoint: string; answe
         const code = await waitExit(run.stack, 'api', READY_TIMEOUT);
         if (code !== Number(spec['expect-exit'])) misses.push(`exit ${code} instead of ${spec['expect-exit']}`);
         body = { exit: code };
+    } else if (spec['not-ready'] !== undefined) {
+        // 0.6: the app must stay not ready for the whole duration, read every second.
+        const ready = await readyWithin(run, durationMs(spec['not-ready']));
+        if (ready) misses.push(`ready within ${spec['not-ready']}`);
+        body = { ready };
     } else {
         const ready = await waitReady(run);
         if (!ready) misses.push(`not ready in ${READY_TIMEOUT / 1000}s`);
@@ -451,10 +560,307 @@ async function passkeyCall(run: Run, step: Json): Promise<{ endpoint: string; an
     return { endpoint, answer };
 }
 
+// ---------------------------------------------------------------- the 0.6 keys (runner keys of 0.6)
+
+type Step = { endpoint: string; answer: Answer };
+
+/** `push-subscribe: { receiver }`: fresh browser keys, kept under the step's capture name; the app's push key too. */
+async function pushSubscribe(run: Run, step: Json): Promise<Step> {
+    const spec = resolveStep(run, step['push-subscribe']);
+    const keys = await pushKeys();
+    run.pushKeys.set(typeof step.capture === 'string' ? step.capture : String(step.name), keys);
+    const headers = await requestHeaders(run, step, false);
+    const key = await call(run.endpoint, 'GET', 'notifications/push-key', { headers });
+    if (key.status === 200 && typeof key.body?.key === 'string') run.pushKey = key.body.key;
+    const body = subscriptionBody(receiverUrl(String(spec.receiver), SIDE_INTERNAL), keys);
+    return {
+        endpoint: 'PUSH-SUBSCRIBE',
+        answer: await call(run.endpoint, 'POST', 'notifications/push-subscriptions', { json: body, headers }),
+    };
+}
+
+/** `push-received: { receiver, key }`: each recorded message decrypted with the kept keys, its VAPID token checked. */
+async function pushReceived(run: Run, step: Json): Promise<Step> {
+    const spec = resolveStep(run, step['push-received']);
+    const keys = run.pushKeys.get(String(spec.key));
+    if (keys === undefined) throw new Error(`push-received: no keys kept as ${spec.key}`);
+    const recorded = await received(String(spec.receiver), { side: run.sidePort, mock: run.mockPort }, true);
+    const endpoint = receiverUrl(String(spec.receiver), SIDE_INTERNAL);
+    const nowS = Math.floor(clockNow(run) / 1000);
+    const items = [];
+    for (const item of recorded.body?.items ?? []) {
+        let payload: Json = null;
+        try {
+            payload = JSON.parse(new TextDecoder().decode(await decryptPush(itemBytes(item), keys)));
+        } catch { /* not decryptable with these keys */ }
+        items.push({
+            payload,
+            ttl: item.headers?.ttl ?? null,
+            urgency: item.headers?.urgency ?? null,
+            vapid: run.pushKey !== null && await vapidValid(item.headers?.authorization, run.pushKey, endpoint, nowS),
+        });
+    }
+    const body = { total: items.length, items };
+    return { endpoint: `PUSH-RECEIVED ${spec.receiver}`, answer: { status: 200, body, raw: JSON.stringify(body) } };
+}
+
+/** `stream: open | read | close`. */
+async function streamStep(run: Run, step: Json): Promise<Step> {
+    const spec = resolveStep(run, step.stream);
+    if (spec?.open !== undefined) {
+        const headers = await requestHeaders(run, step, false);
+        const url = `${run.endpoint.base}/${String(spec.get).replace(/^\/+/, '')}`;
+        const answer = await run.streams.open(String(spec.open), url, headers, run.endpoint.client);
+        return { endpoint: `STREAM open ${step.stream.get}`, answer };
+    }
+    if (spec?.read !== undefined) return { endpoint: 'STREAM read', answer: run.streams.read(String(spec.read)) };
+    if (spec?.close !== undefined) {
+        const closed = run.streams.close(String(spec.close));
+        return { endpoint: 'STREAM close', answer: { status: 200, body: { closed } } };
+    }
+    throw new Error('stream: takes open, read or close');
+}
+
+/** `telemetry: spans | metrics`: what the collector wrote so far. */
+async function telemetryStep(run: Run, step: Json): Promise<Step> {
+    if (run.otelDir === null) throw new Error('telemetry: needs `collector: otlp`');
+    const kind = String(step.telemetry);
+    if (kind !== 'spans' && kind !== 'metrics') throw new Error(`telemetry: ${kind} (spans or metrics)`);
+    const text = await Deno.readTextFile(`${run.otelDir}/${kind === 'spans' ? 'traces' : 'metrics'}.jsonl`)
+        .catch(() => '');
+    const body = kind === 'spans' ? parseSpans(text) : parseMetrics(text);
+    return { endpoint: `TELEMETRY ${kind}`, answer: { status: 200, body, raw: JSON.stringify(body) } };
+}
+
+/** Where the runner reaches an authorization server: the runner's issuer through its published port. */
+const reachable = (run: Run, url: string): string => {
+    const u = new URL(url);
+    if (u.hostname === 'c4issuer' && run.issuerPort !== null) return `http://127.0.0.1:${run.issuerPort}${u.pathname}`;
+    return url;
+};
+
+/** `mcp: discover`: the 401 challenge, the protected resource metadata, the authorization server's metadata. */
+async function mcpDiscover(run: Run, step: Json): Promise<Step> {
+    const init = mcpRequest(run.mcp, 'initialize');
+    const own = step.headers === undefined ? {} : resolveStep(run, step.headers);
+    const first = await call(run.endpoint, 'POST', mcpPath(step.contexts), {
+        raw: { bytes: new TextEncoder().encode(init.kind === 'rpc' ? init.body : ''), type: null },
+        headers: withHeaders({ ...mcpHeaders(new McpState()) }, own),
+    });
+    const challenge = first.headers?.['www-authenticate'] ?? null;
+    const metadataUrl = resourceMetadataUrl(challenge ?? undefined);
+    const body: Json = { challenge, metadataUrl, metadata: null, authorizationServer: null };
+    const failed = (status: number) => ({ endpoint: 'MCP discover', answer: { status, body } });
+    if (first.status !== 401 || metadataUrl === null) return failed(first.status === 401 ? 0 : first.status);
+    const u = new URL(metadataUrl);
+    const metadata = await call(run.endpoint, 'GET', `${u.pathname.replace(/^\/+/, '')}${u.search}`);
+    body.metadata = metadata.body;
+    if (metadata.status !== 200) return failed(metadata.status);
+    const server = String(metadata.body?.authorization_servers?.[0] ?? '');
+    if (server === '') return failed(0);
+    const base = reachable(run, server).replace(/\/+$/, '');
+    let as = await call(run.endpoint, 'GET', `${base}/.well-known/openid-configuration`);
+    if (as.status === 404) as = await call(run.endpoint, 'GET', `${base}/.well-known/oauth-authorization-server`);
+    body.authorizationServer = as.body;
+    if (as.status !== 200) return failed(as.status);
+    return { endpoint: 'MCP discover', answer: { status: 200, body, raw: JSON.stringify(body) } };
+}
+
+/** `mcp:` in any form; the body recorded is the JSON-RPC result, an `rpcError`, or the HTTP body. */
+async function mcpStep(run: Run, step: Json): Promise<Step> {
+    const spec = resolveStep(run, step.mcp);
+    const req = mcpRequest(run.mcp, spec);
+    if (req.kind === 'discover') return await mcpDiscover(run, step);
+    const headers = withHeaders(mcpHeaders(run.mcp), await requestHeaders(run, step, false));
+    const path = mcpPath(step.contexts);
+    const label = typeof step.mcp === 'string' ? step.mcp : Object.keys(step.mcp ?? {}).join(',');
+    if (req.kind === 'http') {
+        return { endpoint: `MCP ${label}`, answer: await call(run.endpoint, req.method, path, { headers }) };
+    }
+    let method: string | null = req.kind === 'rpc' ? req.method : null;
+    if (req.kind === 'raw') {
+        try {
+            method = JSON.parse(req.body)?.method ?? null;
+        } catch { /* not JSON */ }
+    }
+    const answer = await call(run.endpoint, 'POST', path, {
+        raw: { bytes: new TextEncoder().encode(req.body), type: null },
+        headers,
+    });
+    const body = mcpBody(method, answer);
+    const version = answeredVersion(method, answer, body);
+    if (version !== null) run.mcp.protocolVersion = version;
+    if (req.kind === 'rpc' && req.notify !== undefined && answer.status === 200) {
+        await call(run.endpoint, 'POST', path, {
+            raw: { bytes: new TextEncoder().encode(JSON.stringify(req.notify)), type: null },
+            headers: withHeaders(mcpHeaders(run.mcp), await requestHeaders(run, step, false)),
+        });
+    }
+    return { endpoint: `MCP ${label}`, answer: { ...answer, body } };
+}
+
+async function spawn(args: string[], cwd?: string): Promise<{ code: number; output: string; stdout: string }> {
+    const out = await new Deno.Command(Deno.execPath(), { args, cwd, stdout: 'piped', stderr: 'piped' }).output();
+    const stdout = new TextDecoder().decode(out.stdout);
+    return { code: out.code, stdout, output: stdout + new TextDecoder().decode(out.stderr) };
+}
+
+/** Installs the app's lock file when the generator left none (the image builds with --frozen). */
+async function installLock(stack: string): Promise<void> {
+    if (exists(`${stack}/deno.lock`)) return;
+    const entries = ['src/main.ts', 'src/worker.ts', 'src/ops.ts'].filter((f) => exists(`${stack}/${f}`));
+    await sh(['deno', 'install', '--entrypoint', ...entries], stack);
+}
+
+/**
+ * `generate: { model, wiring, build, fresh }`: the generator again as the first generation ran, then (exit 0 and
+ * `build` not false) the image rebuilt and the roles restarted over the same stores.
+ */
+async function generateStep(run: Run, step: Json): Promise<Step> {
+    const gen = run.gen;
+    if (gen === null) throw new Error('generate: the run did not generate (--skip-gen)');
+    const spec = resolveStep(run, step.generate ?? {}) ?? {};
+    run.generations += 1;
+    const model = spec.model === undefined
+        ? run.genModel ?? gen.model
+        : await copyModel(at(String(spec.model)), `${run.workDir}/models/generate-${run.generations}`);
+    const wiring = spec.wiring === undefined ? gen.wiring : at(String(spec.wiring));
+    if (spec.fresh === true) await emptyOutput(gen.stack);
+    const out = await spawn(genArgs(gen, model, wiring), gen.repo);
+    if (out.code === 0) run.genModel = model;
+    let build: 'ok' | 'failed' | 'skipped' = 'skipped';
+    let output = out.output;
+    if (out.code === 0 && spec.build !== false) {
+        build = 'ok';
+        try {
+            await installLock(gen.stack);
+            const roles = ['api', 'worker'].filter((r) => run.file.services?.[r] !== undefined);
+            const built = await dc(run.stack, ['build', ...roles]);
+            if (built.code !== 0) throw new Error(`build: ${built.stderr.slice(-1500)}`);
+            const up = await dc(run.stack, ['up', '-d', '--no-deps', '--force-recreate', ...roles]);
+            if (up.code !== 0) throw new Error(`restart: ${up.stderr.slice(-600)}`);
+            run.clockAheadMs = 0;
+            run.mcp = new McpState();
+            if (!await waitReady(run)) throw new Error(`not ready in ${READY_TIMEOUT / 1000}s`);
+        } catch (error) {
+            build = 'failed';
+            output += `\n${(error as Error).message}`;
+        }
+    }
+    if (build === 'failed') run.misses.push(`${step.name}: generate: the build failed\n${output.slice(-1500)}`);
+    else if (out.code !== 0 && step.expect?.exit === undefined) {
+        run.misses.push(`${step.name}: generate: exit ${out.code}\n${output.slice(-1500)}`);
+    }
+    return { endpoint: 'GENERATE', answer: generateAnswer(out.code, output, build) };
+}
+
+/** `custom: status | [status, name] | [adopt, name]`: the generator's verb on the app folder. */
+async function customStep(run: Run, step: Json): Promise<Step> {
+    if (run.gen === null) throw new Error('custom: the run did not generate (--skip-gen)');
+    const value = resolveStep(run, step.custom);
+    const out = await spawn(customArgs(run.gen, value, run.genModel ?? run.gen.model), run.gen.repo);
+    const verb = Array.isArray(value) ? value[0] : value;
+    return {
+        endpoint: `CUSTOM ${verb}`,
+        answer: opsAnswer({ code: out.code, stdout: out.stdout, stderr: out.output.slice(out.stdout.length) }),
+    };
+}
+
+/** The 0.6 keys that make their own call, or null. */
+async function v06Action(run: Run, step: Json): Promise<Step | null> {
+    const ports = { side: run.sidePort, mock: run.mockPort };
+    if (step.receiver !== undefined) {
+        const spec = resolveStep(run, step.receiver);
+        return { endpoint: `RECEIVER ${spec?.name}`, answer: await setReceiver(spec, run.sidePort) };
+    }
+    if (step.received !== undefined) {
+        const spec = resolveStep(run, step.received);
+        const label = typeof spec === 'object' && spec !== null ? `outbound ${spec.outbound}` : String(spec);
+        return { endpoint: `RECEIVED ${label}`, answer: await received(spec, ports) };
+    }
+    if (step['push-subscribe'] !== undefined) return await pushSubscribe(run, step);
+    if (step['push-received'] !== undefined) return await pushReceived(run, step);
+    if (step.stream !== undefined) return await streamStep(run, step);
+    if (step.telemetry !== undefined) return await telemetryStep(run, step);
+    if (step.mcp !== undefined) return await mcpStep(run, step);
+    if (step.generate !== undefined) return await generateStep(run, step);
+    if (step['stub-file'] !== undefined) {
+        if (run.gen === null) throw new Error('stub-file: the run did not generate (--skip-gen)');
+        const spec = step['stub-file'];
+        return {
+            endpoint: `STUB-FILE ${spec?.stub}`,
+            answer: await stubFile(run.gen.stack, spec, 'typescript', (t) => String(resolveStep(run, t))),
+        };
+    }
+    if (step.custom !== undefined) return await customStep(run, step);
+    return null;
+}
+
+/** The declared maximum page size of a query path (`pageSize.maximum`), 200 when the model names none. */
+const maxPageSize = (path: string): number => {
+    const [context, name] = path.split('?')[0].replace(/^\/+/, '').split('/');
+    const doc = docs.find((d) => d?.kind === 'query' && d.scope?.boundedContext === context && d.name === name);
+    return Number(doc?.parameters?.properties?.pageSize?.maximum ?? 200);
+};
+
+/** `pages-equal`: every page of the query with the step's token, its `items` concatenated; a text on failure. */
+async function readPages(run: Run, step: Json, path: string): Promise<Json[] | string> {
+    const size = maxPageSize(path);
+    const headers = await authHeaders(run, step, false);
+    const rows: Json[] = [];
+    for (let page = 1; page <= 1000; page++) {
+        const sep = path.includes('?') ? '&' : '?';
+        const answer = await call(run.endpoint, 'GET', `${path}${sep}page=${page}&pageSize=${size}`, { headers });
+        if (answer.status !== 200) return `page ${page} answered ${answer.status}`;
+        const items = rowsOf(answer.body);
+        rows.push(...items);
+        const total = typeof answer.body?.total === 'number' ? answer.body.total : null;
+        if (items.length < size || (total !== null && rows.length >= total)) break;
+    }
+    return rows;
+}
+
+/** What some 0.6 expectations need read beforehand: every page (`pages-equal`), the text of a PDF (`pdf-text`). */
+async function withReads(run: Run, step: Json, result: Step): Promise<Step> {
+    const expect = step.expect;
+    if (expect === null || typeof expect !== 'object') return result;
+    if (expect['pdf-text'] !== undefined && result.answer.bytes !== undefined) {
+        result.answer.pdfText = (await pdfText(result.answer.bytes)) ?? undefined;
+    }
+    if (expect['pages-equal'] !== undefined) {
+        result.answer.pages = await readPages(run, step, String(resolveStep(run, expect['pages-equal'])));
+    }
+    return result;
+}
+
+const BOM = Uint8Array.of(0xef, 0xbb, 0xbf);
+
+/** The raw body of `text:` or `body-from:`, with its content type and the byte order mark of `bom: true`. */
+function rawBody(run: Run, step: Json): { bytes: Uint8Array; type: string | null } | null {
+    let out: { bytes: Uint8Array; type: string | null };
+    if (step['body-from'] !== undefined) {
+        const kept = run.bodies.get(String(step['body-from']));
+        if (kept === undefined) throw new Error(`body-from: no answer of ${step['body-from']}`);
+        out = { bytes: kept.bytes, type: step['content-type'] ?? kept.type };
+    } else if (step.text !== undefined) {
+        const text = rawText(resolveStep(run, step.text));
+        out = { bytes: new TextEncoder().encode(text), type: step['content-type'] ?? 'text/plain; charset=utf-8' };
+    } else return null;
+    if (step.bom === true) {
+        const bytes = new Uint8Array(BOM.length + out.bytes.length);
+        bytes.set(BOM);
+        bytes.set(out.bytes, BOM.length);
+        out = { ...out, bytes };
+    }
+    return out;
+}
+
 /** The 0.5 keys that make their own call, or null for a plain request step. */
 async function action(run: Run, step: Json): Promise<{ endpoint: string; answer: Answer } | null> {
     const done = (endpoint: string, body: Json = { ok: true }) => ({ endpoint, answer: { status: 200, body } });
     if (step.boot !== undefined) return await bootStep(run, step);
+    const v06Acted = await v06Action(run, step);
+    if (v06Acted !== null) return v06Acted;
     if (step.ops !== undefined) {
         const args = opsArgs(resolveStep(run, step.ops));
         return { endpoint: `OPS ${args[0]}`, answer: opsAnswer(await opsExec(run.stack, args, run.ownerEnv)) };
@@ -515,6 +921,10 @@ const clockStepMs = (step: Json): number =>
 
 /** One step or checkpoint against the app (or the mock, the logs, the upload store). */
 export async function exec(run: Run, step: Json, defaultTenant = false): Promise<{ endpoint: string; answer: Answer }> {
+    return await withReads(run, step, await execOne(run, step, defaultTenant));
+}
+
+async function execOne(run: Run, step: Json, defaultTenant: boolean): Promise<{ endpoint: string; answer: Answer }> {
     if (isFlagsOnly(step)) return { endpoint: 'FLAGS', answer: { status: 200, body: run.flags } };
     const acted = await action(run, step);
     if (acted !== null) return acted;
@@ -538,27 +948,36 @@ export async function exec(run: Run, step: Json, defaultTenant = false): Promise
         if (run.uploadDir === null) throw new Error(`${step.name}: the app has no local upload store`);
         return { endpoint: `FILES ${step.files}`, answer: { status: 200, body: await pendingFiles(run.uploadDir) } };
     }
-    if (step.post !== undefined) {
-        const path = String(resolveStep(run, step.post));
+    if (step.delete !== undefined) {
+        // 0.6: DELETE without a body.
+        const path = String(resolveStep(run, step.delete));
+        const raw = { bytes: new Uint8Array(0), type: null };
+        return {
+            endpoint: `DELETE ${step.delete}`,
+            answer: await call(run.endpoint, 'DELETE', path, { raw, headers }),
+        };
+    }
+    if (step.post !== undefined || step.put !== undefined) {
+        const method = step.post !== undefined ? 'POST' : 'PUT';
+        const written = step.post ?? step.put;
+        const path = String(resolveStep(run, written));
+        const endpoint = `${method} ${written}`;
+        // 0.6: a raw body (`text:`, `body-from:`) instead of JSON.
+        const raw = rawBody(run, step);
+        if (raw !== null) return { endpoint, answer: await call(run.endpoint, method, path, { raw, headers }) };
         // A command with an upload field takes multipart only, so its plain body goes as JSON text parts.
         const multipart = step.multipart ?? (uploads.has(path) ? step.body ?? {} : undefined);
         if (multipart !== undefined) {
             const parts = multipartParts(resolveStep(run, multipart));
-            return {
-                endpoint: `POST ${step.post}`,
-                answer: await call(run.endpoint, 'POST', path, { parts, headers }),
-            };
+            return { endpoint, answer: await call(run.endpoint, method, path, { parts, headers }) };
         }
         // 0.5 (section 21): `{ repeat, times }` anywhere in a body.
-        const raw = resolveStep(run, step.body ?? null);
-        const body = run.expandBodies ? expandValue(raw) : raw;
+        const value = resolveStep(run, step.body ?? null);
+        const body = run.expandBodies ? expandValue(value) : value;
         if (step.signed === true) {
             headers[await signatureHeader(path)] = await hmacHex(WEBHOOK_SECRET, JSON.stringify(body));
         }
-        return {
-            endpoint: `POST ${step.post}`,
-            answer: await call(run.endpoint, 'POST', path, { json: body, headers }),
-        };
+        return { endpoint, answer: await call(run.endpoint, method, path, { json: body, headers }) };
     }
     const path = String(resolveStep(run, step.get));
     const target = path.startsWith('mock/') && run.mockPort !== null ? run.mockPort : run.endpoint;
@@ -591,14 +1010,15 @@ export async function runOne(run: Run, step: Json): Promise<{ endpoint: string; 
     try {
         if (step.repeat !== undefined) {
             const times = Number(step.repeat);
-            result = await exec(run, step);
+            // 0.6: `$i` is the 1-based number of the repetition.
+            result = await exec(run, withRepetition(step, 1));
             check(run, step, result.endpoint, result.answer);
             for (let i = 1; i < times; i++) {
-                result = await exec(run, step);
+                result = await exec(run, withRepetition(step, i + 1));
                 check(run, step, result.endpoint, result.answer);
             }
             keepCaptures(run, step, result.answer.body);
-            run.raws.set(step.name, result.answer.raw ?? '');
+            keepRaw(run, step, result.answer);
             return result;
         }
         if (step.within !== undefined) {
@@ -622,8 +1042,17 @@ export async function runOne(run: Run, step: Json): Promise<{ endpoint: string; 
     }
     keepCaptures(run, step, result.answer.body);
     check(run, step, result.endpoint, result.answer);
-    run.raws.set(step.name, result.answer.raw ?? '');
+    keepRaw(run, step, result.answer);
     return result;
+}
+
+/** The raw body of a step (`same-as`), and its bytes and content type (`body-from:`). */
+function keepRaw(run: Run, step: Json, answer: Answer): void {
+    run.raws.set(step.name, answer.raw ?? '');
+    run.bodies.set(step.name, {
+        bytes: answer.bytes ?? new TextEncoder().encode(answer.raw ?? ''),
+        type: answer.headers?.['content-type'] ?? null,
+    });
 }
 
 export async function runSteps(run: Run, steps: Json[], kind: 'step' | 'checkpoint' = 'step'): Promise<Record_[]> {
@@ -837,15 +1266,20 @@ export function testRun(port: number, extra: Partial<Run> = {}): Run {
         sidePort: null,
         flags: {},
         ...v05Run(stack, { services: {} }, '/tmp', auth, null),
+        ...v06Run(),
         endpoint: { base: `http://127.0.0.1:${port}` },
         ...extra,
     };
 }
 
 /** For tests: the runner reads this scenario (its 0.5 keys, its tokens, its upload doors). */
-export function useScenario(s: Json, opts: { uploads?: Set<string>; expandBodies?: boolean } = {}): void {
+export function useScenario(
+    s: Json,
+    opts: { uploads?: Set<string>; expandBodies?: boolean; docs?: Json[] } = {},
+): void {
     scenario = s;
-    v05 = usesV05Keys(s);
+    docs = opts.docs ?? [];
+    v05 = usesV05Keys(s) || usesV06Keys(s);
     uploads = opts.uploads ?? new Set();
     expandBodies = opts.expandBodies ?? true;
 }
@@ -880,14 +1314,34 @@ type AuthConfig = {
     verifies?: boolean;
 };
 
-function authConfig(): AuthConfig {
+/** The auth.yaml of the app: beside the wiring, or found from the model. */
+const authFiles = (): string[] => {
     const model = at(scenario.model);
-    const candidates = [
+    return [
         ...(scenario.wiring === undefined ? [] : [`${at(scenario.wiring)}/auth.yaml`]),
         `${model}/../auth.yaml`,
         `${model}/../wiring/auth.yaml`,
-    ];
-    for (const file of candidates.filter(exists)) {
+    ].filter(exists);
+};
+
+/** The `auth:` mapping of the app's auth.yaml, or null without one. */
+const authDoc = (): Json => {
+    const file = authFiles()[0];
+    return file === undefined ? null : (parseYaml(Deno.readTextFileSync(file)) as Json)?.auth ?? null;
+};
+
+/** Waits until the collector's receivers listen (60 s). */
+async function waitCollector(stack: Stack): Promise<void> {
+    const deadline = Date.now() + 60_000;
+    while (Date.now() < deadline) {
+        if ((await logsOf(stack, 'c4otel')).includes(COLLECTOR_READY)) return;
+        await sleep(500);
+    }
+    throw new Error('collector: not ready in 60s');
+}
+
+function authConfig(): AuthConfig {
+    for (const file of authFiles()) {
         const auth = (parseYaml(Deno.readTextFileSync(file)) as Json)?.auth ?? {};
         const issueKeyVar = /^\$\{([A-Z0-9_]+)\}$/.exec(String(auth.issue?.privateKey ?? ''))?.[1] ?? null;
         const origins = auth.issue?.passkeys?.origins;
@@ -1005,6 +1459,7 @@ async function runProd(tname: string, appdir: string, stackDir: string, project:
             sidePort: null,
             flags: {},
             ...v05Run(stackP, json, appdir, auth, null),
+            ...v06Run(),
             endpoint: { base: 'https://localhost', client },
             prod: true,
         };
@@ -1081,9 +1536,17 @@ async function main(): Promise<never> {
     flagsByUrl = scenario.flags === 'url';
     // An app that issues its own tokens delivers its sign-in tokens to the runner (`dev: last-token`).
     const issues = scenario.targets?.length > 0 && authConfig().issueKeyVar !== null;
-    const sideNeeded = flagsByUrl || issues;
-    // The 0.5 keys (step-keys-0.5): checkpoints run once, in order.
-    v05 = usesV05Keys(scenario);
+    // 0.6: the receivers of the recorder and the push service live in the side service too.
+    const push = hasPushChannel(docs);
+    const receivers = usesReceivers(scenario) || push;
+    const sideNeeded = flagsByUrl || issues || receivers;
+    const hosts = scenario.hosts === 'runner' ? hostsOf(authDoc()) : [];
+    if (scenario.hosts === 'runner' && hosts.length === 0) {
+        log('FAIL hosts: runner needs `hosts` in the auth.yaml of the app');
+        Deno.exit(1);
+    }
+    // The 0.5 and 0.6 keys: checkpoints run once, in order.
+    v05 = usesV05Keys(scenario) || usesV06Keys(scenario);
     const prod = scenario.compose === 'prod';
     const allSteps: Json[] = [...(scenario.steps ?? []), ...(scenario.checkpoints ?? [])];
     const usesOps = allSteps.some((s) => s.ops !== undefined);
@@ -1108,31 +1571,31 @@ async function main(): Promise<never> {
         const issuer = scenario.issuer === 'runner' ? await issuerKey() : null;
         const uploadDir = `${appdir}/uploads`;
         const opsDir = `${appdir}/c4-ops`;
+        const otelDir = scenario.collector === 'otlp' ? `${appdir}/otel` : null;
+        const gen: GenSpec = {
+            repo: REPO,
+            appDir: appdir,
+            stack,
+            target: tcfg.target,
+            model: at(scenario.model),
+            out: `${appdir}/generated`,
+            wiring: wired ? at(scenario.wiring) : null,
+        };
+        const keysOfHosts = await hostKeys(hosts);
 
         if (!flags.has('--skip-gen')) {
             await Deno.remove(appdir, { recursive: true }).catch(() => {});
             await Deno.mkdir(appdir, { recursive: true });
-            if (flagsByUrl) await Deno.writeTextFile(`${appdir}/esdmgen.yaml`, 'options:\n  flags: url\n');
+            // `flags: url` (0.4) and `generator-options:` (0.6) go under `options:` of the options file.
+            const options = optionsFile(scenario);
+            if (options !== null) await Deno.writeTextFile(`${appdir}/esdmgen.yaml`, options);
             log(`${tname}: generating`);
-            const wiring = wired ? ['--wiring', at(scenario.wiring)] : [];
-            await sh([
-                'deno',
-                'task',
-                'gen',
-                appdir,
-                '--target',
-                tcfg.target,
-                '--model',
-                at(scenario.model),
-                '--out',
-                `${appdir}/generated`,
-                ...wiring,
-            ], REPO);
-            // The image builds from deno.lock with --frozen, and the generator leaves writing it to the app's owner.
-            if (!exists(`${stack}/deno.lock`)) {
-                const entries = ['src/main.ts', 'src/worker.ts', 'src/ops.ts'].filter((f) => exists(`${stack}/${f}`));
-                await sh(['deno', 'install', '--entrypoint', ...entries], stack);
+            const generated = await spawn(genArgs(gen), REPO);
+            if (generated.code !== 0) {
+                throw new Error(`generate: exit ${generated.code}\n${generated.output.slice(-800)}`);
             }
+            // The image builds from deno.lock with --frozen, and the generator leaves writing it to the app's owner.
+            await installLock(stack);
             const wiringOf: Wiring | null = wired
                 ? { outbound: await wiringDocs('outbound'), inbound: await wiringDocs('inbound') }
                 : null;
@@ -1146,7 +1609,9 @@ async function main(): Promise<never> {
                     { api: port, mock: tcfg.mock, side: tcfg.side },
                     wiringOf,
                     `${stack}/c4mock.ts`,
-                    sideNeeded ? { file: `${stack}/c4side.ts`, flags: flagsByUrl, deliveries: issues } : null,
+                    sideNeeded
+                        ? { file: `${stack}/c4side.ts`, flags: flagsByUrl, deliveries: issues, receivers }
+                        : null,
                 );
                 if (scenario.scanner === 'clamd') {
                     await Deno.writeTextFile(`${stack}/c4clamd.conf`, clamdConf(largestUpload(docs)));
@@ -1175,11 +1640,29 @@ async function main(): Promise<never> {
             AUTH_PUBLIC_KEY: key.publicPem,
             ...(issueKeyVar === null ? {} : { [issueKeyVar]: key.privatePem }),
         };
+        // 0.6: a model with a push channel gets fresh VAPID settings in both roles.
+        if (push) Object.assign(env, await vapidSettings());
         const runFile = `${stack}/compose.c4run.json`;
         let runCompose_ = withRunExtras(base, env, hasStore ? uploadDir : null);
         if (issuer !== null) {
             await Deno.writeTextFile(`${stack}/c4issuer.ts`, ISSUER_SOURCE);
             runCompose_ = withIssuer(runCompose_, `${stack}/c4issuer.ts`, issuer.jwks, tcfg.issuer);
+        }
+        if (hosts.length > 0) {
+            await Deno.writeTextFile(`${stack}/c4host.ts`, HOST_SOURCE);
+            runCompose_ = withHosts(
+                runCompose_,
+                `${stack}/c4host.ts`,
+                hosts,
+                keysOfHosts,
+                scenario['host-organisations'] ?? {},
+            );
+        }
+        if (otelDir !== null) {
+            await Deno.remove(otelDir, { recursive: true }).catch(() => {});
+            await Deno.mkdir(otelDir, { recursive: true });
+            await Deno.writeTextFile(`${stack}/c4otel.yaml`, collectorConfig());
+            runCompose_ = withCollector(runCompose_, `${stack}/c4otel.yaml`, otelDir, `${Deno.uid()}:${Deno.gid()}`);
         }
         if (usesOps) {
             await Deno.remove(opsDir, { recursive: true }).catch(() => {});
@@ -1209,6 +1692,10 @@ async function main(): Promise<never> {
                 log(`${tname}: waiting for the scanner's PONG`);
                 await waitPong(stackOf);
             }
+            if (otelDir !== null) {
+                log(`${tname}: waiting for the collector`);
+                await waitCollector(stackOf);
+            }
             log(`${tname}: running scenario`);
             const { audience, claims } = auth;
             const run: Run = {
@@ -1226,6 +1713,12 @@ async function main(): Promise<never> {
                 sidePort: sideNeeded ? tcfg.side : null,
                 flags: {},
                 ...v05Run(stackOf, runCompose_, appdir, auth, issuer),
+                ...v06Run(),
+                hosts,
+                hostKeys: keysOfHosts,
+                issuerPort: issuer === null ? null : tcfg.issuer,
+                otelDir,
+                gen: flags.has('--skip-gen') ? null : gen,
                 endpoint: { base: `http://127.0.0.1:${port}` },
             };
             // A boot leaves its own compose file; the logs read the roles as they run now.
@@ -1247,6 +1740,8 @@ async function main(): Promise<never> {
                 }
             }
             cps = [...cases, ...cps];
+            // A stream left open is closed before the teardown.
+            run.streams.closeAll();
             await checkServedFiles(run, stack, checkpoints);
             for (const miss of run.misses) log(`${tname}: FAIL expectation of ${miss}`);
             if (run.misses.length > 0) exitCode = 1;
