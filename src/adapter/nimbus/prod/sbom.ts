@@ -2,6 +2,11 @@
 // the lock, and the base image with its digest. A build stage of the image runs it as `deno task sbom`.
 
 export const ENTRY_POINTS = ['src/main.ts', 'src/worker.ts', 'src/ops.ts'];
+// @v06 {
+
+/** The files the app ships outside deno.lock (a font), written by the generator. */
+export const SHIPPED_FILES = 'ops/sbom-files.json';
+// @v06 }
 
 export interface Package {
     kind: 'npm' | 'jsr';
@@ -113,6 +118,28 @@ export const sbomOf = (app: string, from: string, reached: Package[], lock: Pack
     };
 };
 
+// @v06 {
+/** A file the app ships outside deno.lock, as the generator lists it in `ops/sbom-files.json`. */
+export interface ShippedFile {
+    path: string;
+    name: string;
+    version: string;
+    licence: string;
+    sha256: string;
+}
+
+/** One CycloneDX `file` component per shipped file, with its hash and licence. */
+export const fileComponents = (files: readonly ShippedFile[]): Json[] =>
+    files.map((f) => ({
+        type: 'file',
+        'bom-ref': `file:${f.path}`,
+        name: f.name,
+        version: f.version,
+        hashes: [{ alg: 'SHA-256', content: f.sha256 }],
+        licenses: [{ license: { id: f.licence } }],
+    }));
+
+// @v06 }
 const licenceAt = (folder: string | undefined): string | undefined => {
     if (folder === undefined) return undefined;
     try {
@@ -139,6 +166,10 @@ if (import.meta.main) {
     }
     const lock = lockPackages(JSON.parse(await Deno.readTextFile('deno.lock')));
     const sbom = sbomOf(app, from, reached, lock);
+    // @v06 {
+    const shipped: ShippedFile[] = await Deno.readTextFile(SHIPPED_FILES).then(JSON.parse, () => []);
+    sbom.components = [...(sbom.components as Json[]), ...fileComponents(shipped)];
+    // @v06 }
     await Deno.writeTextFile('sbom.cdx.json', JSON.stringify(sbom, null, 2) + '\n');
     console.log(JSON.stringify({ ok: true, components: (sbom.components as unknown[]).length }));
 }

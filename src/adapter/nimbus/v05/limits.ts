@@ -5,7 +5,7 @@ import { parseRateBurst, parseRateKey, parseRateLimit } from '../../../model/mar
 import type { Door, Model, RateMarks } from '../../../model/types.ts';
 import { planWiring } from '../../../model/wiring.ts';
 import { hasSignIn, hasUploads } from '../doorEmitter.ts';
-import { type Part05, partList } from '../parts.ts';
+import { type Part05, partList, PARTS } from '../parts.ts';
 import { q } from '../quote.ts';
 import { hasLockDoors, systemParts } from '../systemEmitter.ts';
 
@@ -56,10 +56,18 @@ const hasMarks = (rate: RateMarks): boolean => rate.limit !== null || rate.burst
 const modelDoors = (model: Model): [string, Door][] =>
     model.doors().map((d) => d.kind === 'command' ? [d.command.name, d.command.door] : [d.query.name, d.query.door]);
 
-/** Whether the model or a settings file asks for a limit or a challenge (R16-5, R16-9, R16-15). */
+/** The default rates of the doors of the parts the model uses (R17-148), by door name. */
+const systemRates = (model: Model): Record<string, RateMarks> =>
+    Object.assign(
+        {},
+        ...PARTS.filter((part) => part.systemRates !== undefined && part.used(model)).map((p) => p.systemRates!(model)),
+    );
+
+/** Whether the model, a settings file or a part's door asks for a limit or a challenge (R16-5, R16-9, R16-15). */
 export const usesLimits = (model: Model): boolean =>
     hasMarks(model.rate) || model.rateLimits.raw !== null ||
-    modelDoors(model).some(([, door]) => hasMarks(door.rate) || door.challenge);
+    modelDoors(model).some(([, door]) => hasMarks(door.rate) || door.challenge) ||
+    Object.keys(systemRates(model)).length > 0;
 
 /** The rate marks of a door or the domain as the runtime reads them (rateSettings.ts RateMarks). */
 const marksLiteral = (rate: RateMarks): string => {
@@ -107,7 +115,8 @@ export const limitsTs = (model: Model): string => {
         // 0.6: the doors of the parts the rate settings accept (`webhooks/register`, `exports/start`, ...).
         ...partList((part) => part.systemDoors?.(model)),
     ];
-    for (const path of system) add(path, []);
+    const rates = systemRates(model);
+    for (const path of system) add(path, Object.hasOwn(rates, path) ? [`rate: ${marksLiteral(rates[path])}`] : []);
     for (const route of planWiring(model).plan?.routes ?? []) add(`inbound/${route.name}`, ['inbound: true']);
     return `// The rate limits and challenges of the doors as the model sets them (R16-5, R16-15); the settings file
 // ${RATE_LIMITS_PATH} changes them per deployment (R16-9).

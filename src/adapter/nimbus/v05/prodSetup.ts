@@ -471,5 +471,7 @@ export const prodSetupPart: Part05 = {
     // R16-56: every app gets the production files.
     used: () => true,
     filesOnly: true,
+    // The production stack copies the dev stack after every part changed it (the files volume of the exports).
+    finishLast: true,
     finish: (model, files) => prodFiles(model, files),
 };

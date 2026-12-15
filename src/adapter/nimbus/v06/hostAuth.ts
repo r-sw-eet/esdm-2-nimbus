@@ -2,15 +2,11 @@
 // HTTP isolate, writes the hosts' `admin` rules, mounts the six link doors of the `access` context (systemEmitter),
 // keeps the link codes in PostgreSQL and adds the health lines, the forget step and the client contract.
 
-import { createHash } from 'node:crypto';
 import { readFeel } from '../../../feel/feel.ts';
-import type { Model } from '../../../model/types.ts';
-import { GENERATOR_VERSION } from '../../../version.ts';
+import type { Model, RateMarks } from '../../../model/types.ts';
 import { compilePredicate } from '../feelTs.ts';
-import { openapiTs } from '../openapiEmitter.ts';
 import type { EnvEntry, OpenapiParts, Part05 } from '../parts.ts';
 import { q } from '../quote.ts';
-import { APP_ROLE_PATH, APP_ROLE_SCRIPT } from '../storeEmitter.ts';
 import { hasHosts } from '../systemEmitter.ts';
 import { usesTokenEnd } from '../v05/tokenEnd.ts';
 
@@ -33,8 +29,8 @@ export const HOST_LINK_DOORS = [
     'unlink-host-account',
 ] as const;
 
-/** HOST_LINK_RATE of the blueprint constants, as the door table of src/limits.ts writes a rate (R17-148). */
-export const HOST_LINK_RATE = "{ limit: { count: 10, windowS: 3600 }, burst: 10, key: ['caller'] }";
+/** HOST_LINK_RATE of the blueprint constants (R17-148): `10/1h`, burst 10, key `caller`. */
+export const HOST_LINK_RATE: RateMarks = { limit: '10/1h', burst: '10', key: 'caller' };
 const COMPLETE_DOORS = ['access/complete-host-link', 'access/complete-account-link'];
 
 /** R17-148: the `admin` rule of a host compiled over `claims`; a rule that cannot be read never holds (0011-E6). */
@@ -166,7 +162,7 @@ const REFUSALS: Record<string, string> = {
     '503': 'the link is stored, its read model not yet, or the app is starting',
 };
 
-/** R17-155: every gated operation accepts a host token beside the own one. */
+/** R17-155: one `openIdConnect` scheme per host beside the own, and every gated operation accepts either. */
 const openapi = (model: Model, doc: OpenapiParts): void => {
     const schemes = names(model).map((name) => ({ [`hostAuth_${name}`]: [] }));
     for (const item of Object.values(doc.paths)) {
@@ -178,32 +174,13 @@ const openapi = (model: Model, doc: OpenapiParts): void => {
         }
     }
     Object.assign(doc.paths, linkPaths(model, [{ bearerAuth: [] }, ...schemes]));
-};
-
-/**
- * R17-155: the security scheme of each host, `openIdConnect` with the host's discovery URL, beside the own; the
- * part hook of the client contract has no security schemes, so the finished document gets them and a new version.
- */
-const withSchemes = (model: Model, json: string): string => {
-    const document = JSON.parse(json);
-    const components = document.components ?? {};
-    const securitySchemes = { ...(components.securitySchemes ?? {}) };
     for (const host of hostsOf(model)) {
-        securitySchemes[`hostAuth_${host['name']}`] = { type: 'openIdConnect', openIdConnectUrl: discoveryOf(host) };
+        doc.securitySchemes[`hostAuth_${host['name']}`] = {
+            type: 'openIdConnect',
+            openIdConnectUrl: discoveryOf(host),
+        };
     }
-    document.components = { ...components, securitySchemes };
-    const hash = createHash('sha256').update(JSON.stringify({ paths: document.paths, components: document.components }))
-        .digest('hex').slice(0, 12);
-    document.info.version = `${GENERATOR_VERSION}+${hash}`;
-    return JSON.stringify(document, null, 2) + '\n';
 };
-
-/** R17-148: both complete doors take HOST_LINK_RATE in the door table, which `rate-limits.yaml` may change. */
-const withLinkRate = (text: string): string =>
-    COMPLETE_DOORS.reduce(
-        (out, door) => out.replace(`${q(door)}: {},`, `${q(door)}: { rate: ${HOST_LINK_RATE} },`),
-        text,
-    );
 
 const README = `## Host platforms
 
@@ -271,6 +248,8 @@ export const hostAuthPart: Part05 = {
         ],
     }),
     systemDoors: () => HOST_LINK_DOORS.map((door) => `access/${door}`),
+    // R17-148: both complete doors take HOST_LINK_RATE, which `rate-limits.yaml` may change.
+    systemRates: () => Object.fromEntries(COMPLETE_DOORS.map((door) => [door, HOST_LINK_RATE])),
     envNames: (model): EnvEntry[] =>
         hostVariables(model).map((name, i) => ({
             name,
@@ -301,17 +280,4 @@ export const hostAuthPart: Part05 = {
         ],
     }),
     readme: () => README,
-    finish: (model, files) => {
-        const out: [string, string][] = [];
-        const json = files.get('openapi.json');
-        if (json !== undefined) {
-            const text = withSchemes(model, json);
-            out.push(['openapi.json', text], ['src/openapi.ts', openapiTs(text)]);
-        }
-        // R17-154: the PostgreSQL service of an EventSourcingDB app without personal data needs its app role too.
-        if (!files.has(APP_ROLE_PATH)) out.push([APP_ROLE_PATH, APP_ROLE_SCRIPT]);
-        const limits = files.get('src/limits.ts');
-        if (limits !== undefined) out.push(['src/limits.ts', withLinkRate(limits)]);
-        return out;
-    },
 };

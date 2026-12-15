@@ -59,7 +59,18 @@ const exists = (path: string): boolean => {
     }
 };
 
-Deno.test('each code with a fixture is raised by it, with its prefix; the codes without one are listed', async () => {
+/**
+ * The codes no lint fixture can raise, with the test that proves each: a fixture is one generation of one model, and
+ * these need an earlier generation in the output folder or a model the name gate refuses first.
+ */
+const WITHOUT_FIXTURE: Record<string, string> = {
+    '1005-E3': 'tests/v06Stubs_test.ts, a drifted body (needs the ledger of an earlier generation)',
+    '1005-W2': 'tests/v06Stubs_test.ts, a removed stub (needs the ledger of an earlier generation)',
+    '1007-E2': 'tests/v06Mcp_test.ts, a model without the name gate (decision 147: R15-68 refuses `_` first)',
+};
+
+// blueprint-test: R17-1.lint-codes
+Deno.test('every code is raised by its fixture with its prefix, except the codes no fixture can raise', async () => {
     const missing: string[] = [];
     for (const c of V06_CODES) {
         if (!exists(FIXTURES + c.code)) {
@@ -74,8 +85,39 @@ Deno.test('each code with a fixture is raised by it, with its prefix; the codes 
         assert(found, `${c.code}: the fixture does not raise it\n${out.log.join('\n')}`);
         if (c.severity === 'error') assertEquals(out.code, 1, `${c.code}: the model is not refused`);
     }
-    // Information for the lanes: the codes still without a fixture (a stub raises nothing yet).
-    if (missing.length > 0) console.log(`codes without a fixture (${missing.length}): ${missing.join(' ')}`);
+    assertEquals(missing.sort(), Object.keys(WITHOUT_FIXTURE).sort(), 'the codes without a fixture');
+    for (const proof of Object.values(WITHOUT_FIXTURE)) {
+        assert(exists(new URL('../' + proof.split(',')[0], import.meta.url).pathname), proof);
+    }
+});
+
+const ROOT = new URL('../', import.meta.url).pathname;
+
+/** Every app of 0.5 and earlier: the examples of this repo, the family apps and the public spec examples. */
+const earlierApps = (): string[] => {
+    const roots = [`${ROOT}examples/`, `${ROOT}tests/family/examples/`, `${ROOT}../esdm-extensions/examples/`];
+    return roots.flatMap((root) => {
+        if (!exists(root)) return [];
+        return [...Deno.readDirSync(root)].filter((e) => e.isDirectory && exists(`${root}${e.name}/model`))
+            .map((e) => root + e.name);
+    }).sort();
+};
+
+const CODE_06 = new RegExp(`^(error|warning) (${V06_CODES.map((c) => c.code).join('|')}):`);
+
+// blueprint-test: R17-1.lint-codes
+Deno.test('a model of 0.5 raises no code of 0.6 on either target', async () => {
+    const loud: string[] = [];
+    const apps = earlierApps();
+    assert(apps.length >= 30, `only ${apps.length} apps of 0.5 found`);
+    for (const app of apps) {
+        for (const target of ['nimbus-eventsourcingdb', 'nimbus-postgres']) {
+            const out = await generateApp(app, target);
+            loud.push(...findingsOf(out.log).filter((line) => CODE_06.test(line)).map((l) => `${app}: ${l}`));
+            loud.push(...out.log.filter((line) => /^\d{4}-[EW]\d+: /.test(line)).map((l) => `${app}: ${l}`));
+        }
+    }
+    assertEquals(loud, []);
 });
 
 /** The findings of the four amended lints and the core orphan finding R17-1 drops for the 0.6 constructs. */

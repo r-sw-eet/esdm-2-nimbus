@@ -223,7 +223,8 @@ const merged = (a: PartLines | undefined, b: PartLines | undefined): PartLines =
 
 export const personalExportPart: Part05 = {
     release: '0.6',
-    moduleNames: ['personalExport'],
+    // The export runs as a job of M44 (R17-108), so the app uses that module too.
+    moduleNames: ['personalExport', 'jobs'],
     used: usesPersonalExport,
     needsPostgres: usesPersonalExport,
     runtime: (model) => [
@@ -283,7 +284,10 @@ export const personalExportPart: Part05 = {
     subscriptions: (model, adapter) => (ownAudit(model) ? auditPart.subscriptions!(model, adapter) : []),
     opsVerbs: (model) => (ownAudit(model) ? auditPart.opsVerbs!(model) : []),
     systemDoors: (model) => ['personal-data', ...(ownJobs(model) ? ['exports'] : [])],
-    moduleFiles: () => ({ personalExport: [RUNTIME_PATH, RULES_PATH, ZIP_PATH, PERSONAL_EXPORT_PATH] }),
+    moduleFiles: () => ({
+        personalExport: [RUNTIME_PATH, RULES_PATH, ZIP_PATH, PERSONAL_EXPORT_PATH],
+        jobs: [JOBS_PATH],
+    }),
     catalog: (model) => ({
         personalExport: {
             door: 'personal-data',

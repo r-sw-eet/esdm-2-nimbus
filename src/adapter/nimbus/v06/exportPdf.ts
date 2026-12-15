@@ -12,6 +12,7 @@ import { compileFeel, type Scope } from '../feelTs.ts';
 import type { Part05 } from '../parts.ts';
 import { exported } from '../queryEmitter.ts';
 import { q } from '../quote.ts';
+import { createHash } from 'node:crypto';
 
 /** The pinned pdf library and its font engine (both MIT); the SBOM lists them from deno.lock. */
 export const PDF_PACKAGES: Readonly<Record<string, string>> = {
@@ -156,6 +157,13 @@ export const exportPdfPart: Part05 = {
     routes: () => ({ imports: ["import './shared/pdfRender.ts';"], beforeReady: [], afterReady: [] }),
     bootLines: () => ({ imports: ["import './shared/pdfRender.ts';"], lines: [] }),
     dockerCopies: () => [LICENCE_PATH],
+    shippedFiles: () => [{
+        path: FONT_PATH,
+        name: 'Noto Sans Regular',
+        version: '2.015',
+        licence: 'OFL-1.1',
+        sha256: createHash('sha256').update(fontAsset(PDF_FONT)).digest('hex'),
+    }],
     moduleFiles: () => ({ exports: [RENDER_PATH, TEMPLATE_PATH, FONT_PATH, HOLES_PATH] }),
     readme: () => README,
 };

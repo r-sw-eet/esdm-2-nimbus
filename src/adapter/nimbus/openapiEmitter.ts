@@ -10,8 +10,9 @@ import { camel, studly } from '../../support/str.ts';
 import { GENERATOR_VERSION } from '../../version.ts';
 import { hasAuth, hasSignIn, hasUploads } from './doorEmitter.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
-import { activeParts, v05On } from './parts.ts';
-import { hasLockDoors } from './systemEmitter.ts';
+import { activeParts, v05On, v06On } from './parts.ts';
+import { hasLockDoors, systemParts } from './systemEmitter.ts';
+import { versionsPlan } from '../../lint/v06/versionsPlan.ts';
 import { usesPasskeys } from './v05/passkeys.ts';
 import { backChannel } from './v05/tokenEnd.ts';
 import { customFieldsColumn } from './readEmitter.ts';
@@ -382,8 +383,9 @@ export function openapiDocument(adapter: NimbusEventSourcingDbAdapter, model: Mo
     }
 
     if (v05On()) addV05(adapter, model, paths, schemas);
-    // Decision 1 of 0.6: each part writes its own paths, schemas and answers.
-    for (const part of activeParts()) part.openapi?.(model, { paths, schemas });
+    // Decision 1 of 0.6: each part writes its own paths, schemas, security schemes and answers.
+    for (const part of activeParts()) part.openapi?.(model, { paths, schemas, securitySchemes });
+    if (v06On()) addV06(model, paths);
 
     paths['/openapi.json'] = {
         get: {
@@ -930,5 +932,107 @@ const addV05 = (
 
     for (const [operation, patch] of patches) {
         if (Object.keys(operation).length > 0) patchOperation(operation, patch, limits);
+    }
+};
+
+// ---- 0.6: the answers every door of the parts shares (rate, acting) and the API version (R17-103) ----------
+
+/**
+ * The doors of 0.6 that refuse an acting token: the inbox doors but the read (R17-37), the push doors, the personal
+ * export (R17-122) and the six link doors (R17-151); an import door follows its command.
+ */
+const ACTING_REFUSED_06 = new Set([
+    'notifications/read',
+    'notifications/preferences',
+    'notifications/push-key',
+    'notifications/push-subscriptions',
+    'personal-data',
+    'access/start-host-link',
+    'access/complete-host-link',
+    'access/start-account-link',
+    'access/complete-account-link',
+    'access/unlink-host-tenant',
+    'access/unlink-host-account',
+]);
+
+const ACTING_ANSWER = 'an acting token (ACTING_AS_REFUSED, 0004 section 7)';
+
+/** Paths that never read `Api-Version` (R17-99). */
+const UNVERSIONED = /^\/(openapi\.json|health|_dev\/|\.well-known\/)/;
+
+const API_VERSION_HEADER: Json = {
+    name: 'Api-Version',
+    in: 'header',
+    required: false,
+    schema: { type: 'integer', minimum: 1 },
+    description: 'the API version the client speaks (0018); without it the current one',
+};
+
+const API_VERSION_RETIRED: Json = {
+    description: 'the API version is retired (API_VERSION_RETIRED, 0018)',
+    content: ERROR_CONTENT,
+};
+
+const METHODS = ['get', 'post', 'put', 'delete', 'patch'];
+
+/**
+ * The door name (R16-5) of an operation a part of 0.6 added: the longest system door the path is, begins with, or
+ * (for `<name>/export` and `<name>/import`) ends with; a door name with `-` also matches its path with `/`.
+ */
+const doorOfPath = (path: string, doors: readonly string[]): string | null => {
+    const at = path.slice(1);
+    let found: string | null = null;
+    let length = 0;
+    for (const door of doors) {
+        for (const form of new Set([door, door.replaceAll('-', '/')])) {
+            const hit = at === form || at.startsWith(form + '/') || (form.includes('/') && at.endsWith('/' + form));
+            if (hit && form.length > length) [found, length] = [door, form.length];
+        }
+    }
+    return found;
+};
+
+/** The parts of 0.6 for every operation: rate answers and headers of the limits, the acting refusal, Api-Version. */
+const addV06 = (model: Model, paths: Record<string, Json>): void => {
+    const parts = activeParts().filter((part) => part.release === '0.6');
+    const doors = parts.flatMap((part) => part.systemDoors?.(model) ?? []);
+    const rates: Record<string, RateMarks> = Object.assign({}, ...parts.map((part) => part.systemRates?.(model) ?? {}));
+    const limits = limitsOf(model);
+    const acting = systemParts(model).acting;
+    const refusing = new Set([
+        ...ACTING_REFUSED_06,
+        ...model.doors().flatMap((d) =>
+            d.kind === 'command' && d.command.door.refusesActingAs ? [`${d.command.name}/import`] : []
+        ),
+    ]);
+    const api = versionsPlan(model).api !== null;
+    for (const [path, item] of Object.entries(paths)) {
+        const door = doorOfPath(path, doors);
+        for (const method of METHODS) {
+            const operation = rec(item)[method] as Json | undefined;
+            if (operation === undefined) continue;
+            if (door !== null) {
+                const responses = rec(operation['responses']);
+                if (
+                    acting && refusing.has(door) &&
+                    !/acting|acts as/i.test(String(rec(responses['403'])['description']))
+                ) {
+                    widen(responses, '403', ACTING_ANSWER);
+                }
+                operation['responses'] = responses;
+                if (limits !== null) patchOperation(operation, { door, own: rates[door] ?? null }, limits);
+            }
+            // R17-103: with an `api` document every door reads the header and may answer 410.
+            if (api && !UNVERSIONED.test(path)) {
+                operation['parameters'] = [
+                    ...((operation['parameters'] as Json[] | undefined) ?? []),
+                    API_VERSION_HEADER,
+                ];
+                operation['responses'] = withSortedCodes({
+                    ...rec(operation['responses']),
+                    '410': API_VERSION_RETIRED,
+                });
+            }
+        }
     }
 };

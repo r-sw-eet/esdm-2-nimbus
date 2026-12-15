@@ -82,7 +82,7 @@ import { RUNTIME as STORES_RUNTIME } from './runtimeLists/stores.ts';
 import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
 import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
 import { RUNTIME as V06_RUNTIME } from './runtimeLists/v06.ts';
-import { activeParts, beginParts, hooked, needsPostgres, partList, v05On, v06On } from './parts.ts';
+import { activeParts, beginParts, hooked, needsPostgres, type Part05, partList, v05On, v06On } from './parts.ts';
 
 /** A runtime module of the app from ./runtime/ (real TypeScript, the same on both targets), its hooks on or off. */
 export const runtimeFile = (name: string): string =>
@@ -182,7 +182,7 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         if (this.wiring !== null) {
             project.add(EXTERNAL_RUNTIME_PATH, externalRuntimeSource());
             project.add(REACTION_PATH, reactionModule());
-            project.add(EXTERNAL_CALLS_PATH, externalCalls(this.wiring));
+            project.add(EXTERNAL_CALLS_PATH, externalCalls(this.wiring, model));
             if (this.wiring.routes.length > 0) project.add(EXTERNAL_ROUTES_PATH, externalRoutes(this.wiring, source));
             for (const handler of this.wiring.handlers) {
                 const base = 'src/external/handlers/' + camel(handler.name);
@@ -281,7 +281,8 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
                 [(project.files().get('README.md') ?? '').trimEnd(), ...readme].join('\n\n') + '\n',
             );
         }
-        for (const part of activeParts()) {
+        const last = (part: Part05): number => (part.finishLast === true ? 1 : 0);
+        for (const part of [...activeParts()].sort((a, b) => last(a) - last(b))) {
             for (const [path, text] of part.finish?.(model, project.files()) ?? []) project.add(path, text);
         }
         // Last: it lists the files every module landed in.
@@ -424,6 +425,8 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         if (!needsPersonalStore(model)) {
             project.add('src/eventstore/store.ts', runtimeFile('esdbStore.ts'));
             project.add('src/eventstore/legacy.ts', this.legacyCursorsTs());
+            // A part's PostgreSQL service (R16-3) mounts the init script of its app role like the personal one.
+            if (needsPostgres(model)) project.add(APP_ROLE_PATH, this.roleScript());
             return;
         }
         // 0003: the events still go to EventSourcingDB; their personal values, secrets and the outbox to PostgreSQL.

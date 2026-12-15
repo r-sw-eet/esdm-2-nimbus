@@ -169,31 +169,18 @@ type Json = any;
 const METHODS = ['get', 'post', 'put', 'delete', 'patch'];
 const UNVERSIONED = /^\/(openapi\.json|health|_dev\/|\.well-known\/)/;
 
-const RETIRED = {
-    description: 'the API version is retired (0018)',
-    content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
-};
-
-const HEADER = {
-    name: 'Api-Version',
-    in: 'header',
-    required: false,
-    schema: { type: 'integer', minimum: 1 },
-    description: 'the API version the client speaks (0018); without it the current one',
-};
-
-/** Every door of a document takes the header and may answer 410; `deprecated` marks an older version's operations. */
+/**
+ * The document of one version: `info` names it, and an older version's operations are `deprecated`. The header
+ * parameter and the 410 of every door are in the document already (openapiEmitter.ts, R17-103).
+ */
 const versioned = (doc: Json, version: number, deprecated: boolean): Json => {
     const out = structuredClone(doc);
     out.info = { ...out.info, 'x-api-version': version };
+    if (!deprecated) return out;
     for (const [path, item] of Object.entries<Json>(out.paths ?? {})) {
         if (UNVERSIONED.test(path)) continue;
         for (const method of METHODS) {
-            const operation = item[method];
-            if (operation === undefined) continue;
-            operation.parameters = [...(operation.parameters ?? []), HEADER];
-            operation.responses = { ...operation.responses, '410': RETIRED };
-            if (deprecated) operation.deprecated = true;
+            if (item[method] !== undefined) item[method].deprecated = true;
         }
     }
     return out;

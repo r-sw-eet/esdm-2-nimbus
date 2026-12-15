@@ -19,7 +19,7 @@ import { compileFeel, feelImport, type Scope } from '../feelTs.ts';
 import { hooked, type OpenapiParts, type Part05, v05On, v06On } from '../parts.ts';
 import { relImport } from '../queryEmitter.ts';
 import { q } from '../quote.ts';
-import { APP_ROLE_PATH, APP_ROLE_SCRIPT, needsPersonalStore } from '../storeEmitter.ts';
+import { needsPersonalStore } from '../storeEmitter.ts';
 import { FLAGS_PATH, flagsLiteral, whenPredicate, WRITE_PATH } from '../systemEmitter.ts';
 
 export const NOTIFY_MODEL_PATH = 'src/notifyModel.ts';
@@ -468,5 +468,4 @@ export const notificationsPart: Part05 = {
     }),
     moduleFiles: () => ({ notifications: [NOTIFY_MODEL_PATH, FEED_PATH, INBOX_PATH, 'src/shared/notifyHooks.ts'] }),
     readme: () => README,
-    finish: (_model, files) => (files.has(APP_ROLE_PATH) ? [] : [[APP_ROLE_PATH, APP_ROLE_SCRIPT]]),
 };
