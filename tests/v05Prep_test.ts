@@ -119,9 +119,14 @@ const differences = (want: Map<string, string>, got: Map<string, string>): strin
     ).sort();
 };
 
+/** New files of the files-only parts, and the project files they may patch; never a file under src/. */
+const FILES_ONLY_PATHS = /^(compose\.prod\.yaml|Caddyfile|security-waivers\.yaml|ops\/.+)$/;
+const FILES_ONLY_PATCHED = ['.generated-files', 'Dockerfile', 'deno.json', 'README.md', 'modules.json'];
+
 Deno.test(`every example generates the bytes of ${REFERENCE} while no part is used, on both targets`, async () => {
     const reference = await referenceGenerator();
     const usedParts: string[] = [];
+    let checked = 0;
     try {
         for (const app of await examples()) {
             for (const target of TARGETS) {
@@ -137,11 +142,20 @@ Deno.test(`every example generates the bytes of ${REFERENCE} while no part is us
                 }
                 // With the parts as they ship: an app that uses none is the app of the reference.
                 const shipped = await generated(runGenerate, app, target);
-                if (activeParts().length > 0) {
+                if (activeParts().some((part) => part.filesOnly !== true)) {
                     usedParts.push(`${app} ${target ?? 'default'}`);
                     continue;
                 }
-                assertEquals(differences(want, shipped), [], `${app} ${target ?? 'default'} with the shipped parts`);
+                // Files-only parts (production setup, SBOM) add their own files and patch only the project files.
+                const changed = differences(want, shipped).filter((path) =>
+                    !(FILES_ONLY_PATHS.test(path) && !want.has(path))
+                );
+                assertEquals(
+                    changed.filter((path) => !FILES_ONLY_PATCHED.includes(path)),
+                    [],
+                    `${app} ${target ?? 'default'} with the shipped parts`,
+                );
+                checked++;
             }
         }
     } finally {
@@ -149,6 +163,7 @@ Deno.test(`every example generates the bytes of ${REFERENCE} while no part is us
     }
     // Information for a later reader: apps that use a part are compared only with the parts switched off.
     if (usedParts.length > 0) console.log(`apps that use a part: ${usedParts.join(', ')}`);
+    assert(checked > 0, 'no 0.4 app was compared with the shipped parts');
 });
 
 // ---- the marks of the runtime modules -----------------------------------

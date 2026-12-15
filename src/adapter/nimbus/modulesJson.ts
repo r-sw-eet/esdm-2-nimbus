@@ -330,7 +330,7 @@ const MODULES_05: { id: string; files: string[]; functions: string[] }[] = [
         files: ['src/shared/fileScan.ts'],
         functions: ['setup_uploads', 'scan_parts', 'file_headers', 'uploads_health'],
     },
-    { id: 'sbom', files: ['sbom.cdx.json'], functions: [] },
+    { id: 'sbom', files: ['sbom.cdx.json', 'ops/sbom.ts', 'ops/audit.ts', 'security-waivers.yaml'], functions: [] },
     {
         id: 'prodSetup',
         files: [
@@ -341,6 +341,13 @@ const MODULES_05: { id: string; files: string[]; functions: string[] }[] = [
             'ops/mongo-init.js',
             'ops/clamd.conf',
             'ops/caddy.Dockerfile',
+            'ops/crowdsec-acquis.yaml',
+            'ops/caddy/off.caddy',
+            'ops/caddy/off-global.caddy',
+            'ops/caddy/crowdsec.caddy',
+            'ops/caddy/crowdsec-global.caddy',
+            'ops/caddy/ratelimit.caddy',
+            'ops/caddy/waf.caddy',
         ],
         functions: [],
     },

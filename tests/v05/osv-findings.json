@@ -1,0 +1,427 @@
+{
+    "results": [
+        {
+            "source": {
+                "path": "/sbom/sbom.cdx.json",
+                "type": "sbom"
+            },
+            "packages": [
+                {
+                    "package": {
+                        "name": "@opentelemetry/core",
+                        "version": "2.1.0",
+                        "ecosystem": "npm"
+                    },
+                    "groups": [
+                        {
+                            "ids": [
+                                "GHSA-8988-4f7v-96qf"
+                            ],
+                            "aliases": [
+                                "CVE-2026-54285",
+                                "GHSA-8988-4f7v-96qf"
+                            ],
+                            "max_severity": "5.3"
+                        }
+                    ],
+                    "vulnerabilities": [
+                        {
+                            "affected": [
+                                {
+                                    "database_specific": {
+                                        "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/06/GHSA-8988-4f7v-96qf/GHSA-8988-4f7v-96qf.json"
+                                    },
+                                    "package": {
+                                        "ecosystem": "npm",
+                                        "name": "@opentelemetry/core",
+                                        "purl": "pkg:npm/%40opentelemetry/core"
+                                    },
+                                    "ranges": [
+                                        {
+                                            "events": [
+                                                {
+                                                    "introduced": "0"
+                                                },
+                                                {
+                                                    "fixed": "2.8.0"
+                                                }
+                                            ],
+                                            "type": "SEMVER"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "aliases": [
+                                "CVE-2026-54285"
+                            ],
+                            "database_specific": {
+                                "cwe_ids": [
+                                    "CWE-770"
+                                ],
+                                "github_reviewed": true,
+                                "github_reviewed_at": "2026-06-15T20:38:30Z",
+                                "nvd_published_at": "2026-06-22T18:16:47Z",
+                                "severity": "MODERATE"
+                            },
+                            "details": "## Overview\n\n`W3CBaggagePropagator.extract()` in `@opentelemetry/core` does not enforce size limits when parsing inbound `baggage` HTTP headers. The W3C Baggage specification recommends a maximum of 8,192 bytes and 180 entries; these limits were only enforced on the outbound (`inject()`) path, not on the inbound (`extract()`) path. Parsing oversized baggage causes memory allocation proportional to the header size without any cap.\n\n## Impact\n\nThe practical availability impact for most Node.js deployments is limited. Node.js enforces a default `--max-http-header-size` of 16,384 bytes on the total combined size of all HTTP headers, constraining what an external attacker can deliver before the propagator is reached. Additionally, the header is already in memory (parsed by the HTTP layer) by the time it reaches the propagator - the additional allocation is the overhead of splitting into entry objects, not an unbounded read.\n\nThe risk is higher when transport-layer limits are absent - e.g., non-HTTP transports (messaging systems, custom `TextMapGetter` implementations) or deployments that have raised `--max-http-header-size`.\n\n## Remediation\n\nUpdate `@opentelemetry/core` to version 2.8.0 or later. The fix enforces limits consistent with the W3C Baggage specification at the propagator level:\n\n- Maximum total baggage size: 8,192 bytes\n- Maximum number of entries: 180\n- Maximum per-entry size: 4,096 bytes\n\nHeaders that exceed these limits are truncated at the point the limit is reached.\n\n## Workarounds\n\nEnsure header size limits are configured at the server or gateway level. The default Node.js HTTP header limit (16 KB) mitigates external attack vectors independently of this fix. For non-HTTP transports receiving baggage from untrusted sources, validate input size before passing it to the propagator.\n\n## References\n\n- [W3C Baggage Specification - Limits](https://www.w3.org/TR/baggage/#limits)\n- opentelemetry-java: [GHSA-rcgg-9c38-7xpx](https://github.com/open-telemetry/opentelemetry-java/security/advisories/GHSA-rcgg-9c38-7xpx)\n- opentelemetry-go: [GHSA-mh2q-q3fh-2475](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-mh2q-q3fh-2475)\n\n## Credit\n\nReported by tonghuaroot.",
+                            "id": "GHSA-8988-4f7v-96qf",
+                            "modified": "2026-09-10T03:50:48.883260062Z",
+                            "published": "2026-06-15T20:38:30Z",
+                            "references": [
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/open-telemetry/opentelemetry-js/security/advisories/GHSA-8988-4f7v-96qf"
+                                },
+                                {
+                                    "type": "ADVISORY",
+                                    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-54285"
+                                },
+                                {
+                                    "type": "PACKAGE",
+                                    "url": "https://github.com/open-telemetry/opentelemetry-js"
+                                }
+                            ],
+                            "schema_version": "1.9.0",
+                            "severity": [
+                                {
+                                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+                                    "type": "CVSS_V3"
+                                }
+                            ],
+                            "summary": "OpenTelemetry Core: Unbounded memory allocation in W3C Baggage propagation"
+                        }
+                    ]
+                },
+                {
+                    "package": {
+                        "name": "mongodb",
+                        "version": "7.1.1",
+                        "ecosystem": "npm"
+                    },
+                    "groups": [
+                        {
+                            "ids": [
+                                "GHSA-77w5-j825-v4qm"
+                            ],
+                            "aliases": [
+                                "CVE-2026-119179",
+                                "GHSA-77w5-j825-v4qm"
+                            ],
+                            "max_severity": "8.3"
+                        },
+                        {
+                            "ids": [
+                                "GHSA-c5cf-gf4q-92vj"
+                            ],
+                            "aliases": [
+                                "CVE-2026-126835",
+                                "GHSA-c5cf-gf4q-92vj"
+                            ],
+                            "max_severity": "6.5"
+                        },
+                        {
+                            "ids": [
+                                "GHSA-qmhq-mh7j-xr7c"
+                            ],
+                            "aliases": [
+                                "CVE-2026-126837",
+                                "GHSA-qmhq-mh7j-xr7c"
+                            ],
+                            "max_severity": "9.1"
+                        }
+                    ],
+                    "vulnerabilities": [
+                        {
+                            "affected": [
+                                {
+                                    "database_specific": {
+                                        "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-77w5-j825-v4qm/GHSA-77w5-j825-v4qm.json"
+                                    },
+                                    "package": {
+                                        "ecosystem": "npm",
+                                        "name": "mongodb",
+                                        "purl": "pkg:npm/mongodb"
+                                    },
+                                    "ranges": [
+                                        {
+                                            "events": [
+                                                {
+                                                    "introduced": "6.11.0"
+                                                },
+                                                {
+                                                    "fixed": "6.22.0"
+                                                }
+                                            ],
+                                            "type": "SEMVER"
+                                        }
+                                    ]
+                                },
+                                {
+                                    "database_specific": {
+                                        "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-77w5-j825-v4qm/GHSA-77w5-j825-v4qm.json"
+                                    },
+                                    "package": {
+                                        "ecosystem": "npm",
+                                        "name": "mongodb",
+                                        "purl": "pkg:npm/mongodb"
+                                    },
+                                    "ranges": [
+                                        {
+                                            "events": [
+                                                {
+                                                    "introduced": "7.0.0"
+                                                },
+                                                {
+                                                    "fixed": "7.8.0"
+                                                }
+                                            ],
+                                            "type": "SEMVER"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "aliases": [
+                                "CVE-2026-119179"
+                            ],
+                            "database_specific": {
+                                "cwe_ids": [
+                                    "CWE-226"
+                                ],
+                                "github_reviewed": true,
+                                "github_reviewed_at": "2026-12-08T23:19:11Z",
+                                "nvd_published_at": "2026-11-03T14:17:33Z",
+                                "severity": "HIGH"
+                            },
+                            "details": "### Impact\n\nApplications that set `timeoutMS` (the experimental Client-Side Operation Timeout feature) are affected. If a write uses almost all of its `timeoutMS` budget on a slow link to the database, the driver throws `MongoOperationTimeoutError` after the command was already sent, but in versions \u003e= 6.11.0 through \u003c 6.22.0 and \u003e= 7.0.0 through \u003c 7.8.0 it did not close the connection. The connection returned to the pool with the server's reply unread, so later operations on it received the previous operation's reply, with no error. In a multi-user application this can expose one user's data to another.\n\nApplications that never set `timeoutMS` are **not** affected.\n\n### Workarounds\nDo not pass `timeoutMS` anywhere (client options, connection string, `Db`, `Collection`, etc.).\n\nThe only other mitigation is upgrading to v7.8.0 (for users on 7.x) or v6.22.0 (for users on 6.x), where `timeoutMS` is deprecated and has no effect.\n\n### Proof of Concept\n1. Create a client with `timeoutMS` set and `maxPoolSize: 1`.\n2. Add latency between the application and the database so the driver measures a round-trip time above 0.\n3. Run a write that uses nearly all of the `timeoutMS` budget. It fails with `MongoOperationTimeoutError: Server roundtrip time is greater than the time remaining`.\n4. Run another operation. On an affected version it receives the reply to the earlier write.\n5. On v7.8.0 `timeoutMS` is ignored, so each operation receives its own reply.",
+                            "id": "GHSA-77w5-j825-v4qm",
+                            "modified": "2026-12-08T23:30:04.441599942Z",
+                            "published": "2026-12-08T23:19:11Z",
+                            "references": [
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/security/advisories/GHSA-77w5-j825-v4qm"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/pull/5085"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/pull/5091"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/commit/389fb72694bf8407b41ee153a3a9f3554d7e0e0b"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/commit/8345fe18cc7a22028e662c590ce49b1c48ded9bc"
+                                },
+                                {
+                                    "type": "PACKAGE",
+                                    "url": "https://github.com/mongodb/node-mongodb-native"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/releases/tag/v6.22.0"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/releases/tag/v7.8.0"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://jira.mongodb.org/browse/NODE-7929"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://jira.mongodb.org/browse/NODE-7958"
+                                },
+                                {
+                                    "type": "ADVISORY",
+                                    "url": "https://nvd.nist.gov/vuln/detail/cve-2026-119179"
+                                }
+                            ],
+                            "schema_version": "1.9.3",
+                            "severity": [
+                                {
+                                    "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:L/VA:L/SC:N/SI:N/SA:N",
+                                    "type": "CVSS_V4"
+                                }
+                            ],
+                            "summary": "MongoDB Node.js driver timeout can expose other users’ database replies"
+                        },
+                        {
+                            "affected": [
+                                {
+                                    "database_specific": {
+                                        "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-c5cf-gf4q-92vj/GHSA-c5cf-gf4q-92vj.json"
+                                    },
+                                    "package": {
+                                        "ecosystem": "npm",
+                                        "name": "mongodb",
+                                        "purl": "pkg:npm/mongodb"
+                                    },
+                                    "ranges": [
+                                        {
+                                            "events": [
+                                                {
+                                                    "introduced": "6.7.0"
+                                                },
+                                                {
+                                                    "fixed": "7.9.0"
+                                                }
+                                            ],
+                                            "type": "SEMVER"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "aliases": [
+                                "CVE-2026-126835"
+                            ],
+                            "database_specific": {
+                                "cwe_ids": [
+                                    "CWE-923"
+                                ],
+                                "github_reviewed": true,
+                                "github_reviewed_at": "2026-12-10T23:11:32Z",
+                                "nvd_published_at": "2026-11-12T17:17:33Z",
+                                "severity": "MODERATE"
+                            },
+                            "details": "### Impact\n\nNode.js applications that accept connection strings from less trusted sources (e.g., the user) may share bearer tokens with the domain specified in the connection string, even if that domain is not allowed to receive these tokens.\n\nWhen constructing a `MongoClient`, a Node.js application may provide both an `OIDC_CALLBACK` (or `OIDC_HUMAN_CALLBACK`) and an `ENVIRONMENT`. In the situation where both a callback and environment are specified, tokens acquired from the callback may be inappropriately shared to the domain of the connection string, even if it is not in the list of `ALLOWED_HOSTS`.\n\n### Workarounds\n\nApplications that use `OIDC_CALLBACK` or `OIDC_HUMAN_CALLBACK` in affected versions can avoid this bearer token leak by refusing connection strings whose `authMechanismProperties` include `ENVIRONMENT`.\n\n### Proof of Concept\n\nWhen constructing a `MongoClient`:\n\n- `ENVIRONMENT` can be specified in either the connection string or the options object provided to the `MongoClient` constructor.\n- `OIDC_CALLBACK` and `OIDC_HUMAN_CALLBACK` can be specified only in the options object.\n\nAny combination of specifying both, whether in the connection string or options object, can lead to a situation where the acquired token is inappropriately shared.\n\nBelow is a minimal example:\n\n```ts\n// BAD! DO NOT USE\n\n// connection string coming from a less-trusted source:\n// 'mongodb://unauthorized.example.com/?authMechanism=MONGODB-OIDC\u0026authMechanismProperties=ENVIRONMENT:azure,TOKEN_RESOURCE:x'\nconst uri = process.env.MONGODB_URI;\n\nconst client = new MongoClient(uri, {\n  authMechanismProperties: {\n    \n    // get a token for the user (e.g. browser login)\n    OIDC_HUMAN_CALLBACK: async params =\u003e {\n      return { accessToken: await getUserToken(params) };\n    },\n    \n    // tokens acquired should only be shared with the following\n    ALLOWED_HOSTS: ['*.mongodb.net']\n  }\n});\n\n// token was shared to unauthorized.example.com\n```\n\n### Resources\n\n- https://jira.mongodb.org/browse/NODE-7887",
+                            "id": "GHSA-c5cf-gf4q-92vj",
+                            "modified": "2026-12-10T23:15:05.159420865Z",
+                            "published": "2026-12-10T23:11:32Z",
+                            "references": [
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/security/advisories/GHSA-c5cf-gf4q-92vj"
+                                },
+                                {
+                                    "type": "ADVISORY",
+                                    "url": "https://nvd.nist.gov/vuln/detail/CVE-2026-126835"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/commit/9b7f1176dba52ea6ed5bbde46b216c7b69d5af80"
+                                },
+                                {
+                                    "type": "PACKAGE",
+                                    "url": "https://github.com/mongodb/node-mongodb-native"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/releases/tag/v7.9.0"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://jira.mongodb.org/browse/NODE-7887"
+                                }
+                            ],
+                            "schema_version": "1.9.3",
+                            "severity": [
+                                {
+                                    "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N",
+                                    "type": "CVSS_V3"
+                                },
+                                {
+                                    "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:A/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N",
+                                    "type": "CVSS_V4"
+                                }
+                            ],
+                            "summary": "MongoDB Node.js Driver: OIDC ENVIRONMENT confusion bypasses ALLOWED_HOSTS and leaks human-callback bearer tokens"
+                        },
+                        {
+                            "affected": [
+                                {
+                                    "database_specific": {
+                                        "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2026/12/GHSA-qmhq-mh7j-xr7c/GHSA-qmhq-mh7j-xr7c.json"
+                                    },
+                                    "package": {
+                                        "ecosystem": "npm",
+                                        "name": "mongodb",
+                                        "purl": "pkg:npm/mongodb"
+                                    },
+                                    "ranges": [
+                                        {
+                                            "events": [
+                                                {
+                                                    "introduced": "3.3.3"
+                                                },
+                                                {
+                                                    "fixed": "7.8.0"
+                                                }
+                                            ],
+                                            "type": "SEMVER"
+                                        }
+                                    ]
+                                }
+                            ],
+                            "aliases": [
+                                "CVE-2026-126837"
+                            ],
+                            "database_specific": {
+                                "cwe_ids": [
+                                    "CWE-180"
+                                ],
+                                "github_reviewed": true,
+                                "github_reviewed_at": "2026-12-08T23:20:41Z",
+                                "nvd_published_at": "2026-11-12T17:17:33Z",
+                                "severity": "CRITICAL"
+                            },
+                            "details": "### Impact\nUsers of `mongodb+srv://` are susceptible to a crafted SRV record (specifically its `target`) that would redirect their traffic through an attacker-controlled host. TLS does not mitigate this: the driver verifies the certificate against the host it was redirected to, which the attacker owns.\nApplications using “mongodb://” connection strings are not impacted.\n\n### Workarounds\nUse a `mongodb://` connection string with a list of hosts. This avoids SRV lookups.\nThe only other mitigation is upgrading the Node Driver to v7.8.0.\n\n### Proof of Concept\nReproducing this issue requires control of the DNS responses the driver receives. This issue cannot be triggered from the connection string or application input.\n\n1. Point an application at a `mongodb+srv://` connection string with a host that is a domain you control, for example `mongodb+srv://cluster.example.com`\n2. Serve an SRV response for `_mongodb._tcp[.cluster.example.com](http://.cluster.example.com/)` whose target is `attacker.exampl/.[example.com](http://example.com/)`. The name ends in the expected parent domain, so it passes the same-domain check, but the address the driver builds from stops at the `/`.\n3. On an affected version the driver connects to `attacker.example`.\n4. With version 7.8.0, the record is rejected during SRV resolution and connection is not attempted.",
+                            "id": "GHSA-qmhq-mh7j-xr7c",
+                            "modified": "2026-12-08T23:30:04.449171718Z",
+                            "published": "2026-12-08T23:20:41Z",
+                            "references": [
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/security/advisories/GHSA-qmhq-mh7j-xr7c"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/pull/5065"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/commit/19e2d3b83768d78754de6332345303c95b9f67eb"
+                                },
+                                {
+                                    "type": "PACKAGE",
+                                    "url": "https://github.com/mongodb/node-mongodb-native"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://github.com/mongodb/node-mongodb-native/releases/tag/v7.8.0"
+                                },
+                                {
+                                    "type": "WEB",
+                                    "url": "https://jira.mongodb.org/browse/NODE-7830"
+                                },
+                                {
+                                    "type": "ADVISORY",
+                                    "url": "https://nvd.nist.gov/vuln/detail/cve-2026-126837"
+                                }
+                            ],
+                            "schema_version": "1.9.3",
+                            "severity": [
+                                {
+                                    "score": "CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
+                                    "type": "CVSS_V4"
+                                }
+                            ],
+                            "summary": "MongoDB Node.js driver SRV validation can redirect database traffic outside the expected domain"
+                        }
+                    ]
+                }
+            ]
+        }
+    ],
+    "experimental_config": {
+        "licenses": {
+            "summary": false,
+            "allowlist": null
+        }
+    }
+}

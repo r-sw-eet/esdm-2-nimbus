@@ -61,6 +61,8 @@ export interface Part05 {
     readonly moduleNames: readonly string[];
     /** Whether the app uses the part; false keeps every hook silent. */
     used(model: Model): boolean;
+    /** A part that only adds or patches project files: it does not turn the runtime hooks of 0.5 on. */
+    readonly filesOnly?: boolean;
     /** Whole files the part adds, by path in the app. */
     files?(model: Model, adapter: NimbusEventSourcingDbAdapter): [string, string][];
     /** Runtime modules: [source in runtime/, path in the app]; each lands only where an emitted module imports it. */
@@ -131,8 +133,8 @@ export const beginParts = (model: Model): readonly Part05[] => {
 /** The parts of the app being generated. */
 export const activeParts = (): readonly Part05[] => current;
 
-/** Whether the app has any 0.5 part: then the runtime hooks of 0.5 are in its shared modules. */
-export const v05On = (): boolean => current.length > 0;
+/** Whether the app has a 0.5 part beyond the files-only ones: then the runtime hooks of 0.5 are in its modules. */
+export const v05On = (): boolean => current.some((part) => part.filesOnly !== true);
 
 /** Every part's lines of one hook, in part order. */
 export const partLines = (pick: (part: Part05) => PartLines | undefined): PartLines => {
