@@ -1,0 +1,292 @@
+{
+  "rule": "R16-6",
+  "note": "computed with exact fractions by an independent script, not by the code under test",
+  "cases": [
+    {
+      "name": "2/1m burst 2: two pass, the third is refused, 30 s bring one token back",
+      "count": 2,
+      "windowS": 60,
+      "burst": 2,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 1,
+          "reset": 30,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 100,
+          "passed": true,
+          "remaining": 0,
+          "reset": 30,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 200,
+          "passed": false,
+          "remaining": 0,
+          "reset": 30,
+          "retryAfter": 30
+        },
+        {
+          "atMs": 30200,
+          "passed": true,
+          "remaining": 0,
+          "reset": 30,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 30300,
+          "passed": false,
+          "remaining": 0,
+          "reset": 30,
+          "retryAfter": 30
+        }
+      ]
+    },
+    {
+      "name": "3/1m burst 3: one token every 20 s",
+      "count": 3,
+      "windowS": 60,
+      "burst": 3,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 2,
+          "reset": 20,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 1,
+          "reset": 20,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 0,
+          "reset": 20,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 0,
+          "passed": false,
+          "remaining": 0,
+          "reset": 20,
+          "retryAfter": 20
+        },
+        {
+          "atMs": 20000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 20,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 40000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 20,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 100000,
+          "passed": true,
+          "remaining": 2,
+          "reset": 20,
+          "retryAfter": 0
+        }
+      ]
+    },
+    {
+      "name": "5/1h burst 2: two at once, then one each 720 s",
+      "count": 5,
+      "windowS": 3600,
+      "burst": 2,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 1,
+          "reset": 720,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 1000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 719,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 2000,
+          "passed": false,
+          "remaining": 0,
+          "reset": 718,
+          "retryAfter": 718
+        },
+        {
+          "atMs": 720000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 720,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 722000,
+          "passed": false,
+          "remaining": 0,
+          "reset": 718,
+          "retryAfter": 718
+        },
+        {
+          "atMs": 1442000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 718,
+          "retryAfter": 0
+        }
+      ]
+    },
+    {
+      "name": "1/1s burst 1: fractional refill is not a token",
+      "count": 1,
+      "windowS": 1,
+      "burst": 1,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 500,
+          "passed": false,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 1
+        },
+        {
+          "atMs": 999,
+          "passed": false,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 1
+        },
+        {
+          "atMs": 1000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 1500,
+          "passed": false,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 1
+        },
+        {
+          "atMs": 2600,
+          "passed": true,
+          "remaining": 0,
+          "reset": 1,
+          "retryAfter": 0
+        }
+      ]
+    },
+    {
+      "name": "10/1m burst 1: an idle bucket never holds more than the burst",
+      "count": 10,
+      "windowS": 60,
+      "burst": 1,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 0,
+          "reset": 6,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 600000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 6,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 600001,
+          "passed": false,
+          "remaining": 0,
+          "reset": 6,
+          "retryAfter": 6
+        },
+        {
+          "atMs": 606000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 6,
+          "retryAfter": 0
+        }
+      ]
+    },
+    {
+      "name": "4/1m burst 4 (a tenant factor of 2 on 2/1m): t is 15",
+      "count": 4,
+      "windowS": 60,
+      "burst": 4,
+      "steps": [
+        {
+          "atMs": 0,
+          "passed": true,
+          "remaining": 3,
+          "reset": 15,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 1000,
+          "passed": true,
+          "remaining": 2,
+          "reset": 14,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 2000,
+          "passed": true,
+          "remaining": 1,
+          "reset": 13,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 3000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 12,
+          "retryAfter": 0
+        },
+        {
+          "atMs": 4000,
+          "passed": false,
+          "remaining": 0,
+          "reset": 11,
+          "retryAfter": 11
+        },
+        {
+          "atMs": 18000,
+          "passed": true,
+          "remaining": 0,
+          "reset": 12,
+          "retryAfter": 0
+        }
+      ]
+    }
+  ]
+}
