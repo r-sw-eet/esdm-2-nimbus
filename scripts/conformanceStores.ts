@@ -585,6 +585,20 @@ export async function portAnswers(
     return { local: await probe('127.0.0.1', port), outward: address === null ? null : await probe(address, port) };
 }
 
+/**
+ * Whether a service of the stack (`docker compose config --format json`) publishes the host port: a `ports` entry
+ * (a range too), or a service on the host's network. A port the stack does not publish is someone else's.
+ */
+export const stackPublishes = (file: Json, port: number, proto: 'tcp' | 'udp'): boolean =>
+    Object.values<Json>(file?.services ?? {}).some((service) =>
+        service?.network_mode === 'host' ||
+        (service?.ports ?? []).some((p: Json) => {
+            if ((p?.protocol ?? 'tcp') !== proto) return false;
+            const [from, to] = String(p?.published ?? p?.target ?? '').split('-').map(Number);
+            return port >= from && port <= (to ?? from);
+        })
+    );
+
 /** `true` when both answer, `false` when neither does, else `mixed`. */
 export const openValue = (r: { local: boolean; outward: boolean | null }): boolean | 'mixed' => {
     const seen = [r.local, ...(r.outward === null ? [] : [r.outward])];

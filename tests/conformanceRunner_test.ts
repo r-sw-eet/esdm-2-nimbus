@@ -12,12 +12,14 @@ import {
     clamdConf,
     dc,
     type Stack,
+    stackPublishes,
     storeOpen,
     waitHealthy,
     waitPong,
     withClamd,
 } from '../scripts/conformanceStores.ts';
 import { runSteps, testRun, useScenario } from '../scripts/conformance.ts';
+import { compare, comparedBody, orderFreeKeys } from '../scripts/conformanceRules.ts';
 import { EXAMPLES, familyApp, type Json, type TargetName, writeFiles } from './family.ts';
 import { freePort } from './live.ts';
 
@@ -411,4 +413,55 @@ Deno.test({
             await Deno.remove(dir, { recursive: true }).catch(() => {});
         }
     },
+});
+
+Deno.test('a read that counts the events of a policy compares its window as a set', () => {
+    const scenario = {
+        checkpoints: [
+            { name: 'three', get: '_dev/events', contains: 'acknowledged', expect: { acknowledged: 3 } },
+            { name: 'listed', get: '_dev/events', expect: { listed: [{ name: 'A' }] } },
+            { name: 'plain', get: '_dev/events' },
+        ],
+    };
+    const orderFree = orderFreeKeys(scenario);
+    assertEquals([...orderFree], ['GET _dev/events#three']);
+    const row = (id: string, event: string) => ({ aggregate: 'inquiry', aggregateId: id, event, payload: { id } });
+    const golden = [row('a', 'acknowledged'), row('b', 'acknowledged'), row('a', 'sent')];
+    const got = [row('a', 'acknowledged'), row('a', 'sent'), row('b', 'acknowledged')];
+    const observed = (key: string, body: Json) => ({
+        kind: 'checkpoint' as const,
+        key,
+        status: 200,
+        body: comparedBody(key, body, orderFree),
+    });
+    for (const [key, passes] of [['GET _dev/events#three', true], ['GET _dev/events#plain', false]] as const) {
+        const outcome = compare([observed(key, golden)], [observed(key, got)], [], 'nimbus-esdb');
+        assertEquals(outcome.passed, passes, key);
+    }
+    // A different set still fails.
+    const other = [row('a', 'acknowledged'), row('a', 'sent'), row('c', 'acknowledged')];
+    const key = 'GET _dev/events#three';
+    assert(!compare([observed(key, golden)], [observed(key, other)], [], 'nimbus-esdb').passed);
+});
+
+Deno.test('a port the stack does not publish is closed for it', () => {
+    const file = {
+        services: {
+            proxy: {
+                ports: [
+                    { target: 443, published: '443', protocol: 'tcp' },
+                    { target: 443, published: '443', protocol: 'udp' },
+                    { target: 9000, published: '18000-18002', protocol: 'tcp' },
+                ],
+            },
+            postgres: { image: 'postgres:17' },
+        },
+    };
+    assert(stackPublishes(file, 443, 'tcp'));
+    assert(stackPublishes(file, 443, 'udp'));
+    assert(stackPublishes(file, 18001, 'tcp'));
+    assert(!stackPublishes(file, 80, 'tcp'));
+    assert(!stackPublishes(file, 5432, 'tcp'));
+    assert(!stackPublishes(file, 18001, 'udp'));
+    assert(stackPublishes({ services: { db: { network_mode: 'host' } } }, 5432, 'tcp'));
 });

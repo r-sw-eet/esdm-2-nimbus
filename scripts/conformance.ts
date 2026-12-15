@@ -19,6 +19,7 @@ import {
     caseRequest,
     type ClaimNames,
     compare,
+    comparedBody,
     DEFAULT_CLAIMS,
     devCapture,
     devRequest,
@@ -33,6 +34,7 @@ import {
     multipartParts,
     normalize,
     type Observation,
+    orderFreeKeys,
     parseSize,
     type Part,
     rawText,
@@ -141,6 +143,7 @@ import {
     serviceStep,
     snapshot,
     type Stack,
+    stackPublishes,
     storeOpen,
     waitExit,
     waitPong,
@@ -908,8 +911,11 @@ async function action(run: Run, step: Json): Promise<{ endpoint: string; answer:
     }
     if (step['port-open'] !== undefined) {
         const { port, proto } = portOf(run.file, step['port-open']);
-        const seen = await portAnswers(port, proto);
-        return done(`PORT ${proto}/${port}`, { value: openValue(seen), ...seen });
+        // The record names the port as the step does: `eventstore` is another number on each target.
+        const label = `PORT ${proto}/${step['port-open']?.port ?? step['port-open']}`;
+        // A port the stack does not publish is closed for it, whatever other process holds it on this host.
+        if (!stackPublishes(run.file, port, proto)) return done(label, { value: false });
+        return done(label, { value: openValue(await portAnswers(port, proto)) });
     }
     if (step['store-open'] !== undefined) {
         const name = String(step['store-open']);
@@ -1411,13 +1417,16 @@ function normalizeAll(steps: Record_[], checkpoints: Record_[], captures: Record
     return { steps: steps.map(one), checkpoints: checkpoints.map(one) };
 }
 
-const observations = (run: { steps: Record_[]; checkpoints: Record_[] }): Observation[] =>
-    [...run.steps, ...run.checkpoints].map((r) => ({
-        kind: r.step !== undefined ? 'step' : 'checkpoint',
-        key: `${r.endpoint}#${r.step ?? r.checkpoint}`,
-        status: r.status,
-        body: r.body,
-    }));
+const observations = (run: { steps: Record_[]; checkpoints: Record_[] }, orderFree: Set<string>): Observation[] =>
+    [...run.steps, ...run.checkpoints].map((r) => {
+        const key = `${r.endpoint}#${r.step ?? r.checkpoint}`;
+        return {
+            kind: r.step !== undefined ? 'step' : 'checkpoint',
+            key,
+            status: r.status,
+            body: comparedBody(key, r.body, orderFree),
+        };
+    });
 
 /** The 0.5 part of a target run's state. */
 export const v05Run = (stack: Stack, file: Json, workDir: string, auth: AuthConfig, issuer: IssuerKey | null) => ({
@@ -1440,14 +1449,16 @@ export const v05Run = (stack: Stack, file: Json, workDir: string, auth: AuthConf
 /**
  * `compose: prod` (step-keys-0.5 section 13): compose.prod.yaml alone, with throwaway secrets, APP_DOMAIN=localhost
  * and a local restic repository; requests go to https://localhost through the proxy, whose own CA the runner trusts.
- * Judged by the scenario's expectations; true when every one holds.
+ * Its normalized observations and the number of missed expectations.
  */
-async function runProd(tname: string, appdir: string, stackDir: string, project: string): Promise<boolean> {
+async function runProd(
+    tname: string,
+    appdir: string,
+    stackDir: string,
+    project: string,
+): Promise<{ mine: { steps: Record_[]; checkpoints: Record_[] }; misses: number }> {
     const file = `${stackDir}/compose.prod.yaml`;
-    if (!exists(file)) {
-        log(`${tname}: FAIL compose: prod needs ${file}, which the generator did not write`);
-        return false;
-    }
+    if (!exists(file)) throw new Error(`${tname}: compose: prod needs ${file}, which the generator did not write`);
     const restic = `${appdir}/restic`;
     await Deno.remove(restic, { recursive: true }).catch(() => {});
     await Deno.mkdir(restic, { recursive: true });
@@ -1486,12 +1497,9 @@ async function runProd(tname: string, appdir: string, stackDir: string, project:
         const cps = await runSteps(run, scenario.checkpoints ?? [], 'checkpoint');
         client.close();
         for (const miss of run.misses) log(`${tname}: FAIL expectation of ${miss}`);
-        await Deno.writeTextFile(
-            `${appdir}/observations.json`,
-            JSON.stringify(normalizeAll(steps, cps, run.captures), null, 2),
-        );
-        log(`${tname}: ${run.misses.length === 0 ? 'PASS' : `FAIL (${run.misses.length} missed expectations)`}`);
-        return run.misses.length === 0;
+        const mine = normalizeAll(steps, cps, run.captures);
+        await Deno.writeTextFile(`${appdir}/observations.json`, JSON.stringify(mine, null, 2));
+        return { mine, misses: run.misses.length };
     } finally {
         if (!flags.has('--keep')) {
             await dc(stackP, ['down', '-v', '--remove-orphans', '--rmi', 'local']);
@@ -1566,6 +1574,42 @@ async function main(): Promise<never> {
     v05 = usesV05Keys(scenario) || usesV06Keys(scenario);
     const prod = scenario.compose === 'prod';
     const allSteps: Json[] = [...(scenario.steps ?? []), ...(scenario.checkpoints ?? [])];
+    const orderFree = orderFreeKeys(scenario);
+    /** Step 7 or 8 for one target's normalized observations: record them, compare them, or (no golden) say so. */
+    const judge = async (tname: string, mine: { steps: Record_[]; checkpoints: Record_[] }, misses: number) => {
+        if (expectOnly) {
+            log(`${tname}: ${misses === 0 ? 'PASS' : `FAIL (${misses} missed expectations)`}`);
+            return misses === 0;
+        }
+        if (record && golden === null) {
+            // A run that misses its own expectations is no reference.
+            if (misses > 0) throw new Error(`${tname}: not recorded, ${misses} missed expectations`);
+            // Same bytes as the existing goldens: non-ASCII escaped, no trailing newline.
+            const ascii = JSON.stringify(mine, null, 2)
+                .replace(/[\u0080-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+            await Deno.writeTextFile(goldenPath, ascii);
+            log(`${tname}: RECORDED ${goldenPath}`);
+            golden = mine;
+            return true;
+        }
+        if (golden === null) throw new Error(`${tname}: nothing to compare with`);
+        const { passed, divergences } = compare(
+            observations(golden, orderFree),
+            observations(mine, orderFree),
+            registry,
+            tname,
+        );
+        for (const d of divergences) {
+            log(
+                d.masked
+                    ? `${tname}: registered divergence ${d.record} ${d.field}`
+                    : `${tname}: FAIL ${d.record} ${d.field}: golden=${d.golden} got=${d.got}`,
+            );
+        }
+        const open = divergences.filter((d) => !d.masked).length;
+        log(`${tname}: ${passed ? 'PASS' : `FAIL (${open} unregistered divergences)`}`);
+        return passed;
+    };
     const usesOps = allSteps.some((s) => s.ops !== undefined);
     // Since 0.5 a body's `{ repeat, times }` builds a long text in every scenario, public ones too.
     expandBodies = true;
@@ -1639,7 +1683,8 @@ async function main(): Promise<never> {
         }
         if (prod) {
             const outcome = await runProd(tname, appdir, stack, project);
-            if (!outcome) exitCode = 1;
+            if (outcome.misses > 0) exitCode = 1;
+            if (!await judge(tname, outcome.mine, outcome.misses)) exitCode = 1;
             continue;
         }
         // A fresh token key per run, and a fresh upload folder the runner can count.
@@ -1764,33 +1809,7 @@ async function main(): Promise<never> {
             if (run.misses.length > 0) exitCode = 1;
             const mine = normalizeAll(steps, cps, run.captures);
             await Deno.writeTextFile(`${appdir}/observations.json`, JSON.stringify(mine, null, 2));
-            if (expectOnly) {
-                log(`${tname}: ${
-                    run.misses.length === 0 ? 'PASS' : `FAIL (${run.misses.length} missed expectations)`
-                }`);
-                continue;
-            }
-            if (record && golden === null) {
-                // Same bytes as the existing goldens: non-ASCII escaped, no trailing newline.
-                const ascii = JSON.stringify(mine, null, 2)
-                    .replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
-                await Deno.writeTextFile(goldenPath, ascii);
-                log(`${tname}: RECORDED ${goldenPath}`);
-                golden = mine;
-                continue;
-            }
-            if (golden === null) throw new Error(`${tname}: nothing to compare with`);
-            const { passed, divergences } = compare(observations(golden), observations(mine), registry, tname);
-            for (const d of divergences) {
-                log(
-                    d.masked
-                        ? `${tname}: registered divergence ${d.record} ${d.field}`
-                        : `${tname}: FAIL ${d.record} ${d.field}: golden=${d.golden} got=${d.got}`,
-                );
-            }
-            const open = divergences.filter((d) => !d.masked).length;
-            log(`${tname}: ${passed ? 'PASS' : `FAIL (${open} unregistered divergences)`}`);
-            if (!passed) exitCode = 1;
+            if (!await judge(tname, mine, run.misses.length)) exitCode = 1;
         } finally {
             if (!flags.has('--keep')) {
                 // Files the app wrote belong to its user; opened up, the next run can remove the folder.

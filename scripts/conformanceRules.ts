@@ -547,6 +547,25 @@ const RESERVED = new Set([
     'same-trace',
 ]);
 
+/**
+ * A `_dev/events` read that counts the events of a policy (`acknowledged: 3`): reactions of different keys run side by
+ * side, so the order of its window is free (README, "Order of reactions") and its rows compare as a set.
+ */
+export const countsEvents = (step: Json): boolean =>
+    String(step?.get ?? '').split('?')[0] === '_dev/events' && isObject(step?.expect) &&
+    Object.entries(step.expect).some(([key, value]) => !RESERVED.has(key) && typeof value === 'number');
+
+/** The record keys (`GET <path>#<name>`) of a scenario's reads whose rows compare as a set. */
+export const orderFreeKeys = (scenario: Json): Set<string> =>
+    new Set(
+        [...(scenario?.steps ?? []), ...(scenario?.checkpoints ?? [])].filter(countsEvents)
+            .map((s: Json) => `GET ${s.get}#${s.name}`),
+    );
+
+/** A record's body as compared: the rows of an order-free read sorted by their canonical JSON. */
+export const comparedBody = (key: string, body: Json, orderFree: Set<string>): Json =>
+    orderFree.has(key) && Array.isArray(body) ? sortRows(body) : body;
+
 const asList = (value: Json): Json[] => (Array.isArray(value) ? value : [value]);
 
 /** Each entry is a subset of a distinct element of `list`, in the listed order (a subsequence). */
