@@ -194,7 +194,7 @@ Deno.test('the hooks of 0.6 land where the contract says', async () => {
     assertStringIncludes(file('src/http.ts'), '...(await Promise.all([Promise.resolve([] as string[])])).flat()');
     assertStringIncludes(
         file('src/main.ts'),
-        "const loops = appRole === 'api' ? [] : [{ stop: () => Promise.resolve() }];",
+        "const loops: { stop(): Promise<unknown> }[] = appRole === 'api' ? [] : [{ stop: () => Promise.resolve() }];",
     );
     assertStringIncludes(file('src/main.ts'), '    await Promise.resolve();\n');
     assertStringIncludes(file('src/main.ts'), 'logFormatter(jsonLogFormatter)');
