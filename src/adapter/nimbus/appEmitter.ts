@@ -1745,6 +1745,11 @@ ${
 `;
 }
 
+const NIMBUS_CORE = 'npm:@nimbus-cqrs/core@^3.0.0';
+
+/** The MongoDB driver: a peer of @nimbus-cqrs/mongodb since 3.0.0, so the app pins the release with the fixes. */
+const MONGODB_DRIVER = 'npm:mongodb@7.10.0';
+
 export function denoJson(
     adapter: NimbusEventSourcingDbAdapter,
     hasTests: boolean,
@@ -1752,10 +1757,11 @@ export function denoJson(
     parts: { tasks: Record<string, string>; packages: Record<string, string> } = { tasks: {}, packages: {} },
 ): string {
     const packages: Record<string, string> = {
-        '@nimbus-cqrs/core': 'jsr:@nimbus-cqrs/core@^2.1.2',
-        '@nimbus-cqrs/hono': 'jsr:@nimbus-cqrs/hono@^2.1.2',
-        '@nimbus-cqrs/mongodb': 'jsr:@nimbus-cqrs/mongodb@^2.1.2',
-        '@nimbus-cqrs/utils': 'jsr:@nimbus-cqrs/utils@^2.1.2',
+        '@nimbus-cqrs/core': NIMBUS_CORE,
+        '@nimbus-cqrs/hono': 'npm:@nimbus-cqrs/hono@^3.0.0',
+        '@nimbus-cqrs/mongodb': 'npm:@nimbus-cqrs/mongodb@^3.0.0',
+        // 3.0.0 dropped the utils package; its getEnv lives in core, so the old name points there.
+        '@nimbus-cqrs/utils': NIMBUS_CORE,
         '@opentelemetry/api': 'npm:@opentelemetry/api@^1.9.1',
         '@opentelemetry/context-async-hooks': 'npm:@opentelemetry/context-async-hooks@^2.1.0',
         '@opentelemetry/core': 'npm:@opentelemetry/core@^2.1.0',
@@ -1767,8 +1773,8 @@ export function denoJson(
         ...(hasTests ? { '@std/assert': 'jsr:@std/assert@^1.0.6' } : {}),
         '@std/dotenv': 'jsr:@std/dotenv@^0.225.6',
         '@std/ulid': 'jsr:@std/ulid@^1.0.0',
-        'hono': 'npm:hono@^4.12.23',
-        'mongodb': 'npm:mongodb@7.1.1',
+        'hono': 'npm:hono@^4.13.7',
+        'mongodb': MONGODB_DRIVER,
         'zod': 'npm:zod@^4.3.6',
         ...adapter.storePackages(),
         ...packagesUsed(files, parts.packages),

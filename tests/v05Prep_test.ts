@@ -4,6 +4,7 @@
 
 import { assert, assertEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { askApp, exampleDir, writeFiles } from './family.ts';
+import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
 import { claims, signer } from './v04DoorsKit.ts';
 import { NimbusEventSourcingDbAdapter } from '../src/adapter/nimbus/nimbusAdapter.ts';
@@ -101,8 +102,9 @@ const MODULES_05 = [
 ];
 
 /** The version 0.5.0 names in the contract and the module map are the only bytes a release may change in a 0.4 app. */
-const asReference = (path: string, text: string | undefined, version: string): string | undefined => {
-    if (text === undefined) return undefined;
+const asReference = (path: string, raw: string | undefined, version: string): string | undefined => {
+    if (raw === undefined) return undefined;
+    const text = beforeLibrary3(path, raw);
     if (path === 'openapi.json' || path === 'src/openapi.ts') {
         return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
     }

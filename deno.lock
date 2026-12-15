@@ -1,43 +1,22 @@
 {
   "version": "5",
   "specifiers": {
-    "jsr:@nimbus-cqrs/core@^2.1.1": "2.5.0",
-    "jsr:@nimbus-cqrs/core@^2.1.2": "2.5.0",
-    "jsr:@nimbus-cqrs/hono@2.1.2": "2.1.2",
     "jsr:@std/assert@^1.0.6": "1.0.19",
     "jsr:@std/cli@^1.0.6": "1.0.32",
     "jsr:@std/fmt@^1.0.10": "1.0.10",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "jsr:@std/internal@^1.0.14": "1.0.14",
-    "jsr:@std/ulid@1": "1.0.0",
     "jsr:@std/yaml@^1.1.2": "1.1.2",
+    "npm:@nimbus-cqrs/core@3": "3.0.0",
     "npm:@opentelemetry/api@^1.9.1": "1.10.0",
     "npm:fast-xml-parser@^4.5.7": "4.5.7",
     "npm:hash-wasm@4.12.0": "4.12.0",
     "npm:hono@^4.12.23": "4.13.13",
-    "npm:mongodb@7.1.1": "7.1.1",
+    "npm:mongodb@7.10.0": "7.10.0",
     "npm:postgres@^3.4.9": "3.4.9",
     "npm:zod@^4.4.3": "4.6.7"
   },
   "jsr": {
-    "@nimbus-cqrs/core@2.5.0": {
-      "integrity": "16d878b477f3b99ae875d21230794705164fe96bf53f6f134b78135c359ac7b0",
-      "dependencies": [
-        "jsr:@std/fmt",
-        "jsr:@std/ulid",
-        "npm:@opentelemetry/api",
-        "npm:zod"
-      ]
-    },
-    "@nimbus-cqrs/hono@2.1.2": {
-      "integrity": "f28f93dcf49f480cd97045cc35f5a2f8b2da4dad63d62578487995fb6f855661",
-      "dependencies": [
-        "jsr:@nimbus-cqrs/core@^2.1.2",
-        "jsr:@std/ulid",
-        "npm:@opentelemetry/api",
-        "npm:hono"
-      ]
-    },
     "@std/assert@1.0.19": {
       "integrity": "eaada96ee120cb980bc47e040f82814d786fe8162ecc53c91d8df60b8755991e",
       "dependencies": [
@@ -47,6 +26,7 @@
     "@std/cli@1.0.32": {
       "integrity": "188b3a100d6202d64e3f5bd3d799c7fa4f6d77f92cc65eb7f641c1fa0aa92a66",
       "dependencies": [
+        "jsr:@std/fmt",
         "jsr:@std/internal@^1.0.14"
       ]
     },
@@ -56,18 +36,24 @@
     "@std/internal@1.0.14": {
       "integrity": "291516b3d4c35024d6ffbc0a9df5bf4c64116e05b50012cf846710152d2ffdf7"
     },
-    "@std/ulid@1.0.0": {
-      "integrity": "d41c3d27a907714413649fee864b7cde8d42ee68437d22b79d5de4f81d808780"
-    },
     "@std/yaml@1.1.2": {
       "integrity": "de612653c036749ba2044165e316f52412b0f0698afffb7ee80b5331d6d2abae"
     }
   },
   "npm": {
-    "@mongodb-js/saslprep@1.6.1": {
-      "integrity": "sha512-D4CQtk9IwjCLAvCf1xvHEod3960q8XMUzfmdRU9qjUNlHnesGuTOvJcOTaPm9koZ1caUKA2aTbszZiAkcmSgmg==",
+    "@mongodb-js/saslprep@1.6.5": {
+      "integrity": "sha512-MTNAZgvIvwTvtlrO2kvvdbI2NsGwBsEvBgTOSu8QelLlqbILl5xu7HyketKDgbvfsKFVkCTbAbZrWZKEuJlJsw==",
       "dependencies": [
         "sparse-bitfield"
+      ]
+    },
+    "@nimbus-cqrs/core@3.0.0": {
+      "integrity": "sha512-HA58mSAzIakDh3BufzcyJ6QL6IUy89DSw6sdj/lSdtzPBs71liLQSVjRMPIP1JXPGZb2pkYv9pTL6osmDFtd7A==",
+      "dependencies": [
+        "@opentelemetry/api",
+        "picocolors",
+        "ulid",
+        "zod"
       ]
     },
     "@opentelemetry/api@1.10.0": {
@@ -82,8 +68,8 @@
         "@types/webidl-conversions"
       ]
     },
-    "bson@7.3.3": {
-      "integrity": "sha512-oz3LwE3qGEhTCSyhzQRLY3Bj1NLOsjFMf6tcmY5J8M+3R7EVcmoBfSHWvjUK3yXCLDUsGpIuB3aQL4nDZ1EV/g=="
+    "bson@7.3.4": {
+      "integrity": "sha512-eb33j2Ha6xgygjJ8bhI3sYaI9cLAbSaopZLRJQ5/rxk32XyBSoVVcbeHIzVGJx1SyQpyyoElkoEZgQrg+RVVoA=="
     },
     "fast-xml-parser@4.5.7": {
       "integrity": "sha512-a6Qh1RMCNbSrU1+sAyAAZH3rTe+OaWJbNZIq0S+ifZciUUOQtlVxBJwoTUE2bYhysmG/RYyI5WJFIKdBahJdrQ==",
@@ -101,20 +87,23 @@
     "memory-pager@1.5.0": {
       "integrity": "sha512-ZS4Bp4r/Zoeq6+NLJpP+0Zzm0pR8whtGPf1XExKLJBAczGMnSi3It14OiNCStjQjM6NU1okjQGSxgEZN8eBYKg=="
     },
-    "mongodb-connection-string-url@7.0.2": {
-      "integrity": "sha512-ZoS07RoFqpKYQwAk59qmrx8+jJHNHU30UjlU96QktiGn1ltvDr+vCznLX5DiUBLEpMAHatHNWV1nM/74ul66kA==",
+    "mongodb-connection-string-url@7.0.3": {
+      "integrity": "sha512-5I/pX3C2gPEz1EDdYMdZwBx1b/jE/f+J+KItSUJ02uQZ66bbe7kHKjv2uqCHJWaMCagem3dyfWqoAcv+XYZ6aw==",
       "dependencies": [
         "@types/whatwg-url",
         "whatwg-url"
       ]
     },
-    "mongodb@7.1.1": {
-      "integrity": "sha512-067DXiMjcpYQl6bGjWQoTUEE9UoRViTtKFcoqX7z08I+iDZv/emH1g8XEFiO3qiDfXAheT5ozl1VffDTKhIW/w==",
+    "mongodb@7.10.0": {
+      "integrity": "sha512-BQuCo2KC+3iqWKYDJNMX3m/v5brHryW8HFzNLhZ0JVhfAxmAYd9n7bnFrbUj01vhQB6jc3EibillgxioT9ruxw==",
       "dependencies": [
         "@mongodb-js/saslprep",
         "bson",
         "mongodb-connection-string-url"
       ]
+    },
+    "picocolors@1.1.1": {
+      "integrity": "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA=="
     },
     "postgres@3.4.9": {
       "integrity": "sha512-GD3qdB0x1z9xgFI6cdRD6xu2Sp2WCOEoe3mtnyB5Ee0XrrL5Pe+e4CCnJrRMnL1zYtRDZmQQVbvOttLnKDLnaw=="
@@ -131,17 +120,21 @@
     "strnum@1.1.2": {
       "integrity": "sha512-vrN+B7DBIoTTZjnPNewwhx6cBA/H+IS7rfW68n7XxC1y7uoiGQBxaKzqucGUgavX15dJgiGztLJ8vxuEzwqBdA=="
     },
-    "tr46@5.1.1": {
-      "integrity": "sha512-hdF5ZgjTqgAntKkklYw0R03MG2x/bSzTtkxmIRw/sTNV8YXsCJ1tfLAX23lhxhHJlEf3CRCOCGGWw3vI3GaSPw==",
+    "tr46@6.0.0": {
+      "integrity": "sha512-bLVMLPtstlZ4iMQHpFHTR7GAGj2jxi8Dg0s2h2MafAE4uSWF98FC/3MomU51iQAMf8/qDUbKWf5GxuvvVcXEhw==",
       "dependencies": [
         "punycode"
       ]
     },
-    "webidl-conversions@7.0.0": {
-      "integrity": "sha512-VwddBukDzu71offAQR975unBIGqfKZpM+8ZX6ySk8nYhVoo5CYaZyzt3YBvYtRtO+aoGlqxPg/B87NGVZ/fu6g=="
+    "ulid@3.0.2": {
+      "integrity": "sha512-yu26mwteFYzBAot7KVMqFGCVpsF6g8wXfJzQUHvu1no3+rRRSFcSV2nKeYvNPLD2J4b08jYBDhHUjeH0ygIl9w==",
+      "bin": true
     },
-    "whatwg-url@14.2.0": {
-      "integrity": "sha512-De72GdQZzNTUBBChsXueQUnPKDkg/5A5zp7pFDuQAj5UFoENpiACU0wlCvzpAGnTkj++ihpKwKyYewn/XNUbKw==",
+    "webidl-conversions@8.0.1": {
+      "integrity": "sha512-BMhLD/Sw+GbJC21C/UgyaZX41nPt8bUTg+jWyDeg7e7YN4xOM05YPSIXceACnXVtqyEw/LMClUQMtMZ+PGGpqQ=="
+    },
+    "whatwg-url@15.1.0": {
+      "integrity": "sha512-2ytDk0kiEj/yu90JOAp44PVPUkO9+jVhyf+SybKlRHSDlvOOZhdPIrr7xTH64l4WixO2cP+wQIcgujkGBPPz6g==",
       "dependencies": [
         "tr46",
         "webidl-conversions"
@@ -156,8 +149,9 @@
       "jsr:@std/assert@^1.0.6",
       "jsr:@std/cli@^1.0.6",
       "jsr:@std/yaml@^1.1.2",
+      "npm:@nimbus-cqrs/core@3",
       "npm:fast-xml-parser@^4.5.7",
-      "npm:mongodb@7.1.1",
+      "npm:mongodb@7.10.0",
       "npm:postgres@^3.4.9"
     ]
   }

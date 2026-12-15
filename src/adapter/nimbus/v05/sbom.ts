@@ -30,19 +30,9 @@ export const withSbomStage = (dockerfile: string, app: string): string => {
 
 const STD_YAML = 'jsr:@std/yaml@^1.1.2';
 
-/** The store library pins its MongoDB driver exactly, so the app cannot take the fixed driver yet. */
-export const DRIVER_WAIVERS = `# Findings deno task audit accepts until the date; each needs a reason.
-waivers:
-  - id: GHSA-77w5-j825-v4qm
-    reason: >-
-      mongodb 7.1.1 comes pinned by @nimbus-cqrs/mongodb 2.5.0, its newest release; the fix is mongodb 7.8.0.
-      Drop this once the library takes 7.8.0 or later.
-    until: 2027-03-15
-  - id: GHSA-qmhq-mh7j-xr7c
-    reason: >-
-      Same pinned driver. The generated compose files connect with mongodb:// to the app's own store, not with
-      mongodb+srv://, so the SRV redirect does not apply there. Drop this with the one above.
-    until: 2027-03-15
+/** The waivers every app ships: none, since the app pins the fixed MongoDB driver itself. */
+export const WAIVERS = `# Findings deno task audit accepts until the date; each needs an id, a reason and an until date.
+waivers: []
 `;
 
 /** deno.json with one more import, kept in name order. */
@@ -64,7 +54,7 @@ export const sbomPart: Part05 = {
     files: () => [
         ['ops/sbom.ts', template('sbom.ts')],
         ['ops/audit.ts', template('audit.ts')],
-        ['security-waivers.yaml', DRIVER_WAIVERS],
+        ['security-waivers.yaml', WAIVERS],
     ],
     packages: () => ({ '@std/yaml': STD_YAML }),
     denoTasks: () => ({
@@ -93,7 +83,6 @@ for npm, its licence, and the base image with its digest. \`deno task sbom\` wri
 
 \`deno task audit\` checks \`sbom.cdx.json\` against OSV with the pinned osv-scanner image. A finding with a CVSS
 score of 7.0 or more, or with no score, fails, unless \`security-waivers.yaml\` (or \`--waivers <file>\`) lists its
-id with a \`reason\` and an \`until\` date that has not passed. The generated file waives the two findings of the
-MongoDB driver that the store library pins; it names why and until when. With \`OSV_OFFLINE_DB=<dir>\` the scanner runs without
+id with a \`reason\` and an \`until\` date that has not passed. The generated file waives nothing. With \`OSV_OFFLINE_DB=<dir>\` the scanner runs without
 network on the database in that folder; \`deno task audit --download\` fills it.`,
 };

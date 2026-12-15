@@ -4,7 +4,7 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { runGenerate } from '../src/cli/generate.ts';
 import { judge, readWaivers, scanArgs } from '../src/adapter/nimbus/prod/audit.ts';
-import { DRIVER_WAIVERS } from '../src/adapter/nimbus/v05/sbom.ts';
+import { WAIVERS } from '../src/adapter/nimbus/v05/sbom.ts';
 
 const ROOT = new URL('../', import.meta.url).pathname;
 const decoder = new TextDecoder();
@@ -92,6 +92,8 @@ Deno.test('deno task sbom lists every package of deno.lock with its purl and the
 });
 
 const RECORDED = JSON.parse(await Deno.readTextFile(new URL('./v05/osv-findings.json', import.meta.url)));
+/** The scanner's answer for v04-uploads with @nimbus-cqrs 3.0.0 and mongodb 7.10.0, recorded 2026-12-15. */
+const CURRENT = JSON.parse(await Deno.readTextFile(new URL('./v05/osv-findings-driver-7.10.json', import.meta.url)));
 const TODAY = '2026-12-15';
 
 // blueprint-test: R16-54.audit-and-waivers
@@ -118,9 +120,11 @@ Deno.test('a high finding fails, a waived one passes, an expired waiver fails, a
     unscored.results[0].packages[0].groups[0].max_severity = '';
     const blind = judge(unscored, [], TODAY);
     assert(blind.failed.some((f) => f.package === '@opentelemetry/core' && f.why === 'no score counts as high'));
-    // The waivers every app ships cover the pinned driver and nothing else.
-    const shipped = judge(RECORDED, readWaivers(DRIVER_WAIVERS), TODAY);
-    assertEquals([shipped.ok, shipped.waived.length], [true, 2]);
+    // Every app ships an empty waiver list: the old driver's findings fail, the scan of a 3.0 app passes as it is.
+    assertEquals(readWaivers(WAIVERS), []);
+    assertEquals(judge(RECORDED, readWaivers(WAIVERS), TODAY).ok, false);
+    const current = judge(CURRENT, readWaivers(WAIVERS), TODAY);
+    assertEquals([current.ok, current.failed, current.waived], [true, [], []]);
     // A waiver needs a reason and a date.
     let refused = 0;
     for (const bad of ['waivers: [{ id: X, until: 2027-01-01 }]', 'waivers: [{ id: X, reason: r }]']) {

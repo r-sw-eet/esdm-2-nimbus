@@ -158,8 +158,8 @@ Deno.test('waivers: a reason and a date that is not past; an expired one is an i
 
 const LOCK = {
     version: '5',
-    jsr: { '@std/yaml@1.1.2': {}, '@nimbus-cqrs/core@2.1.2': {} },
-    npm: { 'hono@4.12.23': {}, 'zod@4.3.6_peer@1.0.0': {} },
+    jsr: { '@std/yaml@1.1.2': {} },
+    npm: { '@nimbus-cqrs/mongodb@3.0.0_mongodb@7.10.0': {}, 'hono@4.12.23': {}, 'zod@4.3.6_peer@1.0.0': {} },
 };
 const DIGEST = 'sha256:' + 'a'.repeat(64);
 const SBOM = {
@@ -167,7 +167,12 @@ const SBOM = {
     specVersion: '1.6',
     components: [
         { type: 'library', name: '@std/yaml', version: '1.1.2', purl: 'pkg:jsr/%40std/yaml@1.1.2' },
-        { type: 'library', name: '@nimbus-cqrs/core', version: '2.1.2', purl: 'pkg:jsr/%40nimbus-cqrs/core@2.1.2' },
+        {
+            type: 'library',
+            name: '@nimbus-cqrs/mongodb',
+            version: '3.0.0',
+            purl: 'pkg:npm/%40nimbus-cqrs/mongodb@3.0.0',
+        },
         { type: 'library', name: 'hono', version: '4.12.23', purl: 'pkg:npm/hono@4.12.23' },
         { type: 'library', name: 'zod', version: '4.3.6', purl: 'pkg:npm/zod@4.3.6' },
         { type: 'container', name: 'denoland/deno', version: DIGEST },
