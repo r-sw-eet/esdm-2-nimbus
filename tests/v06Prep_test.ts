@@ -1,12 +1,12 @@
 // The preparation of 0.6: the hooks of the 0.6 parts change no app of 0.5, the marks @v06 and @v05only fold the
-// runtime modules back to their 0.5 bytes, and the private examples of the 0.6 drafts pass the gate and generate.
+// runtime modules back to their 0.5 bytes, and the examples of the 0.6 drafts pass the gate and generate.
 
 import { assert, assertEquals, assertNotEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { writeFiles } from './family.ts';
 import { beforeFlagShare } from './flagShareLines.ts';
 import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
-import { findingsOf, generateApp, privateApp, privateExamples, privateTest } from './v06Kit.ts';
+import { exampleApp, EXAMPLES_06, findingsOf, generateApp } from './v06Kit.ts';
 import { NimbusEventSourcingDbAdapter } from '../src/adapter/nimbus/nimbusAdapter.ts';
 import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapter.ts';
 import { MODULES_06 } from '../src/adapter/nimbus/modulesJson.ts';
@@ -22,6 +22,9 @@ const REFERENCE = 'v0.5.0';
 const TARGETS = ['nimbus-eventsourcingdb', 'nimbus-postgres'] as const;
 const RUNTIME = `${ROOT}src/adapter/nimbus/runtime/`;
 
+/** How `modules.json` lists a module the app does not use (R17-2). */
+const UNUSED = { files: [], functions: {} };
+
 type Generate = (args: string[]) => Promise<number>;
 
 /** Every 0.5 app of the repo: the examples with their settings and the apps of the family tests. */
@@ -30,7 +33,7 @@ const apps = async (): Promise<string[]> => {
     for (const root of [`${ROOT}examples/`, `${ROOT}tests/family/examples/`]) {
         for await (const entry of Deno.readDir(root)) {
             const model = await Deno.stat(`${root}${entry.name}/model`).then((s) => s.isDirectory, () => false);
-            if (entry.isDirectory && model) found.push(root + entry.name);
+            if (entry.isDirectory && model && !EXAMPLES_06.includes(entry.name)) found.push(root + entry.name);
         }
     }
     return found.sort();
@@ -65,7 +68,7 @@ const asReference = (path: string, raw: string | undefined, version: string): st
     if (path !== 'modules.json') return text;
     const json = JSON.parse(text);
     for (const id of MODULES_06) {
-        if (json.modules[id] === false) delete json.modules[id];
+        if (json.modules[id]?.files.length === 0) delete json.modules[id];
     }
     return JSON.stringify({ ...json, generatorVersion: version, blueprint: version }, null, 2) + '\n';
 };
@@ -214,21 +217,21 @@ Deno.test('the hooks of 0.6 land where the contract says', async () => {
     assert(files.has('src/shared/telemetry.ts') && files.has('src/shared/apiVersion.ts'));
     const modules = JSON.parse(file('modules.json')).modules;
     assertEquals(modules.schedule, { files: ['src/main.ts'], functions: {} });
-    for (const id of MODULES_06.filter((id) => id !== 'schedule')) assertEquals(modules[id], false, id);
+    for (const id of MODULES_06.filter((id) => id !== 'schedule')) assertEquals(modules[id], UNUSED, id);
 });
 
 // blueprint-test: R17-2.modules-json
-Deno.test('modules.json lists the seventeen modules of 0.6 in an app with a 0.6 part, false where unused', async () => {
+Deno.test('modules.json lists the seventeen modules of 0.6 in every app, empty where unused', async () => {
     assertEquals(MODULES_06.length, 17);
     const plain = JSON.parse((await withProbe(`${ROOT}examples/todo`, false, PARTS)).get('modules.json')!);
-    for (const id of MODULES_06) assertEquals(plain.modules[id], undefined, id);
+    for (const id of MODULES_06) assertEquals(plain.modules[id], UNUSED, id);
     const used: Part05 = { release: '0.6', moduleNames: ['webhooks'], used: () => true };
     const on = JSON.parse((await withProbe(`${ROOT}examples/todo`, false, [...PARTS, used])).get('modules.json')!);
-    assertEquals(Object.keys(on.modules).filter((id) => (MODULES_06 as readonly string[]).includes(id)), [
+    assertEquals(Object.keys(on.modules).filter((id) => MODULES_06.includes(id)), [
         ...MODULES_06,
     ]);
     assertEquals(on.modules.webhooks, { files: [], functions: {} });
-    for (const id of MODULES_06.filter((id) => id !== 'webhooks')) assertEquals(on.modules[id], false, id);
+    for (const id of MODULES_06.filter((id) => id !== 'webhooks')) assertEquals(on.modules[id], UNUSED, id);
 });
 
 // ---- the marks of the runtime modules -----------------------------------
@@ -285,19 +288,19 @@ Deno.test(`every runtime module reads as its ${REFERENCE} bytes with 0.6 off`, a
     assert(compared > 50, `only ${compared} runtime modules were compared`);
 });
 
-// ---- the private examples of the 0.6 drafts -----------------------------
+// ---- the examples of the 0.6 drafts -----------------------------
 
-/** Each model folder of a private example: `model` and the earlier or later versions beside it. */
+/** Each model folder of an example: `model` and the earlier or later versions beside it. */
 const modelDirs = (app: string): string[] =>
     [...Deno.readDirSync(app)].filter((e) => e.isDirectory && /^model(-v\d+)?$/.test(e.name)).map((e) => e.name).sort();
 
-privateTest('every private example of 0.6 passes esdm lint and the gate and generates on both targets', async () => {
-    const names = privateExamples();
-    assert(names.length >= 12, `only ${names.length} private examples found`);
+Deno.test('every example of 0.6 passes esdm lint and the gate and generates on both targets', async () => {
+    const names = EXAMPLES_06;
+    assert(names.length >= 12, `only ${names.length} examples found`);
     const failed: string[] = [];
     let generated = 0;
     for (const example of names) {
-        const app = await privateApp(example);
+        const app = await exampleApp(example);
         try {
             for (const model of modelDirs(app)) {
                 for (const target of TARGETS) {

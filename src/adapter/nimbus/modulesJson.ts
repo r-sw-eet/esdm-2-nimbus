@@ -4,7 +4,7 @@ import type { Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
 import { BLUEPRINT_VERSION, GENERATOR_VERSION } from '../../version.ts';
 import type { SubscriptionSpec } from './nimbusAdapter.ts';
-import { activeParts, v05On, v06On } from './parts.ts';
+import { activeParts, v05On } from './parts.ts';
 
 type Concern =
     | 'always'
@@ -353,26 +353,133 @@ const MODULES_05: { id: string; files: string[]; functions: string[] }[] = [
     },
 ];
 
-/** R17-2: the module ids of 0.6, M35 to M51, in the order of the module table. */
-export const MODULES_06 = [
-    'schedule',
-    'mailTemplate',
-    'notifications',
-    'webPush',
-    'chatTargets',
-    'webhooks',
-    'stream',
-    'telemetry',
-    'versions',
-    'jobs',
-    'cells',
-    'exports',
-    'personalExport',
-    'imports',
-    'hostAuth',
-    'customStubs',
-    'mcp',
-] as const;
+/** R17-2: the modules of 0.6, M35 to M51, each with its neutral function names. */
+export const FUNCTIONS_06: Record<string, string[]> = {
+    schedule: [
+        'parse_schedule',
+        'next_due',
+        'is_due',
+        'start_scheduler',
+        'run_schedule',
+        'last_run',
+        'schedule_degraded',
+        'dev_run_schedule',
+        'dev_schedules',
+    ],
+    mailTemplate: ['render_mail', 'pick_locale', 'hole_text'],
+    notifications: [
+        'prepare_notifications',
+        'resolve_recipients',
+        'notify',
+        'render_notice',
+        'inbox_routes',
+        'read_inbox',
+        'mark_read',
+        'read_preferences',
+        'write_preferences',
+        'forget_notifications',
+    ],
+    webPush: [
+        'vapid_keys',
+        'check_vapid',
+        'push_routes',
+        'add_push_subscription',
+        'push_payload',
+        'encrypt_push',
+        'start_notify_delivery',
+        'send_due_notifications',
+        'deliver_row',
+    ],
+    chatTargets: [
+        'chat_routes',
+        'check_chat_target',
+        'add_chat_target',
+        'chat_targets_for',
+        'chat_body',
+        'start_notify_delivery',
+        'send_due_notifications',
+        'deliver_row',
+    ],
+    webhooks: [
+        'webhook_routes',
+        'check_registration',
+        'url_problem',
+        'checked_address',
+        'prepare_webhooks',
+        'create_webhook',
+        'delete_webhook',
+        'resume_webhook',
+        'enqueue',
+        'feed_webhook_event',
+        'start_webhook_sender',
+        'send_due',
+        'signature',
+        'webhook_delay',
+        'webhook_ops',
+    ],
+    stream: [
+        'stream_routes',
+        'stream_request',
+        'start_of',
+        'configure_stream',
+        'publish_stream',
+        'listen',
+        'open_stream',
+        'close_stream',
+        'end_streams',
+    ],
+    telemetry: ['span', 'count', 'count_refused', 'start_gauges', 'log_fields', 'log_formatter'],
+    versions: [
+        'apply_steps',
+        'undo_steps',
+        'upcast',
+        'stored_types',
+        'api_version_step',
+        'requested_version',
+        'api_version_headers',
+        'map_request',
+        'map_answer',
+        'openapi_of',
+        'ops_versions',
+    ],
+    jobs: [
+        'prepare_jobs',
+        'create_job',
+        'job_routes',
+        'start_jobs',
+        'claim_job',
+        'run_job',
+        'reclaim_jobs',
+        'sweep_jobs',
+        'forget_jobs',
+    ],
+    cells: ['cell_of', 'csv_line', 'read_cell', 'parse_csv'],
+    exports: ['export_routes', 'export_request', 'export_answer', 'register_export_jobs', 'render_pdf', 'plan_pdf'],
+    personalExport: [
+        'personal_export_routes',
+        'personal_data_answer',
+        'build_document',
+        'record_export',
+        'register_personal_export',
+    ],
+    imports: ['import_door', 'csv_records', 'prepare_import_rows', 'stored_rows', 'remember_rows', 'decided_items'],
+    hostAuth: [
+        'use_hosts',
+        'start_hosts',
+        'hosts_health',
+        'source_of',
+        'issuer_pattern',
+        'host_factor_rule',
+        'prepare_host_links',
+        'mount_host_links',
+        'forget_host_accounts',
+    ],
+    customStubs: ['call_command_stub', 'custom_refusal', 'stub_empty', 'call_policy_stub'],
+    mcp: ['mcp_routes', 'tools_of', 'mcp_call', 'tool_result', 'once_by_key'],
+};
+
+/** The ids of the modules of 0.6, in the order of the module map. */
+export const MODULES_06: readonly string[] = Object.keys(FUNCTIONS_06);
 
 /** Whether the app uses a module of 0.5: its part is on; framing is in every app with a 0.5 part (A6). */
 const usesModule05 = (id: string): boolean =>
@@ -523,32 +630,24 @@ export const modulesJson = (input: ModulesInput): string => {
         }
     }
 
-    // R16-63: a module of 0.5 the app does not use has no files and no functions, the shape of 1001 (decision G1); a
-    // function is listed only where one of the module's files exports it.
-    const modules05: Record<string, { files: string[]; functions: Record<string, string> }> = {};
-    for (const { id, files, functions } of MODULES_05) {
-        const held = present(...files);
-        if (!usesModule05(id) || held.length === 0) {
-            modules05[id] = { files: [], functions: {} };
-            continue;
-        }
+    // R16-63, R17-2: a module of 0.5 or 0.6 the app does not use has no files and no functions, the shape of 1001;
+    // a function is listed only where one of the module's files exports it.
+    const partModule = (held: string[], functions: string[]) => {
         const listed: Record<string, string> = {};
         for (const neutral of functions) {
             const symbol = symbolOf(neutral);
             const exported = new RegExp(`export (const|async function|function|class) ${symbol}\\b`);
             if (held.some((file) => exported.test(input.files.get(file) ?? ''))) listed[neutral] = symbol;
         }
-        modules05[id] = { files: held, functions: listed };
+        return { files: held, functions: listed };
+    };
+    for (const { id, files, functions } of MODULES_05) {
+        modules[id] = partModule(usesModule05(id) ? present(...files) : [], functions);
     }
-
-    // R17-2: the seventeen modules of 0.6, `false` where the app does not use one; only in an app with a 0.6 part
-    // until the module map of 1001 knows them.
-    const modules06: Record<string, false | { files: string[]; functions: Record<string, string> }> = {};
-    for (const id of v06On() ? MODULES_06 : []) {
-        const parts = activeParts().filter((part) => part.release === '0.6' && part.moduleNames.includes(id));
-        modules06[id] = parts.length === 0
-            ? false
-            : { files: present(...parts.flatMap((part) => part.moduleFiles?.(input.model)[id] ?? [])), functions: {} };
+    for (const [id, functions] of Object.entries(FUNCTIONS_06)) {
+        const files = activeParts().filter((part) => part.release === '0.6' && part.moduleNames.includes(id))
+            .flatMap((part) => part.moduleFiles?.(input.model)[id] ?? []);
+        modules[id] = partModule(sorted(present(...files)), functions);
     }
 
     const perItem = (items: string[], template: (s: string) => string) =>
@@ -583,7 +682,7 @@ export const modulesJson = (input: ModulesInput): string => {
             readStore: 'mongodb',
             app: input.appName,
             model,
-            modules: { ...modules, ...modules05, ...modules06 },
+            modules,
             names,
         },
         null,

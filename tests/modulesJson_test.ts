@@ -5,8 +5,8 @@ import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapt
 import type { RawDocument } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { v04App } from './v04DoorsKit.ts';
-import { generateApp, privateApp, privateTest } from './v06Kit.ts';
-import { MODULES_06 } from '../src/adapter/nimbus/modulesJson.ts';
+import { exampleApp, generateApp } from './v06Kit.ts';
+import { FUNCTIONS_06, MODULES_06 } from '../src/adapter/nimbus/modulesJson.ts';
 import { BLUEPRINT_VERSION } from '../src/version.ts';
 
 const documents: RawDocument[] = [
@@ -100,7 +100,7 @@ Deno.test('R15-55.modules-json: modules.json names the blueprint and keeps the m
     }
 });
 
-/** The modules of 0.6 each private example uses; every other id of M35 to M51 is listed with `false`. */
+/** The modules of 0.6 each example uses; every other id of M35 to M51 is listed empty. */
 const USED_06: Record<string, string[]> = {
     '0008-export-import': ['jobs', 'cells', 'exports', 'imports'],
     '0011-host-platforms': ['hostAuth'],
@@ -117,11 +117,12 @@ const USED_06: Record<string, string[]> = {
 };
 
 // blueprint-test: R17-2.modules-json
-privateTest(
-    'R17-2.modules-json: each 0.6 module an example uses lists the files it ships, false where unused',
+Deno.test(
+    'R17-2.modules-json: each 0.6 module an example uses lists its files and functions, empty where unused',
     async () => {
+        const listed: Record<string, Set<string>> = {};
         for (const [example, used] of Object.entries(USED_06)) {
-            const app = await privateApp(example);
+            const app = await exampleApp(example);
             try {
                 for (const target of TARGETS) {
                     const out = await generateApp(app, target.name);
@@ -132,19 +133,24 @@ privateTest(
                     for (const id of MODULES_06) {
                         const module = json.modules[id];
                         if (!used.includes(id)) {
-                            assertEquals(module, false, `${example} ${target.name}: ${id}`);
+                            assertEquals(module, { files: [], functions: {} }, `${example} ${target.name}: ${id}`);
                             continue;
                         }
-                        assert(module !== false, `${example} ${target.name}: ${id} is listed as unused`);
                         assert(module.files.length > 0, `${example} ${target.name}: ${id} lists no file`);
                         for (const file of module.files) {
                             assert(out.files.has(file), `${example} ${target.name}: ${id} lists ${file}, not written`);
                         }
+                        assert(Object.keys(module.functions).length > 0, `${example} ${target.name}: ${id} functions`);
+                        for (const name of Object.keys(module.functions)) (listed[id] ??= new Set()).add(name);
                     }
                 }
             } finally {
                 await Deno.remove(app, { recursive: true });
             }
+        }
+        // Every function the module map names is emitted by some example.
+        for (const [id, functions] of Object.entries(FUNCTIONS_06)) {
+            assertEquals(functions.filter((name) => !listed[id]?.has(name)), [], id);
         }
     },
 );

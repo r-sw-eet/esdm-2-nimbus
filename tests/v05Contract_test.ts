@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from '@std/assert';
 import { setPartsOverride } from '../src/adapter/nimbus/parts.ts';
+import { BLUEPRINT_VERSION, GENERATOR_VERSION } from '../src/version.ts';
 import { familyApp } from './family.ts';
 import { auditApp } from './v05AuditKit.ts';
 import { directoryApp, notesApp } from './v05FactorKit.ts';
@@ -225,7 +226,7 @@ const notExported = (files: Map<string, string>, module: { files: string[]; func
     );
 
 // blueprint-test: R16-63.modules-json
-Deno.test('modules.json names blueprint 0.5.0 and the modules of 0.5', async () => {
+Deno.test('modules.json names the blueprint and lists the modules of 0.5', async () => {
     const apps: [string, Map<string, string>, string[]][] = [
         ['limits', await limitsApp('nimbus-postgres'), ['rateLimit', 'framing', 'challenge']],
         ['notes', await notesApp('nimbus-esdb'), ['framing', 'keyRing', 'factor']],
@@ -234,7 +235,7 @@ Deno.test('modules.json names blueprint 0.5.0 and the modules of 0.5', async () 
     ];
     for (const [name, files, used] of apps) {
         const json = JSON.parse(files.get('modules.json')!);
-        assertEquals([json.generatorVersion, json.blueprint], ['0.5.0', '0.5.0'], name);
+        assertEquals([json.generatorVersion, json.blueprint], [GENERATOR_VERSION, BLUEPRINT_VERSION], name);
         for (const id of MODULES_05) {
             const module = json.modules[id];
             assert(module !== undefined, `${name} lists ${id}`);
@@ -251,7 +252,7 @@ Deno.test('modules.json names blueprint 0.5.0 and the modules of 0.5', async () 
     setPartsOverride([]);
     try {
         const json = JSON.parse((await familyApp('todo', 'nimbus-esdb', [])).get('modules.json')!);
-        assertEquals(json.blueprint, '0.5.0');
+        assertEquals(json.blueprint, BLUEPRINT_VERSION);
         for (const id of MODULES_05) assertEquals(json.modules[id], { files: [], functions: {} }, id);
     } finally {
         setPartsOverride(null);

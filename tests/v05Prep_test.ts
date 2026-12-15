@@ -113,7 +113,7 @@ const asReference = (path: string, raw: string | undefined, version: string): st
     const json = JSON.parse(text);
     for (const id of MODULES_05) delete json.modules[id];
     // The modules of 0.6 a 0.5 or 0.4 app lists as unused (R17-2).
-    for (const id of MODULES_06) if (json.modules[id] === false) delete json.modules[id];
+    for (const id of MODULES_06) if (json.modules[id]?.files.length === 0) delete json.modules[id];
     return JSON.stringify({ ...json, generatorVersion: version, blueprint: version }, null, 2) + '\n';
 };
 
