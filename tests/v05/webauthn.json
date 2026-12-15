@@ -1,0 +1,377 @@
+{
+    "_source": "Python cryptography and an own CBOR encoder (scratch make.py); never the code under test",
+    "ceremonyRegister": {
+        "challenge": "ol0UxECqVhXZfbtPpzmeDZJlyOnG6tMHLa0tFVmTPR4",
+        "rpId": "localhost",
+        "origins": [
+            "http://localhost"
+        ]
+    },
+    "ceremonySignIn": {
+        "challenge": "QfZHjw2YqsfZl0S3Akt3HzdW6yYGsLhqn1ekBSen7BM",
+        "rpId": "localhost",
+        "origins": [
+            "http://localhost"
+        ]
+    },
+    "registrations": [
+        {
+            "name": "es256",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gpQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "expect": {
+                "credentialId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "alg": -7,
+                "counter": 0,
+                "transports": [
+                    "internal",
+                    "hybrid"
+                ]
+            }
+        },
+        {
+            "name": "rs256",
+            "credential": {
+                "id": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "rawId": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVkBV0mWDeWIDoxodDQXD2R2YFuP5K65ooYyx5lc87qDHZdjRQAAAAAAAAAAAAAAAAAAAAAAAAAAABBlZmdoaWprbG1ub3BxcnN0pAEDAzkBACBZAQCtDwkmDlukQLZFB7iLPFot5MQhXE-w2SkNHfHFguVXd85YdCtj0rRca1N-Q0dN0ENDh4dbtxlEwtqOI6yKKou_7KZIdHXMGMuH9S6oaZyvrCNuDNeV_VF4hXKbl9Fl-TWmHB8kHSOF-9KfIw_7gHNc_Gy9uGZONgVZrTiH7MQTBJCY1eXELKpr0LXa1WnPAlbcutGglAr6r66lbLaj-FtwwgMhDvgudjJfV1CRlYrKJ2q055kCRV37uTODkaBaArSuWUmlmU5lmXeiY849zTcFK__pgjhN2wrasECPGrGEMEUjjnJ20aOlQf2ehblKWXFMyTLvf2KP6viBtxn9rs3tIUMBAAE",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "expect": {
+                "credentialId": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "publicKey": "pAEDAzkBACBZAQCtDwkmDlukQLZFB7iLPFot5MQhXE-w2SkNHfHFguVXd85YdCtj0rRca1N-Q0dN0ENDh4dbtxlEwtqOI6yKKou_7KZIdHXMGMuH9S6oaZyvrCNuDNeV_VF4hXKbl9Fl-TWmHB8kHSOF-9KfIw_7gHNc_Gy9uGZONgVZrTiH7MQTBJCY1eXELKpr0LXa1WnPAlbcutGglAr6r66lbLaj-FtwwgMhDvgudjJfV1CRlYrKJ2q055kCRV37uTODkaBaArSuWUmlmU5lmXeiY849zTcFK__pgjhN2wrasECPGrGEMEUjjnJ20aOlQf2ehblKWXFMyTLvf2KP6viBtxn9rs3tIUMBAAE",
+                "alg": -257,
+                "counter": 0,
+                "transports": [
+                    "internal",
+                    "hybrid"
+                ]
+            }
+        },
+        {
+            "name": "wrong-origin",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHBzOi8vZXZpbC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gpQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "refused": "origin"
+        },
+        {
+            "name": "wrong-challenge",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gpQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "refused": "challenge"
+        },
+        {
+            "name": "wrong-rp",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikmyY_vLWJhTE3sz3cr6W8xUA0ZOrU2nZtD4GTSL-NRyxFAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gpQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "refused": "rpId hash"
+        },
+        {
+            "name": "no-uv",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NBAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gpQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "refused": "user not verified"
+        },
+        {
+            "name": "packed",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoib2wwVXhFQ3FWaFhaZmJ0UHB6bWVEWkpseU9uRzZ0TUhMYTB0RlZtVFBSNCIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "attestationObject": "o2NmbXRmcGFja2VkZ2F0dFN0bXShY2FsZyZoYXV0aERhdGFYpEmWDeWIDoxodDQXD2R2YFuP5K65ooYyx5lc87qDHZdjRQAAAAAAAAAAAAAAAAAAAAAAAAAAACABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fIKUBAgMmIAEhWCBnVo6VfokH67wa2GB71iQSevrIav4gq3lof2T8BbcDriJYINPkIpVn0iglMxRi6iYivky4ngAHyd7OdyMm1kZU0x6a",
+                    "transports": [
+                        "internal",
+                        "hybrid"
+                    ]
+                },
+                "clientExtensionResults": {}
+            },
+            "refused": "attestation"
+        }
+    ],
+    "assertions": [
+        {
+            "name": "es256",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                    "signature": "MEYCIQCqXl7JBsSLy31I6Eh-2hwAAvtsr66NNSWwedUuv9POwgIhAK4xVgZ2deOg7T3TK6Ura9TiHiyfU8s9gSC72CI--oSB"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "expect": 1
+        },
+        {
+            "name": "es256-zero-counter",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAA",
+                    "signature": "MEQCIHm_oF4OwksQOyWyotetCKZ828nMIp3NBb4F6Rs-HbH5AiAsQmv1o2BT0R_rCTKcatkmvjAPYMbi49qO8LtApBCcpw"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "expect": 0
+        },
+        {
+            "name": "rs256",
+            "credential": {
+                "id": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "rawId": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAABw",
+                    "signature": "F3nQtJLaHFn-Cbfs-slLU00Q6Wel8JEAMEEVaEtqM0XIfPw01gR710KqxEMNTX4BPiJPISewvob6wNAYYIe_LyeHeMUAus70H_NJJrtI5BdzvOLebZSnV40Fg7liY-Hsg-6lLTdr4GPHfPU4-1ptgktXq6G8ZFa1tRY2HA6T7Q6rxZU5yD0QrtYdWVENg7ok7ADv2ZWk2nSCuAOaoT3XNO5YRpkZouZ1QX6Qs-dUqXgHG7a32p6Y77IkswWec8Jwv6LHTkDdLbxXtfZDhlmIwQLphMEHXIJTlK9t4sjkEM4pxwIh-wvPFklTHHbD58tkUERaswdqh66SWAIMAbTHww"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pAEDAzkBACBZAQCtDwkmDlukQLZFB7iLPFot5MQhXE-w2SkNHfHFguVXd85YdCtj0rRca1N-Q0dN0ENDh4dbtxlEwtqOI6yKKou_7KZIdHXMGMuH9S6oaZyvrCNuDNeV_VF4hXKbl9Fl-TWmHB8kHSOF-9KfIw_7gHNc_Gy9uGZONgVZrTiH7MQTBJCY1eXELKpr0LXa1WnPAlbcutGglAr6r66lbLaj-FtwwgMhDvgudjJfV1CRlYrKJ2q055kCRV37uTODkaBaArSuWUmlmU5lmXeiY849zTcFK__pgjhN2wrasECPGrGEMEUjjnJ20aOlQf2ehblKWXFMyTLvf2KP6viBtxn9rs3tIUMBAAE",
+                "counter": 6
+            },
+            "expect": 7
+        },
+        {
+            "name": "counter-not-rising",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAw",
+                    "signature": "MEUCIQDBUuO7sPsvMWyXy5jZovOCINvsHbHUGwB3RtSBhBFArgIgUoVG3cwJEZ7agM7G1eiw5RxacHaEk3Z7V2OTEdwb53k"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 3
+            },
+            "refused": "counter"
+        },
+        {
+            "name": "counter-back-to-zero",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAA",
+                    "signature": "MEQCIAxC2Pybb1UQDSw6-EaQjro79OktjtXXER1W2PkXLVM2AiBZWgpC9lNeROgrBfi4aS0zSaZcZm6cDuKMJpfPdToq4w"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 4
+            },
+            "refused": "counter"
+        },
+        {
+            "name": "wrong-origin",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHBzOi8vZXZpbC5leGFtcGxlLnRlc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                    "signature": "MEQCIEv-Dq29ikJkr8KEssmhIvfQ07SbSawYXL5iKMV0-hyLAiBwig8nw2Dq5u0N8Yl5nBlzxjUgnXwm_GEV5y9dzziJjw"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "refused": "origin"
+        },
+        {
+            "name": "wrong-rp",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "myY_vLWJhTE3sz3cr6W8xUA0ZOrU2nZtD4GTSL-NRywFAAAAAQ",
+                    "signature": "MEUCIQDf5hx6iMlfd9il6AeLKIH58dJCc3ObEi7zlVe9JtKJLQIgJDXhKbhSZYAa1Z7pGQy1TM2otknrfH8Y_rnvgZ7DE9Y"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "refused": "rpId hash"
+        },
+        {
+            "name": "no-uv",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MBAAAAAQ",
+                    "signature": "MEUCIBiYQqqlzhMdlazlzZNi1v3J4RZBxh3RhoqHZGi48bwXAiEA72lb3zUx7N2vW1RADB7KC90CMmE_CXnjIvERNgaiOnw"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "refused": "user not verified"
+        },
+        {
+            "name": "other-key",
+            "credential": {
+                "id": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "rawId": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAQ",
+                    "signature": "MEUCIAg3PtPbVvsQVBe-ZWpgBLtH-2ZqsvXetXsB9wR7L8RyAiEAt1x7TSxCn8t9_tvHjpByZ-fcCSmsfrloKwOZZyqMu-I"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pQECAyYgASFYIGdWjpV-iQfrvBrYYHvWJBJ6-shq_iCreWh_ZPwFtwOuIlgg0-QilWfSKCUzFGLqJiK-TLieAAfJ3s53IybWRlTTHpo",
+                "counter": 0
+            },
+            "refused": "signature"
+        },
+        {
+            "name": "rs256-other-key",
+            "credential": {
+                "id": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "rawId": "ZWZnaGlqa2xtbm9wcXJzdA",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiUWZaSGp3Mllxc2ZabDBTM0FrdDNIemRXNnlZR3NMaHFuMWVrQlNlbjdCTSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3QiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+                    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAABw",
+                    "signature": "PzLveoDRSo5P9sbBV5qE1FHuO4bOavF3fBGT2uqHWYJyHPktJfR_yGUpgslhn4_60vWiLDSY-ZCOMYN-3YF997BQXkF6F9jdw4z80fRh8gzahB0zbYQH4j9n4-MBeypMQR_v1y89Low8vTA7vWFMS66q2sq1bsYBPmt1xKpD7iH0qq1fGMJThJiXa_Eg2W-aqA4Ui5z--aPCnsnYa69NI5-2vSxBNjrrEu4AT-8hFX_VJmIa2-BNuVaqymRC3NNq0b4OR3h_nTxNYQhgtJbBSyD0YPkfQGBGhOLnEA7ku_oE7LsC_iCHp7Ay1BuQPViBl939hqG3C-uGErmzaVmVTA"
+                },
+                "clientExtensionResults": {}
+            },
+            "stored": {
+                "publicKey": "pAEDAzkBACBZAQCtDwkmDlukQLZFB7iLPFot5MQhXE-w2SkNHfHFguVXd85YdCtj0rRca1N-Q0dN0ENDh4dbtxlEwtqOI6yKKou_7KZIdHXMGMuH9S6oaZyvrCNuDNeV_VF4hXKbl9Fl-TWmHB8kHSOF-9KfIw_7gHNc_Gy9uGZONgVZrTiH7MQTBJCY1eXELKpr0LXa1WnPAlbcutGglAr6r66lbLaj-FtwwgMhDvgudjJfV1CRlYrKJ2q055kCRV37uTODkaBaArSuWUmlmU5lmXeiY849zTcFK__pgjhN2wrasECPGrGEMEUjjnJ20aOlQf2ehblKWXFMyTLvf2KP6viBtxn9rs3tIUMBAAE",
+                "counter": 6
+            },
+            "refused": "signature"
+        }
+    ],
+    "der": [
+        {
+            "der": "3045022100e94712b0e601641c245dfa64f534271597fc5b9a8de9007e39603735cb6361360220618ef21f4de927639cb0cc463ed5409847ec73e42c15f288e0eeaa59ee1c72d2",
+            "raw": "e94712b0e601641c245dfa64f534271597fc5b9a8de9007e39603735cb636136618ef21f4de927639cb0cc463ed5409847ec73e42c15f288e0eeaa59ee1c72d2"
+        },
+        {
+            "der": "30450220089a5f69d06736a97187a878fa396420f763c423a4c35b6c2b87f42653f6213e022100ee56b116da8e7e15110e4eba92d3e0b932d67f5ba89a12970f1928435ee36568",
+            "raw": "089a5f69d06736a97187a878fa396420f763c423a4c35b6c2b87f42653f6213eee56b116da8e7e15110e4eba92d3e0b932d67f5ba89a12970f1928435ee36568"
+        },
+        {
+            "der": "3045022100d37752ce1a003c68354ba33b7ad89b52d68ac0184f011cf1e6c8658a06fe2e76022028fbc6a914b113a829bfaef6602e7f6d46420f991e363d1ac55bcdb009adcf5f",
+            "raw": "d37752ce1a003c68354ba33b7ad89b52d68ac0184f011cf1e6c8658a06fe2e7628fbc6a914b113a829bfaef6602e7f6d46420f991e363d1ac55bcdb009adcf5f"
+        },
+        {
+            "der": "30460221008381d463ebb5db5b2e49c3e4784a493997da72da00949e9b3e2d10462c21b518022100ceeee5696219c790c158edf12c25d39d0cfc3f9b30315ef016740808c09e699f",
+            "raw": "8381d463ebb5db5b2e49c3e4784a493997da72da00949e9b3e2d10462c21b518ceeee5696219c790c158edf12c25d39d0cfc3f9b30315ef016740808c09e699f"
+        }
+    ],
+    "userHandle": {
+        "account": "a-1",
+        "handle": "L4_mOmIkMh3l0KJM8wBn03o1hwax7TiwFSgqto3Gmuk"
+    }
+}

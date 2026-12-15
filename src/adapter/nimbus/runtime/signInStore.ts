@@ -60,6 +60,18 @@ export const SIGN_IN_SCHEMA = [
     'ALTER TABLE sign_in_accounts ADD COLUMN IF NOT EXISTS totp_step bigint', // @v05
     // R16-41: the `amr` of the sign-in that started the family, on its first row. // @v05
     'ALTER TABLE sessions ADD COLUMN IF NOT EXISTS amr jsonb', // @v05
+    // @v05 {
+    // R16-43: a passkey is a row, never an event; the public key is COSE as base64url.
+    `CREATE TABLE IF NOT EXISTS sign_in_passkeys (
+        credential_id text PRIMARY KEY,
+        account text NOT NULL,
+        public_key text NOT NULL,
+        counter bigint NOT NULL,
+        transports jsonb NOT NULL,
+        created_at timestamptz NOT NULL
+    )`,
+    'CREATE INDEX IF NOT EXISTS sign_in_passkeys_account ON sign_in_passkeys (account)',
+    // @v05 }
     `CREATE TABLE IF NOT EXISTS sign_in_mails (
         key text PRIMARY KEY,
         count integer NOT NULL,
@@ -213,6 +225,7 @@ export const forgetAccount = async (account: string): Promise<void> => {
         await tx`DELETE FROM sign_in_accounts WHERE account = ${account}`;
         await tx`DELETE FROM sessions WHERE account = ${account}`;
         await tx`DELETE FROM sign_in_tokens WHERE account = ${account}`;
+        await tx`DELETE FROM sign_in_passkeys WHERE account = ${account}`; // @v05
     });
 };
 
@@ -429,6 +442,9 @@ export const clearFailures = async (key: string): Promise<void> => {
     await (await db()).sql`DELETE FROM sign_in_failures WHERE key = ${key}`;
 };
 // @v05 {
+
+/** The pool of these tables, for the passkey rows of passkeys.ts (R16-43). */
+export const signInSql = async (): Promise<Sql> => (await db()).sql;
 
 // ---- the second factor (R16-37 to R16-41) -----------------------------
 
