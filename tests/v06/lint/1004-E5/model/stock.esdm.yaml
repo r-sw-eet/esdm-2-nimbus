@@ -1,0 +1,77 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: stock
+description: Items a clerk adds one by one or from a spreadsheet.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: store
+scope:
+  domain: stock
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+description: Adds and imports items.
+scope:
+  domain: stock
+  boundedContext: store
+type: human
+responsibilities:
+  - add and import items
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: item
+scope:
+  domain: stock
+  boundedContext: store
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    code: { type: string }
+    name: { type: string }
+  required: [id, code, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: added
+scope:
+  domain: stock
+  boundedContext: store
+  aggregate: item
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    code: { type: string, x-data-class: none }
+    name: { type: string, x-data-class: none }
+  required: [id, code, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: add-item
+scope:
+  domain: stock
+  boundedContext: store
+  aggregate: item
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: clerk
+    esdm-extensions.io/import: each, all
+    esdm-extensions.io/import-key: name2
+data:
+  type: object
+  properties:
+    code: { type: string, minLength: 1, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Nr } } }
+    name: { type: string, x-data-class: none, metadata: { annotations: { esdm-extensions.io/column: Name } } }
+  required: [code, name]
+publishes: [added]

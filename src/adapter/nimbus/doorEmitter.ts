@@ -12,6 +12,7 @@ import { q } from './quote.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
 import { CUSTOM_DEFS_PATH, customProperty, systemParts } from './systemEmitter.ts';
 import { activeParts, type DoorMapping, partList } from './parts.ts';
+import { columnOf, importable, importFields, importKey, importModes } from '../../lint/v06/imports.ts';
 
 /** R17-101: the request mapping of a command's HTTP door, from the first part that gives one. */
 const requestMappingOf = (model: Model | null, command: Command): DoorMapping | null =>
@@ -220,6 +221,63 @@ const uploadsConst = (aggregate: Aggregate, command: Command): string[] => {
 const whenReadsData = (door: Door): boolean =>
     door.when !== null && /\bdata\b/.test(compilePredicate(parseFeel(door.when), FLAG_SCOPE));
 
+export const IMPORT_DOOR_PATH = 'src/shared/importDoor.ts';
+
+/** Whether the import part is on: only then does an importable command get its import door. */
+const importsOn = (): boolean => activeParts().some((part) => part.moduleNames.includes('imports'));
+
+/** The cell type of a field's column (R17-131); a date is a text. */
+const cellType = (field: Field): string =>
+    ['number', 'integer', 'boolean', 'array', 'object'].includes(field.jsonType) ? field.jsonType : 'string';
+
+/** R17-130: the import spec of each importable command and, in an app with a gate, its door `<command>/import`. */
+const importConsts = (
+    aggregate: Aggregate,
+    commands: Command[],
+    auth: boolean,
+    model: Model | null,
+    customOf: (command: Command) => string | null,
+): string[] => {
+    const spec = (command: Command): string => {
+        const key = importKey(command);
+        const keyField = key === null ? null : command.data.field(key);
+        return '{ door: ' + q(command.name) + ', modes: ' + JSON.stringify(importModes(command)) + ', key: ' +
+            (keyField === null
+                ? 'null'
+                : '{ field: ' + q(camel(keyField.name)) + ', column: ' + q(columnOf(keyField)) + ' }') +
+            ', columns: [' +
+            importFields(command).map((field) =>
+                '{ name: ' + q(columnOf(field)) + ', field: ' + q(camel(field.name)) + ", type: '" + cellType(field) +
+                "' }"
+            ).join(', ') + '], custom: ' + (customOf(command) === null ? 'null' : q(customOf(command)!)) +
+            ', identity: ' + q(camel(aggregate.identityField)) + ' }';
+    };
+    const doors = auth
+        ? [
+            'const IMPORT_DOORS: Record<string, DoorSpec> = {',
+            ...commands.map((command) =>
+                '    ' + q(command.name) + ': { name: ' + q(command.name + '/import') + ', path: ' +
+                q(aggregate.boundedContext + '/' + command.name) + ', actors: ' +
+                (command.door.actors === null ? 'null' : JSON.stringify(command.door.actors)) +
+                ', refusesActingAs: ' + command.door.refusesActingAs + ', needsConfirmed: ' +
+                command.door.needsConfirmed +
+                doorMarks(model, command.door).filter((mark) => !mark.startsWith('limit:')).map((mark) => ', ' + mark)
+                    .join('') +
+                ' },'
+            ),
+            '};',
+            '',
+        ]
+        : [];
+    return [
+        'const IMPORTS: Record<string, ImportSpec> = {',
+        ...commands.map((command) => '    ' + q(command.name) + ': ' + spec(command) + ','),
+        '};',
+        '',
+        ...doors,
+    ];
+};
+
 export function emitCommandHttp(
     adapter: NimbusEventSourcingDbAdapter,
     project: GeneratedProject,
@@ -249,6 +307,22 @@ export function emitCommandHttp(
         [...command.data].some((field) => field.fieldType?.base === 'link' && field.upload === null);
     const linked = aggregate.commands.some(linksOf);
     const openDoors = auth ? [] : aggregate.commands.filter((command) => openChecked(model, command.door));
+    // R17-130: a door `<command>/import` beside the command's own, when the import part is on.
+    const importing = importsOn() ? aggregate.commands.filter(importable) : [];
+    /** The field checks of the door, from the body to `data` (R15-1); an import row runs the same. */
+    const dataLine = (command: Command, input: string): string => {
+        const upper = snake(command.name).toUpperCase();
+        const property = customOf(command);
+        const plain = 'checkFields(' + upper + '_FIELDS, ' + input + ')';
+        const check = linksOf(command)
+            ? 'await checkLinked(' + upper + '_FIELDS, ' + input + ', () => ' + plain + ')'
+            : plain;
+        return property === null
+            ? '    const data = ' + check + ';'
+            : '    const data = await withCustomIssues(' + (linksOf(command) ? 'async ' : '') + '() => ' +
+                check + ', { record: ' + q(aggregate.name) + ', create: ' + (command.lifecycle === 'create') +
+                ', property: ' + q(property) + ' }, body, caller);';
+    };
     if (register !== null && register.uploadFields().length > 0) {
         throw new Error(`0012: the register command "${register.name}" of own sign-in takes no file`);
     }
@@ -257,9 +331,21 @@ export function emitCommandHttp(
     const lines = [
         "import { createCommand, getRouter } from '@nimbus-cqrs/core';",
         "import { getCorrelationId } from '@nimbus-cqrs/hono';",
-        "import { Hono } from 'hono';",
-        ...((uploading.length > 0 || openDoors.length > 0) && !auth
-            ? ["import { ANONYMOUS } from '" + relImport(path, CALLER_PATH) + "';"]
+        importing.length > 0 ? "import { type Context, Hono } from 'hono';" : "import { Hono } from 'hono';",
+        ...((uploading.length > 0 || openDoors.length > 0 || importing.length > 0) && !auth
+            ? [
+                'import { ANONYMOUS' + (importing.length > 0 ? ', type Caller' : '') + " } from '" +
+                relImport(path, CALLER_PATH) + "';",
+            ]
+            : []),
+        ...(importing.length > 0 && auth
+            ? ["import type { Caller } from '" + relImport(path, CALLER_PATH) + "';"]
+            : []),
+        ...(importing.length > 0
+            ? [
+                'import { ' + (importing.some((command) => customOf(command) !== null) ? 'customImportColumns, ' : '') +
+                "type ImportSpec, importDoor } from '" + relImport(path, IMPORT_DOOR_PATH) + "';",
+            ]
             : []),
         ...(openDoors.length > 0
             ? ["import { afterToken, type DoorMarks } from '" + relImport(path, DOOR_CHECKS_PATH) + "';"]
@@ -280,6 +366,7 @@ export function emitCommandHttp(
             ? [
                 'import { ' +
                 (aggregate.commands.some(customFilesOf) ? 'customUploads, ' : '') +
+                (importing.some((command) => customOf(command) !== null) ? 'definitionsOf, ' : '') +
                 "withCustomIssues } from '" + relImport(path, CUSTOM_DEFS_PATH) + "';",
             ]
             : []),
@@ -324,6 +411,7 @@ export function emitCommandHttp(
         );
     }
     consts.push(...whenConsts(flagged.map((command) => [command.name, command.door])));
+    if (importing.length > 0) consts.push(...importConsts(aggregate, importing, auth, model, customOf));
     for (const command of checked) consts.push(...fieldsConst(aggregate, command));
     for (const command of uploading) consts.push(...uploadsConst(aggregate, command));
     if (register !== null) consts.push(...registerConst(aggregate, register));
@@ -383,19 +471,7 @@ export function emitCommandHttp(
             lines.push(...flagLine(command.name, command.door, ', body'), ...gateLine);
         }
         if (fields) {
-            const input = isRegister ? 'withNfcPassword(body, REGISTER.password)' : 'body';
-            const property = customOf(command);
-            const plain = 'checkFields(' + upper + '_FIELDS, ' + input + ')';
-            const check = linksOf(command)
-                ? 'await checkLinked(' + upper + '_FIELDS, ' + input + ', () => ' + plain + ')'
-                : plain;
-            lines.push(
-                property === null
-                    ? '    const data = ' + check + ';'
-                    : '    const data = await withCustomIssues(' + (linksOf(command) ? 'async ' : '') + '() => ' +
-                        check + ', { record: ' + q(aggregate.name) + ', create: ' + (command.lifecycle === 'create') +
-                        ', property: ' + q(property) + ' }, body, caller);',
-            );
+            lines.push(dataLine(command, isRegister ? 'withNfcPassword(body, REGISTER.password)' : 'body'));
         } else if (upload) {
             lines.push('    const data = body;');
         }
@@ -437,6 +513,70 @@ export function emitCommandHttp(
         lines.push('    return c.json(result);');
         lines.push('});');
         lines.push('');
+    }
+    for (const command of importing) {
+        const fn = camel(command.name);
+        const cmdClass = studly(command.name);
+        const cmdConst = snake(command.name).toUpperCase() + '_COMMAND_TYPE';
+        const mapping = requestMappingOf(model, command);
+        const usesCaller = auth;
+        lines.push(
+            '// R17-133: one row of an import, through the field checks and the handler of the single door.',
+            'const ' + fn + 'ImportRow = async (c: Context, row: Record<string, unknown>, ' +
+                (usesCaller ? 'caller' : '_caller') + ': Caller, causation: string) => {',
+            mapping === null ? '    const body = row;' : '    const body = ' + mapping.name + '(c, row);',
+            ...(whenReadsData(command.door) ? flagLine(command.name, command.door, ', body') : []),
+            ...(checksFields(model, command) ? [dataLine(command, 'body')] : []),
+            '    const command = createCommand<' + cmdClass + 'Command>({',
+            '        type: ' + cmdConst + ',',
+            '        source: ' + q(source) + ',',
+            '        correlationid: getCorrelationId(c),',
+            '        data: ' + (checksFields(model, command) ? 'data' : 'body') + ' as ' + cmdClass +
+                "Command['data'],",
+            '        ...DOOR,',
+            ...(auth ? ['        ...{ caller },'] : []),
+            '    });',
+            '',
+            "    return await getRouter('commandRouter').route({ ...command, causationid: causation });",
+            '};',
+            '',
+        );
+        const flags = whenReadsData(command.door) ? [] : flagLine(command.name, command.door, '');
+        const gateStep = auth
+            ? [
+                '        gate: async () => {',
+                ...flags.map((line) => '    ' + line),
+                '            return await gate(c, IMPORT_DOORS[' + q(command.name) + ']);',
+                '        },',
+            ]
+            : openDoors.includes(command)
+            ? [
+                '        gate: async () => {',
+                ...flags.map((line) => '    ' + line),
+                '            await afterToken(c, { ...OPEN_DOORS[' + q(command.name) + '], name: ' +
+                q(command.name + '/import') + ' }, ANONYMOUS);',
+                '            return ANONYMOUS;',
+                '        },',
+            ]
+            : [
+                '        gate: () => {',
+                ...flags.map((line) => '    ' + line),
+                '            return Promise.resolve(ANONYMOUS);',
+                '        },',
+            ];
+        lines.push(
+            "httpCommandRouter.post('/" + command.name + "/import', (c) =>",
+            '    importDoor(c, IMPORTS[' + q(command.name) + '], {',
+            ...gateStep,
+            '        row: (row, caller, causation) => ' + fn + 'ImportRow(c, row, caller, causation),',
+            ...(customOf(command) === null ? [] : [
+                '        customColumns: async (caller) =>',
+                '            customImportColumns((await definitionsOf(caller.tenant, ' + q(aggregate.name) +
+                ')).fields),',
+            ]),
+            '    }));',
+            '',
+        );
     }
     lines.push('export default httpCommandRouter;');
 

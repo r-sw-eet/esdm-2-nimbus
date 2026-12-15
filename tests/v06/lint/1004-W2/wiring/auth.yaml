@@ -1,0 +1,7 @@
+auth:
+  key: ${AUTH_PUBLIC_KEY}
+  audience: stock-test
+  claims:
+    subject: sub
+    tenant: tenant
+    actors: roles
