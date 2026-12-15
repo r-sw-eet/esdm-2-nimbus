@@ -109,19 +109,50 @@ export const hasAuditIndex = async (): Promise<boolean> => {
  */
 export const insertRows = async (rows: readonly AuditRow[]): Promise<number> => {
     if (rows.length === 0) return 0;
+    // @v05only {
+    // const done = await writing((sql) =>
+    //     sql`INSERT INTO audit_index AS a (event_id, position, store_subject, context, aggregate, record_id, type, time,
+    //             caller_subject, caller_real, caller_tenant, data_subjects, record_tenant)
+    //         SELECT x->>'eventId', (x->>'position')::bigint, x->>'storeSubject', x->>'context', x->>'aggregate',
+    //             x->>'recordId', x->>'type', (x->>'time')::timestamptz, x->>'callerSubject', x->>'callerReal',
+    //             x->>'callerTenant', ARRAY(SELECT jsonb_array_elements_text(x->'dataSubjects')),
+    //             COALESCE((SELECT f.caller_tenant FROM audit_index f WHERE f.store_subject = x->>'storeSubject'
+    //                 AND f.position < (x->>'position')::bigint ORDER BY f.position LIMIT 1), x->>'callerTenant')
+    //         FROM jsonb_array_elements(${jsonb(sql, rows)}::jsonb) x
+    //         ORDER BY (x->>'position')::bigint
+    //         ON CONFLICT (event_id) DO NOTHING
+    //         RETURNING a.event_id`
+    // );
+    // @v05only }
+    // @v06 {
+    // A statement does not see its own rows, so the first event of a subject is looked for in the batch as well.
     const done = await writing((sql) =>
-        sql`INSERT INTO audit_index AS a (event_id, position, store_subject, context, aggregate, record_id, type, time,
+        sql`WITH batch AS MATERIALIZED (
+                SELECT x->>'eventId' AS event_id, (x->>'position')::bigint AS position,
+                    x->>'storeSubject' AS store_subject, x->>'callerTenant' AS caller_tenant, x
+                FROM jsonb_array_elements(${jsonb(sql, rows)}::jsonb) x
+            ),
+            firsts AS (
+                SELECT DISTINCT ON (store_subject) store_subject, caller_tenant
+                FROM (
+                    SELECT store_subject, position, caller_tenant FROM audit_index
+                    WHERE store_subject IN (SELECT store_subject FROM batch)
+                    UNION ALL
+                    SELECT store_subject, position, caller_tenant FROM batch
+                ) seen
+                ORDER BY store_subject, position
+            )
+            INSERT INTO audit_index AS a (event_id, position, store_subject, context, aggregate, record_id, type, time,
                 caller_subject, caller_real, caller_tenant, data_subjects, record_tenant)
-            SELECT x->>'eventId', (x->>'position')::bigint, x->>'storeSubject', x->>'context', x->>'aggregate',
-                x->>'recordId', x->>'type', (x->>'time')::timestamptz, x->>'callerSubject', x->>'callerReal',
-                x->>'callerTenant', ARRAY(SELECT jsonb_array_elements_text(x->'dataSubjects')),
-                COALESCE((SELECT f.caller_tenant FROM audit_index f WHERE f.store_subject = x->>'storeSubject'
-                    AND f.position < (x->>'position')::bigint ORDER BY f.position LIMIT 1), x->>'callerTenant')
-            FROM jsonb_array_elements(${jsonb(sql, rows)}::jsonb) x
-            ORDER BY (x->>'position')::bigint
+            SELECT b.event_id, b.position, b.store_subject, x->>'context', x->>'aggregate', x->>'recordId', x->>'type',
+                (x->>'time')::timestamptz, x->>'callerSubject', x->>'callerReal', b.caller_tenant,
+                ARRAY(SELECT jsonb_array_elements_text(x->'dataSubjects')), COALESCE(f.caller_tenant, b.caller_tenant)
+            FROM batch b JOIN firsts f ON f.store_subject = b.store_subject
+            ORDER BY b.position
             ON CONFLICT (event_id) DO NOTHING
             RETURNING a.event_id`
     );
+    // @v06 }
     return done.length;
 };
 

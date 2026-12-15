@@ -24,10 +24,12 @@ import {
     sourceOf,
     takeSubjectToken,
 } from './personalRules.ts';
+import { storedTypes } from './upcast.ts';
 import { bytesEntry, crc32, type ZipEntry, zipPieces } from './zip.ts';
 import { commands, setupEventStore, type Sql } from '../eventstore/db.ts';
 import { type PersonalRow, personalRowsOf } from '../eventstore/auditIndex.ts';
 import { createJob, type JobRow, jobView, registerJobDoor } from '../eventstore/jobs.ts';
+import { indexToHead } from '../eventstore/opsAudit.ts';
 
 /** The door name of R16-5 and of every refusal (R17-121). */
 export const DOOR = 'personal-data';
@@ -247,17 +249,24 @@ const exportRecord = (subject: string): string => `/personal-export/${recordSegm
 
 const exportedType = (model: PersonalExportModel): string => `${model.domain}.privacy.personal-data-exported`;
 
-/** Builds the document of `subject` for a reader (R17-123 to R17-128); `deadline` cuts it (R17-129). */
+/**
+ * Builds the document of `subject` for a reader (R17-123 to R17-128); `deadline` cuts it (R17-129). `reached` is the
+ * position an earlier pass brought the index to.
+ */
 export const buildDocument = async (
     model: PersonalExportModel,
     subject: string,
     scope: Scope,
     at: number,
     deadline: number | null,
+    reached: number | null = null,
 ): Promise<Built> => {
     const late = () => deadline !== null && Date.now() > deadline;
     let cut = false;
     const forgotten = model.personal ? await forgottenAt(subject) : null;
+    // Read before the index reaches the head, so the event of each of these values is below that head.
+    const chain = model.personal && forgotten === null ? await chainRows(subject) : [];
+    let { whole } = await indexToHead(reached, deadline);
     const named = await namedEvents(subject);
     const tenantOf = new Map(named.map((n) => [n.eventId, n.recordTenant]));
     const recordTenant = (aggregate: string, id: string): string | null | undefined =>
@@ -285,9 +294,12 @@ export const buildDocument = async (
     let account: unknown = null;
     if (forgotten === null) {
         // values and customFields (R17-124)
-        const chain = model.personal ? await chainRows(subject) : [];
+        const indexedTypes = new Set(storedTypes(Object.keys(model.audit.events)));
         for (const row of chain) {
             const event = row.key === null ? undefined : byKey.get(row.key);
+            // Its write is not finished, or the index lacks its event (a rebuild runs): the tenant or writer is unknown.
+            const indexed = event !== undefined && tenantOf.has(event.id);
+            if (!indexed && row.key !== null && indexedTypes.has(row.type)) whole = false;
             if (!inScope(scope, event === undefined ? undefined : tenantOf.get(event.id))) continue;
             const typeName = model.audit.events[row.type]?.name ?? row.type.slice(row.type.lastIndexOf('.') + 1);
             const time = event?.time ?? row.time;
@@ -399,7 +411,7 @@ export const buildDocument = async (
         notifications,
         events,
         exports,
-        ...(cut ? {} : { complete: true as const }),
+        ...(cut || !whole ? {} : { complete: true as const }),
     };
     const text = JSON.stringify(document);
     return {
@@ -501,6 +513,8 @@ export const personalDataAnswer = async (c: Context, model: PersonalExportModel,
         throw rateLimited(retryAfter);
     }
     const scope: Scope = { own: subject === caller.subject, tenant: caller.tenant };
+    const deadline = Date.now() + PERSONAL_EXPORT_MAX_MS;
+    const { reached } = await indexToHead(null, deadline);
     const total = await rowCount(subject, model.personal);
     const files = format === 'zip' && model.files !== null
         ? (await model.files.list(subject)).reduce((sum, f) => sum + f.size, 0)
@@ -537,7 +551,7 @@ export const personalDataAnswer = async (c: Context, model: PersonalExportModel,
         });
     }
     const at = clockNow();
-    const built = await buildDocument(model, subject, scope, at, Date.now() + PERSONAL_EXPORT_MAX_MS);
+    const built = await buildDocument(model, subject, scope, at, deadline, reached);
     await recordExport(model, built, format, caller);
     logExport(subject, caller.subject, format, null);
     const pieces = exportPieces(built, format, at)[Symbol.asyncIterator]();
