@@ -1,0 +1,12 @@
+system: mailer
+base-url: ${MAILER_BASE_URL}
+calls:
+    send-hello:
+        method: POST
+        path: /send
+        template: hello.mail.yaml
+        body:
+            to: { type: string, from: event.email }
+            subject: { type: string, from: mail.subject }
+            text: { type: string, from: mail.text }
+        retry: { times: 2, backoff: 1s }

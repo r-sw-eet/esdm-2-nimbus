@@ -1,0 +1,83 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: members
+scope:
+    domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: mailer
+scope:
+    domain: shop
+direction: outbound
+category: mail
+capabilities:
+    - send-hello
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: member
+scope:
+    domain: shop
+    boundedContext: members
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+    required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: joined
+scope:
+    domain: shop
+    boundedContext: members
+    aggregate: member
+data:
+    type: object
+    properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+    required: [id, email]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: join
+scope:
+    domain: shop
+    boundedContext: members
+    aggregate: member
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+data:
+    type: object
+    properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+    required: [id, email]
+publishes: [joined]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event-handler
+name: send-hello
+scope:
+    domain: shop
+deliveryGuarantee: at-most-once
+handles:
+    - boundedContext: members
+      aggregate: member
+      event: joined
+sideEffects:
+    - type: external-call
+      externalSystem: mailer
+      rule: send the hello mail

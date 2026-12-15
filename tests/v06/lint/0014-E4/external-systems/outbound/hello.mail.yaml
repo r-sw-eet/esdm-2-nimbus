@@ -1,0 +1,6 @@
+sender: { name: Shop, email: hello@shop.example }
+default-locale: fr
+locales:
+    en:
+        subject: 'Hello {{ event.name }}'
+        text: 'Welcome to the shop.'

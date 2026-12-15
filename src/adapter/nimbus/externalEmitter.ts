@@ -1,11 +1,13 @@
 import type { CallPlan, HandlerPlan, RoutePlan, SystemPlan, WiringPlan } from '../../model/wiring.ts';
 import { camel, snake } from '../../support/str.ts';
-import { commonScope, scopeOf } from '../../feel/feel.ts';
+import { commonScope, type FeelScope, scopeOf } from '../../feel/feel.ts';
 import type { Model } from '../../model/types.ts';
 import { compileFeel, compilePredicate, feelImport, mappedField, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
 import { hooked, v05On, v06On } from './parts.ts';
 import { flagsLiteral, reactionWhen, whenPredicate } from './systemEmitter.ts';
+import { callScope, readHole, senderEnv, splitHoles, templateOf } from '../../lint/v06/mailTemplate.ts';
+import { needsPersonalStore } from './storeEmitter.ts';
 
 /** Emission of external systems (proposal 0010) for the Nimbus targets. */
 
@@ -48,13 +50,132 @@ const bodyValue = (field: CallPlan['body'][number]): string => {
     return field.from === null || cast === undefined ? raw : `${cast}(${raw})`;
 };
 
-const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
+// 0014: a hole reads the call's context through the one argument of its function.
+const HOLE_ROOTS: Scope = (name) => ['event', 'command'].includes(name) ? 'v.' + name : undefined;
+
+/** The pieces of one template text: literals and hole functions; null when a hole does not read (the lint refuses). */
+const mailPieces = (text: string, scope: FeelScope): string | null => {
+    const split = splitHoles(text);
+    if (split.errors.length > 0) return null;
+    const pieces: string[] = [];
+    for (const piece of split.pieces) {
+        if ('text' in piece) {
+            pieces.push(q(piece.text));
+            continue;
+        }
+        const { node } = readHole(piece.source, scope);
+        if (node === null) return null;
+        pieces.push(`(v) => ${compileFeel(node, HOLE_ROOTS)}`);
+    }
+    return `[${pieces.join(', ')}]`;
+};
+
+/** R17-16 to R17-19: the template of a call as a MailTemplate constant, or null when it does not read. */
+const mailConstant = (model: Model, system: string, capability: string, name: string): string[] | null => {
+    const template = templateOf(model, system, capability);
+    if (template === null) return null;
+    const { doc } = template;
+    const scope = callScope(model, system, capability);
+    const from = readHole(typeof doc['locale-from'] === 'string' ? doc['locale-from'] : 'event.locale', scope).node;
+    if (from === null) return null;
+    const sender = (doc['sender'] ?? {}) as Record<string, unknown>;
+    const env = senderEnv(sender['email']);
+    const lines = [
+        '',
+        `/** ${commentText(`${system} ${capability}: the mail of ${template.file}`)}. */`,
+        `const ${name}: MailTemplate = {`,
+        `    localeFrom: (v) => ${compileFeel(from, HOLE_ROOTS)},`,
+        `    defaultLocale: ${q(String(doc['default-locale'] ?? ''))},`,
+        `    sender: { name: ${q(String(sender['name'] ?? ''))}, email: ${
+            q(env === null ? String(sender['email'] ?? '') : '')
+        }, env: ${env === null ? 'null' : q(env)} },`,
+        '    locales: {',
+    ];
+    for (const [code, raw] of Object.entries((doc['locales'] ?? {}) as Record<string, Record<string, unknown>>)) {
+        const block = raw ?? {};
+        const piece = (key: string) => typeof block[key] === 'string' ? mailPieces(block[key] as string, scope) : null;
+        const [subject, text, html] = [piece('subject'), piece('text'), piece('html')];
+        if (subject === null || text === null || (html === null && block['html'] !== undefined)) return null;
+        lines.push(
+            `        ${q(code)}: {`,
+            `            subject: ${subject},`,
+            `            text: ${text},`,
+            `            html: ${html ?? 'null'},`,
+            '        },',
+        );
+    }
+    lines.push('    },', '};');
+    return lines;
+};
+
+/** The path of a call with its holes filled, as the inside of a template literal. */
+const callPath = (call: CallPlan): string =>
+    call.path.split(/(\{[A-Za-z_][A-Za-z0-9_]*\})/).map((part, i) =>
+        i % 2 === 0 ? templateText(part) : '${segment(' + q(part.slice(1, -1)) + ', ' +
+            bodyValue(call.params.find((p) => p.name === part.slice(1, -1))!) + ')}'
+    ).join('');
+
+/** The `send(...)` of a call: its request, its body values and the key. */
+const sendLines = (system: SystemPlan, call: CallPlan, path: string, values: string[]): string[] => [
+    '    return send(',
+    '        {',
+    `            system: ${q(system.name)},`,
+    `            capability: ${q(call.capability)},`,
+    `            method: ${q(call.method)},`,
+    `            path: ${q(call.path)},`,
+    `            url: baseUrl(${q(system.baseEnv)}, ${q(system.baseUrl)}) + \`${path}\`,`,
+    `            baseEnv: ${q(system.baseEnv)},`,
+    `            auth: ${system.auth === null ? 'null' : JSON.stringify(system.auth)},`,
+    `            times: ${call.times},`,
+    `            backoffMs: ${call.backoffMs},`,
+    `            logResponse: ${call.logResponse},`,
+    '        },',
+    ...(['GET', 'HEAD'].includes(call.method) ? ['        null,'] : ['        {', ...values, '        },']),
+    '        input.key,',
+    '    );',
+];
+
+/**
+ * R17-18 to R17-22: a templated call renders its mail from the same values before each attempt; an unset `${NAME}`
+ * sender is a failure that counts (R11-24). The words reach the body only, never a log line.
+ */
+const templatedCall = (system: SystemPlan, call: CallPlan, fn: string, constant: string, model: Model): string[] => {
+    const env = senderEnv(
+        ((templateOf(model, system.name, call.capability)?.doc['sender'] ?? {}) as Record<string, unknown>)['email'],
+    );
+    const join = needsPersonalStore(model);
+    return [
+        '',
+        `/** ${commentText(`${system.name} ${call.capability}: ${call.method} ${call.path}`)}. */`,
+        `export const ${fn} = async (input: { event?: Rec; command?: Rec; key?: string }): Promise<number> => {`,
+        join
+            ? '    const event = await joinPersonal(input.event ?? {}, chainOf);'
+            : '    const event = input.event ?? {};',
+        '    const command = input.command ?? {};',
+        `    const mail = renderMail(${constant}, { event, command });`,
+        ...(env === null ? [] : [
+            "    if (mail.sender.email === '') {",
+            `        throw new CallFailed(${
+                q(`${system.name}.${call.capability} ${call.method} ${call.path}: ${env} is not set`)
+            }, false);`,
+            '    }',
+        ]),
+        ...sendLines(system, call, callPath(call), call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`)),
+        '};',
+    ];
+};
+
+const systemBlock = (plan: WiringPlan, system: SystemPlan, model: Model | null = null): string[] => {
     const lines: string[] = [];
     for (const call of system.calls) {
-        const path = call.path.split(/(\{[A-Za-z_][A-Za-z0-9_]*\})/).map((part, i) =>
-            i % 2 === 0 ? templateText(part) : '${segment(' + q(part.slice(1, -1)) + ', ' +
-                bodyValue(call.params.find((p) => p.name === part.slice(1, -1))!) + ')}'
-        ).join('');
+        const fn = callFn(plan, system.name, call.capability);
+        const constant = fn.replace(/[A-Z]/g, (c) => '_' + c).toUpperCase() + '_MAIL';
+        const mail = model === null ? null : mailConstant(model, system.name, call.capability, constant);
+        if (mail !== null) {
+            lines.push(...mail, ...templatedCall(system, call, fn, constant, model!));
+            continue;
+        }
+        const path = callPath(call);
         const values = call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`);
         const reads = (root: string) =>
             [...values, path].some((v) => new RegExp(`\\b${root}\\b`).test(v.replace(/'[^']*'/g, '')));
@@ -62,28 +183,11 @@ const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
         lines.push(
             '',
             `/** ${commentText(`${system.name} ${call.capability}: ${call.method} ${call.path}`)}. */`,
-            `export const ${
-                callFn(plan, system.name, call.capability)
-            } = (input: { event?: Rec; command?: Rec;${more} key?: string }) => {`,
+            `export const ${fn} = (input: { event?: Rec; command?: Rec;${more} key?: string }) => {`,
             ...['event', 'command', ...ROOTS_06].filter(reads).map((root) =>
                 `    const ${root} = input.${root} ?? {};`
             ),
-            '    return send(',
-            '        {',
-            `            system: ${q(system.name)},`,
-            `            capability: ${q(call.capability)},`,
-            `            method: ${q(call.method)},`,
-            `            path: ${q(call.path)},`,
-            `            url: baseUrl(${q(system.baseEnv)}, ${q(system.baseUrl)}) + \`${path}\`,`,
-            `            baseEnv: ${q(system.baseEnv)},`,
-            `            auth: ${system.auth === null ? 'null' : JSON.stringify(system.auth)},`,
-            `            times: ${call.times},`,
-            `            backoffMs: ${call.backoffMs},`,
-            `            logResponse: ${call.logResponse},`,
-            '        },',
-            ...(['GET', 'HEAD'].includes(call.method) ? ['        null,'] : ['        {', ...values, '        },']),
-            '        input.key,',
-            '    );',
+            ...sendLines(system, call, path, values),
             '};',
         );
     }
@@ -103,15 +207,24 @@ const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
 };
 
 /** One typed function per outbound call, a throwing stub per unwired capability. */
-export const externalCalls = (plan: WiringPlan): string => {
-    const body = plan.systems.flatMap((system) => systemBlock(plan, system));
+export const externalCalls = (plan: WiringPlan, model: Model | null = null): string => {
+    const body = plan.systems.flatMap((system) => systemBlock(plan, system, model));
     const used = ['Rec'];
+    if (body.some((l) => l.includes('new CallFailed('))) used.push('CallFailed');
     if (plan.systems.some((s) => s.calls.length > 0)) used.push('baseUrl', 'send');
     if (body.some((l) => l.includes('segment('))) used.push('segment');
     for (const cast of Object.values(CASTS)) if (body.some((l) => l.includes(cast + '('))) used.push(cast);
     if (plan.systems.some((s) => s.stubs.length > 0)) used.push('NotWired');
+    const mail = body.some((l) => l.includes('renderMail('));
+    const join = body.some((l) => l.includes('joinPersonal('));
     return [
+        ...(join ? ["import { chainOf } from '../eventstore/personalStore.ts';"] : []),
         ...feelImport(body.join('\n'), '../shared/feel.ts'),
+        ...(mail
+            ? [`import { ${
+                join ? 'joinPersonal, ' : ''
+            }type MailTemplate, renderMail } from '../shared/mailRender.ts';`]
+            : []),
         `import { ${used.sort().join(', ')} } from './runtime.ts';`,
         ...body,
     ].join('\n') + '\n';

@@ -1,0 +1,161 @@
+{
+    "rule": "R17-19",
+    "template": {
+        "subject": "[{{ event.v }}]",
+        "text": "[{{ event.v }}]",
+        "html": "<p>{{ event.v }}</p>"
+    },
+    "cases": [
+        {
+            "name": "null",
+            "event": {
+                "v": null
+            },
+            "subject": "[]",
+            "text": "[]",
+            "html": "<p></p>"
+        },
+        {
+            "name": "missing field",
+            "event": {},
+            "subject": "[]",
+            "text": "[]",
+            "html": "<p></p>"
+        },
+        {
+            "name": "text",
+            "event": {
+                "v": "Acme Fräsen"
+            },
+            "subject": "[Acme Fräsen]",
+            "text": "[Acme Fräsen]",
+            "html": "<p>Acme Fräsen</p>"
+        },
+        {
+            "name": "whole number",
+            "event": {
+                "v": 42
+            },
+            "subject": "[42]",
+            "text": "[42]",
+            "html": "<p>42</p>"
+        },
+        {
+            "name": "negative fraction",
+            "event": {
+                "v": -2.5
+            },
+            "subject": "[-2.5]",
+            "text": "[-2.5]",
+            "html": "<p>-2.5</p>"
+        },
+        {
+            "name": "large number",
+            "event": {
+                "v": 1e+21
+            },
+            "subject": "[1000000000000000000000]",
+            "text": "[1000000000000000000000]",
+            "html": "<p>1000000000000000000000</p>"
+        },
+        {
+            "name": "small number",
+            "event": {
+                "v": 1e-07
+            },
+            "subject": "[0.0000001]",
+            "text": "[0.0000001]",
+            "html": "<p>0.0000001</p>"
+        },
+        {
+            "name": "zero fraction",
+            "event": {
+                "v": 0.30000000000000004
+            },
+            "subject": "[0.30000000000000004]",
+            "text": "[0.30000000000000004]",
+            "html": "<p>0.30000000000000004</p>"
+        },
+        {
+            "name": "true",
+            "event": {
+                "v": true
+            },
+            "subject": "[true]",
+            "text": "[true]",
+            "html": "<p>true</p>"
+        },
+        {
+            "name": "false",
+            "event": {
+                "v": false
+            },
+            "subject": "[false]",
+            "text": "[false]",
+            "html": "<p>false</p>"
+        },
+        {
+            "name": "date",
+            "event": {
+                "v": "2026-12-15"
+            },
+            "subject": "[2026-12-15]",
+            "text": "[2026-12-15]",
+            "html": "<p>2026-12-15</p>"
+        },
+        {
+            "name": "date-time",
+            "event": {
+                "v": "2026-12-15T08:30:00.000Z"
+            },
+            "subject": "[2026-12-15T08:30:00.000Z]",
+            "text": "[2026-12-15T08:30:00.000Z]",
+            "html": "<p>2026-12-15T08:30:00.000Z</p>"
+        },
+        {
+            "name": "list",
+            "event": {
+                "v": [
+                    1,
+                    "a",
+                    null,
+                    true
+                ]
+            },
+            "subject": "[[1,\"a\",null,true]]",
+            "text": "[[1,\"a\",null,true]]",
+            "html": "<p>[1,&quot;a&quot;,null,true]</p>"
+        },
+        {
+            "name": "context",
+            "event": {
+                "v": {
+                    "city": "Probehausen",
+                    "zip": "12347",
+                    "n": 2
+                }
+            },
+            "subject": "[{\"city\":\"Probehausen\",\"zip\":\"12347\",\"n\":2}]",
+            "text": "[{\"city\":\"Probehausen\",\"zip\":\"12347\",\"n\":2}]",
+            "html": "<p>{&quot;city&quot;:&quot;Probehausen&quot;,&quot;zip&quot;:&quot;12347&quot;,&quot;n&quot;:2}</p>"
+        },
+        {
+            "name": "line break",
+            "event": {
+                "v": "Line one\r\nLine two\tend"
+            },
+            "subject": "[Line one  Line two end]",
+            "text": "[Line one\r\nLine two\tend]",
+            "html": "<p>Line one\r\nLine two\tend</p>"
+        },
+        {
+            "name": "escapes",
+            "event": {
+                "v": "<b class=\"x\">Tom & Jerry's</b>"
+            },
+            "subject": "[<b class=\"x\">Tom & Jerry's</b>]",
+            "text": "[<b class=\"x\">Tom & Jerry's</b>]",
+            "html": "<p>&lt;b class=&quot;x&quot;&gt;Tom &amp; Jerry&#39;s&lt;/b&gt;</p>"
+        }
+    ]
+}
