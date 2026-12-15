@@ -1,0 +1,109 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: orders
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+        esdm-extensions.io/stream-actors: shop-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: events
+scope:
+    domain: orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: shop-admin
+scope:
+    domain: orders
+    boundedContext: events
+type: human
+responsibilities:
+    - take orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+    domain: orders
+    boundedContext: events
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+    domain: orders
+    boundedContext: events
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/delivers: 'true'
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: orders
+    boundedContext: events
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: shop-admin
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+    domain: orders
+    boundedContext: events
+paradigm: tabular
+schema:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+projections:
+    - boundedContext: events
+      aggregate: order
+      event: placed
+      rule: Insert a row with the event's fields.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: stream
+scope:
+    domain: orders
+    boundedContext: events
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: shop-admin
+result:
+    type: array
+    items:
+        type: object
