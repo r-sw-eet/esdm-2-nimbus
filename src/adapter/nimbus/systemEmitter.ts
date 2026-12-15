@@ -109,13 +109,18 @@ export const customRecords = (model: Model): Map<string, string[]> => {
     return out;
 };
 
-/** Which contexts of its own an app gets: custom roles, acting sessions, custom field definitions. */
-export const systemParts = (model: Model): { roles: boolean; acting: boolean; fields: boolean } => ({
+/** Which contexts of its own an app gets: custom roles, acting sessions, custom field definitions, host links. */
+export const systemParts = (model: Model): { roles: boolean; acting: boolean; fields: boolean; hosts: boolean } => ({
     roles: model.access.roleAdmins.length > 0,
     acting: model.access.actingAs.length > 0,
     // Definitions belong to a tenant, and only a token names one (0004): an app without callers has no definitions.
     fields: customRecords(model).size > 0 && callerAware(model),
+    // R17-146: the link doors of the host platforms are in the `access` context also without custom roles.
+    hosts: hasHosts(model),
 });
+
+/** Whether `auth.yaml` names host platforms (0011 host platforms amendment). */
+export const hasHosts = (model: Model): boolean => (model.auth.config?.hosts?.length ?? 0) > 0;
 
 /** R16-45: the lock doors of the `access` context, with own sign-in and role admins, in an app of 0.5. */
 export const hasLockDoors = (model: Model): boolean =>
@@ -170,6 +175,7 @@ const systemHttpTs = (parts: ReturnType<typeof systemParts>, lock = false): stri
         ...(lock ? ["import { LOCK_DOORS } from './accountLock.ts';"] : []),
         ...(parts.acting ? ["import { ACTING_DOORS } from './acting.ts';"] : []),
         ...(parts.fields ? ["import { FIELD_DOORS } from './customFieldDefs.ts';"] : []),
+        ...(parts.hosts ? ["import { mountHostLinks } from './hostLinks.ts';"] : []),
         '',
         '/** The doors of the `access` context (0004) and the `custom-fields` context (0003 section 8). */',
         'const httpSystemRouter = new Hono();',
@@ -179,6 +185,7 @@ const systemHttpTs = (parts: ReturnType<typeof systemParts>, lock = false): stri
         ...(lock ? ["mount(httpSystemRouter, 'access', LOCK_DOORS, true);"] : []),
         ...(parts.acting ? ["mount(httpSystemRouter, 'access', ACTING_DOORS, true);"] : []),
         ...(parts.fields ? ["mount(httpSystemRouter, 'custom-fields', FIELD_DOORS, false);"] : []),
+        ...(parts.hosts ? ['mountHostLinks(httpSystemRouter);'] : []),
         '',
         'export default httpSystemRouter;',
         '',
@@ -189,6 +196,7 @@ const systemBootTs = (parts: ReturnType<typeof systemParts>): string => {
         ...(parts.roles ? ['ROLES'] : []),
         ...(parts.acting ? ['ACTING'] : []),
         ...(parts.fields ? ['FIELDS'] : []),
+        ...(parts.hosts ? ['HOST_TENANTS', 'HOST_ACCOUNTS'] : []),
     ];
     return [
         "import { role } from '../shared/boot.ts';",
@@ -204,6 +212,7 @@ const systemBootTs = (parts: ReturnType<typeof systemParts>): string => {
         ...(parts.roles ? ["import { ROLES, roleLookup } from './roles.ts';"] : []),
         ...(parts.acting ? ["import { ACTING, actingOpen } from './acting.ts';"] : []),
         ...(parts.fields ? ["import { FIELDS, useDefinitions } from './customFieldDefs.ts';"] : []),
+        ...(parts.hosts ? ["import { HOST_ACCOUNTS, HOST_TENANTS, useHostLinks } from './hostLinks.ts';"] : []),
         '',
         '/** The hooks of the gate, the reads and the store; every isolate that serves doors or writes calls it. */',
         'export const registerSystem = (): void => {',
@@ -212,6 +221,7 @@ const systemBootTs = (parts: ReturnType<typeof systemParts>): string => {
             ? ['    setActingSessionCheck((realSubject, subject) => actingOpen(realSubject, subject));']
             : []),
         ...(parts.fields ? ['    useDefinitions();'] : []),
+        ...(parts.hosts ? ['    useHostLinks();'] : []),
         '};',
         '',
         '/** Boot: the hooks, and in a role that runs feeds the feeds of the read models of these contexts. */',
@@ -235,6 +245,10 @@ export const systemFiles = (model: Model, source: string): Map<string, string> =
     if (parts.roles) files.set(SYSTEM_DIR + 'roles.ts', runtime('roles.ts'));
     if (hasLockDoors(model)) files.set(SYSTEM_DIR + 'accountLock.ts', runtime('accountLock.ts'));
     if (parts.acting) files.set(SYSTEM_DIR + 'acting.ts', runtime('acting.ts'));
+    if (parts.hosts) {
+        files.set(SYSTEM_DIR + 'hostLinks.ts', runtime('hostLinks.ts'));
+        files.set(SYSTEM_DIR + 'linkCodes.ts', runtime('linkCodes.ts'));
+    }
     if (parts.fields) {
         files.set(SYSTEM_DIR + 'customFieldDefs.ts', runtime('customFieldDefs.ts'));
         files.set(SYSTEM_DIR + 'typeRules.ts', runtime('typeRules.ts'));

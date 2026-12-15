@@ -1,0 +1,10 @@
+# 0011-E5: a host without audience and claims.subject, and actors naming no actor of the domain.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - name: chat
+      issuer: https://chat.example.com
+      claims: { actors: roles }
+      admin: 'true'
+      actors: [desk-admin, nobody]

@@ -1,0 +1,19 @@
+# 0011-E4: an issuer with {tenant} twice, and one with {tenant} but no tenant-claim and no discovery.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - name: chat
+      issuer: https://chat.example.com/{tenant}/{tenant}
+      discovery: https://chat.example.com/common/.well-known/openid-configuration
+      tenant-claim: tid
+      organisations: a,b
+      audience: desk-chat
+      claims: { subject: oid }
+      admin: 'true'
+    - name: team
+      issuer: https://team.example.com/{tenant}
+      organisations: a,b
+      audience: desk-team
+      claims: { subject: oid }
+      admin: 'true'

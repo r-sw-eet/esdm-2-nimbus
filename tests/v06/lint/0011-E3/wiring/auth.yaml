@@ -1,0 +1,8 @@
+# 0011-E3: a host name that is not lower-case letters and digits, and two hosts with one name.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - { name: Chat, issuer: https://chat.example.com, audience: desk-chat, claims: { subject: oid }, admin: 'true' }
+    - { name: team, issuer: https://team.example.com, audience: desk-team, claims: { subject: oid }, admin: 'true' }
+    - { name: team, issuer: https://team2.example.com, audience: desk-team, claims: { subject: oid }, admin: 'true' }

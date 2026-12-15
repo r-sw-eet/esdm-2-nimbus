@@ -36,6 +36,8 @@ export interface AuthSettings {
     passkeys?: PasskeySettings | null;
     /** R16-49: `logout`. */
     logout?: LogoutSettings | null;
+    // R17-140: `hosts`, the host platforms beside the own source. // @v06
+    hosts?: HostSettings[]; // @v06
     // @v05 }
 }
 
@@ -57,6 +59,25 @@ export interface LogoutSettings {
 }
 
 // @v05 }
+// @v06 {
+/** R17-140: one host platform of `auth.yaml` `hosts`; its tokens are checked with its own keys and rules. */
+export interface HostSettings {
+    name: string;
+    /** The issuer; `{tenant}` stands for one path segment, the host organisation. */
+    issuer: string;
+    discovery: string;
+    audience: string;
+    tenantClaim: string | null;
+    claims: { subject: string; actors: string | null };
+    /** R17-145: without `claims.factor` a host token never shows a second factor. */
+    factor: FactorRule | null;
+    /** Actors every caller of this host gets. */
+    actors: string[];
+    /** The organisations that may sign in; null: any. */
+    organisations: string[] | null;
+}
+
+// @v06 }
 type Rec = Record<string, unknown>;
 const rec = (v: unknown): Rec => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Rec : {});
 const MODES = ['key', 'issuer', 'issue'] as const;
@@ -113,7 +134,10 @@ export const readAuthSettings = (
     }
     const mode = modes[0];
     const audience = resolve(auth['audience'], 'audience', env);
-    const extra = readV05Auth(auth, mode, env); // @v05
+    // @v05only {
+    // const extra = readV05Auth(auth, mode, env); // @v05
+    // @v05only }
+    const extra = { ...readV05Auth(auth, mode, env), hosts: readHosts(auth, env) }; // @v06
     if (mode === 'issuer') {
         const issuer = resolve(auth['issuer'], 'issuer', env).replace(/\/+$/, '');
         let https = false;
@@ -207,6 +231,97 @@ const readV05Auth = (
     return { factor, passkeys, logout };
 };
 // @v05 }
+// @v06 {
+
+/** A claim path of auth.yaml as 0004 section 2 reads it; `act` is never one. */
+const claimPath = (value: unknown, what: string): string => {
+    const path = String(value ?? '');
+    if (path.split('.').some((s) => !CLAIM_SEGMENT.test(s) || UNSAFE_KEYS.has(s)) || path.split('.')[0] === 'act') {
+        throw new Misconfigured(`auth.yaml: ${what} "${path}" cannot be read`);
+    }
+    return path;
+};
+
+/** A host URL: an absolute HTTPS URL (plain HTTP only with AUTH_ISSUER_INSECURE, R15-63). */
+const hostUrl = (value: unknown, what: string, env: (name: string) => string | undefined): string => {
+    const text = resolve(value, what, env).replace(/\/+$/, '');
+    let https = false;
+    try {
+        https = new URL(text).protocol === 'https:' || env('AUTH_ISSUER_INSECURE') === 'true';
+    } catch { /* not a URL */ }
+    if (!https) throw new Misconfigured(`${what}: "${text}" is not an absolute HTTPS URL`);
+    return text;
+};
+
+/** `organisations`: a list, a comma text, or `${NAME}` whose empty or unset value means no list. */
+const organisationList = (value: unknown, env: (name: string) => string | undefined): string[] | null => {
+    if (value == null) return null;
+    const variable = /^\$\{([A-Z][A-Z0-9_]*)\}$/.exec(String(value));
+    const text = Array.isArray(value)
+        ? value.map(String).join(',')
+        : variable === null
+        ? String(value)
+        : env(variable[1]);
+    const list = (text ?? '').split(',').map((org) => org.trim()).filter((org) => org !== '');
+    return list.length === 0 ? null : list;
+};
+
+/** R17-140: the `hosts` of auth.yaml; a host that cannot be used stops the boot naming it (exit 78). */
+export const readHosts = (auth: Rec, env: (name: string) => string | undefined): HostSettings[] => {
+    const raw = auth['hosts'];
+    if (raw == null) return [];
+    if (!Array.isArray(raw)) throw new Misconfigured('auth.yaml: hosts is not a list');
+    return raw.map((entry, index) => {
+        const host = rec(entry);
+        const name = String(host['name'] ?? '');
+        if (!/^[a-z0-9]+$/.test(name)) throw new Misconfigured(`auth.yaml: hosts[${index}] has no lower-case name`);
+        const issuer = hostUrl(host['issuer'], `host ${name}: issuer`, env);
+        if (issuer.split('{tenant}').length > 2) {
+            throw new Misconfigured(`host ${name}: the issuer holds {tenant} more than once`);
+        }
+        const discovery = host['discovery'] == null
+            ? `${issuer}/.well-known/openid-configuration`
+            : hostUrl(host['discovery'], `host ${name}: discovery`, env);
+        if (issuer.includes('{tenant}') && host['discovery'] == null) {
+            throw new Misconfigured(`host ${name}: an issuer with {tenant} needs discovery`);
+        }
+        const audience = resolve(host['audience'], `host ${name}: audience`, env);
+        if (audience.trim() === '') throw new Misconfigured(`host ${name}: no audience`);
+        const claims = rec(host['claims']);
+        if (claims['subject'] == null) throw new Misconfigured(`host ${name}: no claims.subject`);
+        const tenantClaim = host['tenant-claim'] == null
+            ? null
+            : claimPath(host['tenant-claim'], `host ${name}: tenant-claim`);
+        if (issuer.includes('{tenant}') && tenantClaim === null) {
+            throw new Misconfigured(`host ${name}: an issuer with {tenant} needs tenant-claim`);
+        }
+        let factor: FactorRule | null = null;
+        if (claims['factor'] !== undefined) {
+            const rule = rec(claims['factor']);
+            const keys = Object.keys(rule);
+            if (keys.length !== 1 || (keys[0] !== 'amr' && keys[0] !== 'acr')) {
+                throw new Misconfigured(`host ${name}: claims.factor is {amr: [...]} or {acr: [...]}, one of them`);
+            }
+            factor = { [keys[0]]: textList(rule[keys[0]], `host ${name}: claims.factor.${keys[0]}`) };
+        }
+        const actors = host['actors'] == null ? [] : textList(host['actors'], `host ${name}: actors`);
+        return {
+            name,
+            issuer,
+            discovery,
+            audience,
+            tenantClaim,
+            claims: {
+                subject: claimPath(claims['subject'], `host ${name}: claims.subject`),
+                actors: claims['actors'] == null ? null : claimPath(claims['actors'], `host ${name}: claims.actors`),
+            },
+            factor,
+            actors,
+            organisations: organisationList(host['organisations'], env),
+        };
+    });
+};
+// @v06 }
 
 /** The base URL of this app, the `iss` of its own tokens. */
 export const ownIssuer = (env: (name: string) => string | undefined = (name) => Deno.env.get(name)): string =>

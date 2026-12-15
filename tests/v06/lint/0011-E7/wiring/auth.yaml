@@ -1,0 +1,11 @@
+# 0011-E7: a feed naming no outbound call of 0010.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - name: chat
+      issuer: https://chat.example.com
+      audience: desk-chat
+      claims: { subject: oid }
+      admin: 'true'
+      feed: { system: nowhere, call: post-activity }

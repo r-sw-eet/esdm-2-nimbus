@@ -1,0 +1,74 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: desk
+description: A help desk that also opens as a tab inside a team chat.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: desk-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: tickets
+scope:
+  domain: desk
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: desk-admin
+description: Runs the desk of one company.
+scope:
+  domain: desk
+  boundedContext: tickets
+type: human
+responsibilities:
+  - open tickets
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: ticket
+scope:
+  domain: desk
+  boundedContext: tickets
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+  required: [id, title]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: opened
+scope:
+  domain: desk
+  boundedContext: tickets
+  aggregate: ticket
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    title: { type: string, x-data-class: none }
+  required: [id, title]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: open-ticket
+scope:
+  domain: desk
+  boundedContext: tickets
+  aggregate: ticket
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/actors: desk-admin
+data:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+  required: [id, title]
+publishes: [opened]

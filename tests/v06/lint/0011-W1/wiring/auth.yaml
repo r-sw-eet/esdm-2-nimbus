@@ -1,0 +1,12 @@
+# 0011-W1: a host with a {tenant} issuer and no organisations: any organisation may sign in.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - name: chat
+      issuer: https://chat.example.com/{tenant}/v2.0
+      discovery: https://chat.example.com/common/v2.0/.well-known/openid-configuration
+      tenant-claim: tid
+      audience: desk-chat
+      claims: { subject: oid }
+      admin: '"Admin" in claims.roles'

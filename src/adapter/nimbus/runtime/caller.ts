@@ -21,7 +21,20 @@ export interface Caller {
     /** R16-35: the `amr` and `acr` of the token; absent without a token. Never stored with an event. */
     factor?: TokenFactor;
     // @v05 }
+    // @v06 {
+    /** R17-144: the host platform a host token came from, ids only; absent for every other caller. */
+    host?: HostCaller;
+    // @v06 }
 }
+// @v06 {
+
+/** R17-144: `caller.host`, `{name, organisation, user}`; stored with the events written through a host token. */
+export interface HostCaller {
+    name: string;
+    organisation: string | null;
+    user: string;
+}
+// @v06 }
 
 /** The event metadata of R15-12: ids only, `realSubject` and `system` only when set. */
 export interface CallerMeta {
@@ -29,6 +42,7 @@ export interface CallerMeta {
     tenant: string | null;
     realSubject?: string;
     system?: string;
+    host?: HostCaller; // @v06
 }
 
 export const ANONYMOUS: Caller = Object.freeze({
@@ -53,6 +67,7 @@ export const callerMeta = (caller: Caller): CallerMeta => ({
     tenant: caller.tenant,
     ...(caller.realSubject === null ? {} : { realSubject: caller.realSubject }),
     ...(caller.system === null ? {} : { system: caller.system }),
+    ...(caller.host === undefined ? {} : { host: caller.host }), // @v06
 });
 
 /** The caller of a command a policy or process manager sends: the system, plus who caused the trigger (R15-9). */

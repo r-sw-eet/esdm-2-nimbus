@@ -1,0 +1,10 @@
+# 0011-E6: an admin rule that is no FEEL expression over claims.
+auth:
+  issuer: https://login.example.com
+  audience: desk
+  hosts:
+    - name: chat
+      issuer: https://chat.example.com
+      audience: desk-chat
+      claims: { subject: oid }
+      admin: '"Admin" in'
