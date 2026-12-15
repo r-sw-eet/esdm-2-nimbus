@@ -333,6 +333,8 @@ export interface Run {
     gen: GenSpec | null;
     /** The model of the run's last `generate:` (`custom:` reads it), and the generations so far. */
     genModel: string | null;
+    /** The model of the last `generate:` step, refused or not: `custom:` reads the ledger against it. */
+    customModel: string | null;
     generations: number;
     /** The bytes and content type of each answer so far, by step name (`body-from:`). */
     bodies: Map<string, { bytes: Uint8Array; type: string | null }>;
@@ -350,6 +352,7 @@ export const v06Run = () => ({
     otelDir: null as string | null,
     gen: null as GenSpec | null,
     genModel: null as string | null,
+    customModel: null as string | null,
     generations: 0,
     bodies: new Map<string, { bytes: Uint8Array; type: string | null }>(),
 });
@@ -728,6 +731,7 @@ async function generateStep(run: Run, step: Json): Promise<Step> {
     if (spec.fresh === true) await emptyOutput(gen.stack);
     const out = await spawn(genArgs(gen, model, wiring), gen.repo);
     if (out.code === 0) run.genModel = model;
+    run.customModel = model;
     let build: 'ok' | 'failed' | 'skipped' = 'skipped';
     let output = out.output;
     if (out.code === 0 && spec.build !== false) {
@@ -771,7 +775,7 @@ async function generateStep(run: Run, step: Json): Promise<Step> {
 async function customStep(run: Run, step: Json): Promise<Step> {
     if (run.gen === null) throw new Error('custom: the run did not generate (--skip-gen)');
     const value = resolveStep(run, step.custom);
-    const out = await spawn(customArgs(run.gen, value, run.genModel ?? run.gen.model), run.gen.repo);
+    const out = await spawn(customArgs(run.gen, value, run.customModel ?? run.gen.model), run.gen.repo);
     const verb = Array.isArray(value) ? value[0] : value;
     return {
         endpoint: `CUSTOM ${verb}`,
