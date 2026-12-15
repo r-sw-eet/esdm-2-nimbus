@@ -1,0 +1,17 @@
+apiVersion: schema.esdm.io/notification/v1
+kind: notification
+name: note-written
+description: Tells the owner of a note that it was written, by mail to the sign-in address, and the webhooks.
+scope:
+  domain: notes
+on:
+  boundedContext: notebook
+  aggregate: note
+  event: written
+recipients:
+  - subject: event.owner
+notify-caller: true
+template: note-written.notice.yaml
+channels:
+  mail: { default: on, call: postbox.send-mail }
+  webhook: {}

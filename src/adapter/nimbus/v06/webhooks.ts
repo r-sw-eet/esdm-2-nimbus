@@ -3,7 +3,7 @@
 // worker loop that sends it. The queue (runtime/webhookQueue.ts) and the URL check (runtime/urlCheck.ts) are shared
 // with 0020's webhook channel.
 
-import { deliverableEvents, webhookActors } from '../../../lint/v06/webhooks.ts';
+import { deliverableEvents, deliveredNotifications, webhookActors } from '../../../lint/v06/webhooks.ts';
 import type { Event, Field, Model } from '../../../model/types.ts';
 import { hasSignIn } from '../doorEmitter.ts';
 import type { NimbusEventSourcingDbAdapter, SubscriptionSpec } from '../nimbusAdapter.ts';
@@ -11,23 +11,41 @@ import type { EnvEntry, OpenapiParts, Part05 } from '../parts.ts';
 import { q } from '../quote.ts';
 import { LOCAL_SECRETS_KEY, needsPersonalStore, needsSecretsKey } from '../storeEmitter.ts';
 
+// deno-lint-ignore no-explicit-any
+type Json = Record<string, any>;
+
 export const WEBHOOK_MODEL_PATH = 'src/webhookModel.ts';
 const SYSTEM_MODEL_PATH = 'src/system/systemModel.ts';
 const OPENAPI_PATH = 'openapi.json';
 const OPENAPI_TS_PATH = 'src/openapi.ts';
 
-/** Whether the app has the webhook doors, the queue and the subscription `webhooks`. */
+/** Whether the app has the webhook doors and the queue: deliverable events or notifications (R17-44), and doors. */
 export const usesWebhooks = (model: Model): boolean =>
-    deliverableEvents(model).length > 0 && webhookActors(model) !== null;
+    (deliverableEvents(model).length > 0 || deliveredNotifications(model).length > 0) && webhookActors(model) !== null;
+
+/** R17-44: the deliverable types of the notifications, `notification.<name>`, sorted. */
+export const notificationTypes = (model: Model): string[] =>
+    [...new Set(deliveredNotifications(model).map((name) => `notification.${name}`))].sort();
+
+/** R17-44, decision 139: the `data` of a notification's CloudEvent. */
+export const NOTIFICATION_DATA: Json = {
+    type: 'object',
+    required: ['notification', 'title', 'text', 'link', 'locale', 'recipients'],
+    properties: {
+        notification: { type: 'string' },
+        title: { type: 'string' },
+        text: { type: 'string' },
+        link: { type: ['string', 'null'] },
+        locale: { type: 'string' },
+        recipients: { type: 'array', items: { type: 'string' } },
+    },
+};
 
 /** The data fields the envelope leaves out: personal, secret and custom fields (R17-59). */
 const hiddenFields = (event: Event): string[] =>
     event.data.fields.filter((field) =>
         field.customFields !== null || field.dataClass === 'personal' || field.dataClass === 'secret'
     ).map((field) => field.name);
-
-// deno-lint-ignore no-explicit-any
-type Json = Record<string, any>;
 
 /** A field's JSON Schema without the model's own keywords. */
 const plain = (schema: Json): Json =>
@@ -164,7 +182,7 @@ const TEXT = { type: 'string' };
 const TEXTS = { type: 'array', items: TEXT };
 
 const addOpenapi = (model: Model, doc: OpenapiParts): void => {
-    const types = deliverableTypes(model).map((event) => event.type);
+    const types = [...deliverableTypes(model).map((event) => event.type), ...notificationTypes(model)];
     doc.schemas.WebhookRegistration = {
         type: 'object',
         required: ['url', 'types'],
@@ -236,6 +254,22 @@ const addOpenapi = (model: Model, doc: OpenapiParts): void => {
             },
         };
     }
+    for (const type of notificationTypes(model)) {
+        doc.schemas[envelopeName(type)] = {
+            type: 'object',
+            required: ['specversion', 'id', 'source', 'type', 'subject', 'time', 'datacontenttype', 'data'],
+            properties: {
+                specversion: { type: 'string', const: '1.0' },
+                id: TEXT,
+                source: TEXT,
+                type: { type: 'string', const: type },
+                subject: TEXT,
+                time: { type: 'string', format: 'date-time' },
+                datacontenttype: { type: 'string', const: 'application/json' },
+                data: NOTIFICATION_DATA,
+            },
+        };
+    }
     const tag = { tags: ['webhooks'], security: SECURITY };
     doc.paths['/webhooks'] = {
         post: {
@@ -296,21 +330,31 @@ const HEADERS: Json[] = [
     },
 ];
 
+/** R17-44: a notification's delivery id is its delivery key and the subscription id. */
+const NOTIFICATION_HEADERS: Json[] = HEADERS.map((header) =>
+    header.name === 'Idempotency-Key'
+        ? { ...header, description: 'the delivery id: the delivery key of the notification and the subscription id' }
+        : header
+);
+
+const delivery = (type: string, parameters: Json[]): [string, Json] => [type, {
+    post: {
+        operationId: `deliver-${type}`,
+        parameters,
+        requestBody: {
+            required: true,
+            content: { 'application/cloudevents+json': { schema: ref(envelopeName(type)) } },
+        },
+        responses: { '2XX': { description: 'delivered; any other answer fails the attempt' } },
+    },
+}];
+
 /** R17-66: the top-level `webhooks` object, one POST per deliverable type with the envelope and the three headers. */
 export const webhooksObject = (model: Model): Json =>
-    Object.fromEntries(
-        deliverableTypes(model).map((event) => [event.type, {
-            post: {
-                operationId: `deliver-${event.type}`,
-                parameters: HEADERS,
-                requestBody: {
-                    required: true,
-                    content: { 'application/cloudevents+json': { schema: ref(envelopeName(event.type)) } },
-                },
-                responses: { '2XX': { description: 'delivered; any other answer fails the attempt' } },
-            },
-        }]),
-    );
+    Object.fromEntries([
+        ...deliverableTypes(model).map((event) => delivery(event.type, HEADERS)),
+        ...notificationTypes(model).map((type) => delivery(type, NOTIFICATION_HEADERS)),
+    ]);
 
 /** Adds the `webhooks` object after `components`, in `openapi.json` and in the same bytes of `src/openapi.ts`. */
 const withWebhooksObject = (model: Model, files: ReadonlyMap<string, string>): [string, string][] => {
@@ -385,30 +429,32 @@ export const webhooksPart: Part05 = {
     bootLines: () => ({
         imports: [
             "import './webhookModel.ts';",
-            "import { checkSecretsKey } from './eventstore/secrets.ts';",
+            "import { checkSecretsKey as checkWebhookKey } from './eventstore/secrets.ts';",
             "import { prepareWebhooks } from './eventstore/webhookQueue.ts';",
         ],
         lines: [
             '// R17-51, R17-54: the webhook tables in PostgreSQL (exit 78 without it), the key that seals their secrets.',
             "await atBoot('webhooks', prepareWebhooks);",
-            "await atBoot('webhook secrets', () => checkSecretsKey(true));",
+            "await atBoot('webhook secrets', () => checkWebhookKey(true));",
         ],
     }),
     healthLines: () => ({
         imports: ["import { webhookHealth } from './eventstore/webhookQueue.ts';"],
         status: ["webhooks: await within(webhookHealth).catch(() => 'ERROR'),"],
     }),
-    subscriptions: (model): SubscriptionSpec[] => [{
-        id: 'webhooks',
-        kind: 'part',
-        item: 'webhooks',
-        start: 'end',
-        subject: '/',
-        types: deliverableTypes(model).map((event) => event.type),
-        module: './webhookModel.ts',
-        key: 'webhookFeedKey',
-        handle: 'webhookFeed',
-    }],
+    // A model whose deliverable types are notifications alone has no event to feed (R17-44).
+    subscriptions: (model): SubscriptionSpec[] =>
+        deliverableTypes(model).length === 0 ? [] : [{
+            id: 'webhooks',
+            kind: 'part',
+            item: 'webhooks',
+            start: 'end',
+            subject: '/',
+            types: deliverableTypes(model).map((event) => event.type),
+            module: './webhookModel.ts',
+            key: 'webhookFeedKey',
+            handle: 'webhookFeed',
+        }],
     workerLoops: () => ({
         imports: ["import { startWebhookSender } from './eventstore/webhookQueue.ts';"],
         starts: ['startWebhookSender()'],
@@ -424,7 +470,10 @@ export const webhooksPart: Part05 = {
         lines: ["httpDevRouter.get('/_dev/webhooks', devWebhooks);"],
     }),
     catalog: (model) => ({
-        deliverable: deliverableTypes(model).map((event) => ({ type: event.type, data: envelopeData(event) })),
+        deliverable: [
+            ...deliverableTypes(model).map((event) => ({ type: event.type, data: envelopeData(event) })),
+            ...notificationTypes(model).map((type) => ({ type, data: NOTIFICATION_DATA })),
+        ],
     }),
     openapi: addOpenapi,
     moduleFiles: () => ({ webhooks: MODULE_FILES }),

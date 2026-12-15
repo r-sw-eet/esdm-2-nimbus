@@ -17,6 +17,15 @@ export const deliverableEvents = (model: Model): Event[] => {
     );
 };
 
+/** R17-44: the notifications of the model the domain lists as `notification.<name>`, in list order. */
+export const deliveredNotifications = (model: Model): string[] => {
+    const names = new Set(model.v06.notifications.map((doc) => String(doc['name'] ?? '')));
+    return list(model.annotations[ANNOTATION.delivers]).flatMap((entry) => {
+        const [kind, name, ...rest] = entry.split('.');
+        return kind === 'notification' && name !== undefined && rest.length === 0 && names.has(name) ? [name] : [];
+    });
+};
+
 /** The actors of `webhook-actors`; null without the annotation (then the app has no webhook door, R17-50). */
 export const webhookActors = (model: Model): string[] | null => {
     const text = model.annotations[ANNOTATION.webhookActors];
@@ -54,6 +63,15 @@ const findings = (model: Model): Findings => {
             );
         }
         if (actors !== null && model.auth.config == null) {
+            out.errors.push(`0015-E4: ${at}: webhook-actors needs the token config of 0004 (auth.yaml)`);
+        }
+    }
+    if (deliveredNotifications(model).length > 0) {
+        if (actors === null) {
+            out.errors.push(
+                `0015-E4: ${at}: notifications are deliverable, but no webhook-actors opens the webhook doors`,
+            );
+        } else if (deliverableEvents(model).length === 0 && model.auth.config == null) {
             out.errors.push(`0015-E4: ${at}: webhook-actors needs the token config of 0004 (auth.yaml)`);
         }
     }

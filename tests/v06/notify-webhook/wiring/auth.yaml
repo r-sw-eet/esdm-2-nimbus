@@ -1,0 +1,7 @@
+# Own sign-in (0004 section 10): the sign-in name is an e-mail address (0017), so the mail channel needs no query.
+auth:
+  issue:
+    privateKey: ${AUTH_PRIVATE_KEY}
+    accessMinutes: 15
+    refreshDays: 30
+  audience: notes
