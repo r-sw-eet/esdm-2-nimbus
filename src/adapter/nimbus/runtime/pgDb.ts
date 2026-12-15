@@ -480,6 +480,34 @@ const FUNCTIONS = [
         END `,
     },
 ];
+// @v05 {
+type SqlFunction = { name: string; head: string; body: string };
+
+/** A function of 0.4 under a new name with its body edited; a 0.4 process keeps calling the old one. */
+const derived = (from: readonly SqlFunction[], name: string, to: string, edits: [string, string][]): SqlFunction => {
+    const base = from.find((f) => f.name === name)!;
+    const body = edits.reduce((text, [old, now]) => {
+        if (!text.includes(old)) throw new Error(`${name} has no ${old}`);
+        return text.replaceAll(old, now);
+    }, base.body);
+    return { name: to, head: base.head, body };
+};
+
+// R16-22: 0.5 writes the key id of each new lookup row and `encrypt` secret.
+FUNCTIONS.push(
+    derived(FUNCTIONS, 'eventstore_append_v2', 'eventstore_append_v3', [
+        [
+            'personal_lookup (scope, hash, subject, event_id)',
+            'personal_lookup (scope, hash, subject, event_id, key_id)',
+        ],
+        ["ids[(r->>'event')::INTEGER + 1]::TEXT);", "ids[(r->>'event')::INTEGER + 1]::TEXT, r->>'keyId');"],
+        ['personal_secret_v1(r)', 'personal_secret_v2(r)'],
+    ]),
+    derived(FUNCTIONS, 'eventstore_append_batch_v2', 'eventstore_append_batch_v3', [
+        ['eventstore_append_v2(item, lock_key)', 'eventstore_append_v3(item, lock_key)'],
+    ]),
+);
+// @v05 }
 
 type Catalog = {
     present: boolean;
@@ -866,6 +894,51 @@ const PERSONAL_FUNCTIONS = [
         END `,
     },
 ];
+// @v05 {
+PERSONAL_FUNCTIONS.push(
+    {
+        name: 'personal_secret_v2',
+        head: '(r JSONB) RETURNS VOID',
+        body: `
+        BEGIN
+            INSERT INTO secrets (key, kind, value, nonce, changed_at, key_id)
+            VALUES (r->>'key', r->>'kind', r->>'value', r->>'nonce', now(), r->>'keyId')
+            ON CONFLICT (key) DO UPDATE
+                SET kind = EXCLUDED.kind, value = EXCLUDED.value, nonce = EXCLUDED.nonce, changed_at = EXCLUDED.changed_at,
+                    key_id = EXCLUDED.key_id;
+        END `,
+    },
+    derived(PERSONAL_FUNCTIONS, 'outbox_open_v1', 'outbox_open_v2', [
+        [
+            'personal_lookup (scope, hash, subject, event_id)',
+            'personal_lookup (scope, hash, subject, event_id, key_id)',
+        ],
+        ["r->>'subject', item->>'id');", "r->>'subject', item->>'id', r->>'keyId');"],
+    ]),
+    derived(PERSONAL_FUNCTIONS, 'outbox_complete_v1', 'outbox_complete_v2', [
+        ['personal_secret_v1(r)', 'personal_secret_v2(r)'],
+    ]),
+);
+
+/** R16-22: the key id columns and the lookup index by key, on tables of 0.4 too. */
+const keyIdStatements = async (): Promise<string[]> => {
+    const [have] = await read((sql) =>
+        sql`SELECT
+            (SELECT count(*)::int FROM pg_attribute WHERE attname = 'key_id' AND NOT attisdropped
+                AND attrelid = to_regclass(quote_ident(current_schema()) || '.secrets')) AS secrets,
+            (SELECT count(*)::int FROM pg_attribute WHERE attname = 'key_id' AND NOT attisdropped
+                AND attrelid = to_regclass(quote_ident(current_schema()) || '.personal_lookup')) AS lookups,
+            to_regclass(quote_ident(current_schema()) || '.personal_lookup_key') IS NOT NULL AS indexed`
+    );
+    return [
+        ...(have.secrets === 0 ? ['ALTER TABLE secrets ADD COLUMN IF NOT EXISTS key_id TEXT'] : []),
+        ...(have.lookups === 0 ? ['ALTER TABLE personal_lookup ADD COLUMN IF NOT EXISTS key_id TEXT'] : []),
+        ...(have.indexed
+            ? []
+            : ['CREATE INDEX IF NOT EXISTS personal_lookup_key ON personal_lookup (scope, key_id, hash)']),
+    ];
+};
+// @v05 }
 
 const PERSONAL_TABLES = [
     `CREATE TABLE IF NOT EXISTS personal_events (
@@ -963,6 +1036,7 @@ export const ensurePersonalSchema = async (withOutbox: boolean): Promise<void> =
     if (tables.some((t) => !have.tables.includes(t))) statements.push(...PERSONAL_TABLES);
     if (!have.tables.includes('personal_newest')) statements.push(NEWEST_BACKFILL);
     if (withOutbox && !have.tables.includes('outbox')) statements.push(OUTBOX_TABLE);
+    statements.push(...await keyIdStatements()); // @v05
     for (const { name, head, body } of PERSONAL_FUNCTIONS) {
         if (have.functions[name] === body) continue;
         statements.push(`CREATE OR REPLACE FUNCTION ${name}${head} AS $$${body}$$ LANGUAGE plpgsql`);

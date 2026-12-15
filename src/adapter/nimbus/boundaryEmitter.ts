@@ -2,6 +2,7 @@ import type { FeelNode } from '../../feel/parser.ts';
 import type { BoundaryPlan } from '../../model/boundaryPlan.ts';
 import { compilePredicate } from './feelTs.ts';
 import { q } from './quote.ts';
+import { v05On } from './parts.ts';
 import { lookupKind } from './storeEmitter.ts';
 
 /** Emission of dynamic consistency boundaries (proposal 0007) for the Nimbus targets. */
@@ -316,7 +317,9 @@ export const esdbBoundaryStore = (personal = false): string =>
     `import { InvalidInputException } from '@nimbus-cqrs/core';
 ${
         personal
-            ? `import { joinData, lookedUp, lookupHash, lookupScope, rowsOfEvents } from '../eventstore/personalStore.ts';
+            ? `import { joinData, lookedUp, ${
+                v05On() ? 'lookupHashes' : 'lookupHash'
+            }, lookupScope, rowsOfEvents } from '../eventstore/personalStore.ts';
 import {
     head,
     isEventQlQueryTrue,
@@ -342,7 +345,7 @@ const literal = (value: unknown): string => {
     }
     throw new InvalidInputException('A boundary key is a text, a number or a boolean', { errorCode: 'UNSAFE_KEY' });
 };
-${personal ? ESDB_PERSONAL : ESDB_PLAIN}${CHECKED}`;
+${personal ? (v05On() ? esdbPersonalRing() : ESDB_PERSONAL) : ESDB_PLAIN}${CHECKED}`;
 
 const ESDB_PLAIN = `
 const selector = (instances: Instance[]): string =>
@@ -495,8 +498,108 @@ export const guard = async (instances: Instance[], judge: (stored: Item[]) => vo
 };
 `;
 
+// The resolve step of 0.5: a value is looked up under every hash the key ring gives (R16-23).
+const ESDB_RESOLVE =
+    `const resolve = async (clauses: Clause[]): Promise<{ resolved: Resolved[]; checks: LookupCheck[] }> => {
+    const hashes = await Promise.all(clauses.map((clause) =>
+        Promise.all(
+            Object.entries(clause.personal ?? {}).map(async ([field, { value, kind }]) => ({
+                scope: lookupScope(clause.type, field),
+                hash: await lookupHash(value, kind),
+            })),
+        )
+    ));
+    const found = await lookedUp(hashes.flat());
+    const seen = (h: { scope: string; hash: string }) => found.get(h.scope + ' ' + h.hash) ?? [];
+    const checks = [...new Map(hashes.flat().map((h) => [h.scope + ' ' + h.hash, { ...h, seen: seen(h) }])).values()];
+    const resolved = clauses.map((clause, i) => ({
+        type: clause.type,
+        data: clause.data,
+        outbox: hashes[i].length === 0 ? null : hashes[i].map(seen).reduce((a, b) => a.filter((id) => b.includes(id))),
+    }));`;
+
+const ESDB_RESOLVE_RING =
+    `const resolve = async (clauses: Clause[]): Promise<{ resolved: Resolved[]; checks: LookupCheck[] }> => {
+    // Per clause and personal field, every (scope, hash) pair the key ring gives for the value.
+    const hashes = await Promise.all(clauses.map((clause) =>
+        Promise.all(
+            Object.entries(clause.personal ?? {}).map(async ([field, { value, kind }]) =>
+                (await lookupHashes(value, kind)).map((hash) => ({ scope: lookupScope(clause.type, field), hash }))
+            ),
+        )
+    ));
+    const pairs = hashes.flat(2);
+    const found = await lookedUp(pairs);
+    const seen = (h: { scope: string; hash: string }) => found.get(h.scope + ' ' + h.hash) ?? [];
+    const seenAny = (field: { scope: string; hash: string }[]) => [...new Set(field.flatMap(seen))];
+    const checks = [...new Map(pairs.map((h) => [h.scope + ' ' + h.hash, { ...h, seen: seen(h) }])).values()];
+    const resolved = clauses.map((clause, i) => ({
+        type: clause.type,
+        data: clause.data,
+        outbox: hashes[i].length === 0
+            ? null
+            : hashes[i].map(seenAny).reduce((a, b) => a.filter((id) => b.includes(id))),
+    }));`;
+
+const esdbPersonalRing = (): string => {
+    if (!ESDB_PERSONAL.includes(ESDB_RESOLVE)) {
+        throw new Error('the EventSourcingDB boundary store has no resolve step');
+    }
+    return ESDB_PERSONAL.replace(ESDB_RESOLVE, ESDB_RESOLVE_RING);
+};
+
+// PostgreSQL in 0.5: a personal clause becomes one clause per combination of the hashes the key ring gives (R16-23).
+const PG_HASHED = `/** A personal value goes to the store as its keyed hash in \`personal_lookup\` (R15-59). */
+const hashed = async (clause: Clause): Promise<StoreClause> => {
+    const personal = Object.entries(clause.personal ?? {});
+    if (personal.length === 0) return { type: clause.type, data: clause.data };
+    const hashes = await Promise.all(
+        personal.map(async ([field, { value, kind }]) => [field, await lookupHash(value, kind)] as const),
+    );
+    return { type: clause.type, data: clause.data, personal: Object.fromEntries(hashes) };
+};`;
+
+const PG_HASHED_RING =
+    `/** A personal value matches a row under any hash the key ring gives (R15-59, R16-23): one clause per choice. */
+const hashed = async (clause: Clause): Promise<StoreClause[]> => {
+    const personal = Object.entries(clause.personal ?? {});
+    if (personal.length === 0) return [{ type: clause.type, data: clause.data }];
+    const options = await Promise.all(
+        personal.map(async ([field, { value, kind }]) =>
+            (await lookupHashes(value, kind)).map((hash) => [field, hash] as const)
+        ),
+    );
+    const choices = options.reduce<(readonly [string, string])[][]>(
+        (all, pairs) => all.flatMap((picked) => pairs.map((pair) => [...picked, pair])),
+        [[]],
+    );
+    return choices.map((picked) => ({ type: clause.type, data: clause.data, personal: Object.fromEntries(picked) }));
+};`;
+
+const PG_GUARD = `    const clauses = await Promise.all(
+        [...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values()]
+            .map(hashed),
+    );`;
+
+const PG_GUARD_RING = `    const clauses = (await Promise.all(
+        [...new Map(instances.flatMap((i) => i.clauses).map((clause) => [JSON.stringify(clause), clause])).values()]
+            .map(hashed),
+    )).flat();`;
+
+const postgresPersonalRing = (): string => {
+    const text = postgresStore(true);
+    for (const part of [PG_HASHED, PG_GUARD, 'import { joinData, lookupHash, rowsOfEvents }']) {
+        if (!text.includes(part)) throw new Error('the PostgreSQL boundary store has changed: ' + part.slice(0, 40));
+    }
+    return text.replace(PG_HASHED, PG_HASHED_RING).replace(PG_GUARD, PG_GUARD_RING)
+        .replace('import { joinData, lookupHash, rowsOfEvents }', 'import { joinData, lookupHashes, rowsOfEvents }');
+};
+
 /** PostgreSQL: read without the append lock, then append in one statement on unchanged instances (0007 section 5). */
 export const postgresBoundaryStore = (personal = false): string =>
+    personal && v05On() ? postgresPersonalRing() : postgresStore(personal);
+
+const postgresStore = (personal: boolean): string =>
     personal
         ? `import { joinData, lookupHash, rowsOfEvents } from '../eventstore/personalStore.ts';
 import {

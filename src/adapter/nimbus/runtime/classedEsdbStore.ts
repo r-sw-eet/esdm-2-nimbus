@@ -30,6 +30,7 @@ import {
     verifyPersonalChains,
     type Write,
 } from './personalStore.ts';
+import { FORGET_TYPES, replayForgets } from './personalStore.ts'; // @v05
 import { Misconfigured } from '../shared/errors.ts';
 
 export * from './raw.ts';
@@ -108,7 +109,10 @@ const openOutbox = async (id: string, write: Write, preconditions: Precondition[
     const until = performance.now() + WRITE_DEADLINE_MS;
     for (let wait = 10;; wait = Math.min(wait * 2, 250)) {
         try {
-            await pg((sql) => sql`SELECT outbox_open_v1(${jsonb(sql, item)}::jsonb)::text`);
+            // @v04 {
+            // await pg((sql) => sql`SELECT outbox_open_v1(${jsonb(sql, item)}::jsonb)::text`);
+            // @v04 }
+            await pg((sql) => sql`SELECT outbox_open_v2(${jsonb(sql, item)}::jsonb)::text`); // @v05
             return;
         } catch (error) {
             if ((error as { code?: unknown }).code === CONFLICT) {
@@ -123,7 +127,12 @@ const openOutbox = async (id: string, write: Write, preconditions: Precondition[
     }
 };
 
-const complete = (id: string) => pg((sql) => sql`SELECT outbox_complete_v1(${id})::text`);
+// @v04 {
+// const complete = (id: string) => pg((sql) => sql`SELECT outbox_complete_v1(${id})::text`);
+// @v04 }
+// @v05 {
+const complete = (id: string) => pg((sql) => sql`SELECT outbox_complete_v2(${id})::text`);
+// @v05 }
 const abandon = (id: string) => pg((sql) => sql`SELECT outbox_abandon_v1(${id})::text`);
 
 /** Whether the event store holds the events of this outbox row: they carry its id. */
@@ -215,10 +224,24 @@ export async function* load(subject: string): AsyncGenerator<StoreEvent, void, v
     }
 }
 
+// @v05 {
+/** R16-26: the subjects of the model's forget events, by one EventQL query by type. */
+const forgetSubjects = async (): Promise<string[]> => {
+    if (FORGET_TYPES.length === 0) return [];
+    const types = FORGET_TYPES.map((type) => 'e.type == "' + type + '"').join(' OR ');
+    const subjects: string[] = [];
+    for await (const row of raw.query(`FROM e IN events WHERE ${types} PROJECT INTO e`)) {
+        subjects.push(String(row.subject));
+    }
+    return subjects;
+};
+
+// @v05 }
 /** Once at boot: the tables of 0003 in PostgreSQL, the forgotten ids erased before ready, then the relay. */
 export const prepare = async (): Promise<void> => {
     await raw.prepare();
     await preparePersonal(true);
+    await replayForgets(await forgetSubjects()); // @v05
     startRelay();
     startRetention();
 };

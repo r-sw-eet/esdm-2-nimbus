@@ -16,6 +16,8 @@ import {
     stopRetention,
     verifyPersonalChains,
 } from './personalStore.ts';
+import { FORGET_TYPES, replayForgets } from './personalStore.ts'; // @v05
+import { jsonb, read } from './db.ts'; // @v05
 
 export * from './raw.ts';
 // What the rest of the app reads of 0003 through the store (1001: one module talks to the stores).
@@ -53,10 +55,23 @@ export async function* load(subject: string): AsyncGenerator<StoreEvent, void, v
     }
 }
 
+// @v05 {
+/** R16-26: the ids the model's forget events name, by one query on `eventstore` by type. */
+const forgetSubjects = async (): Promise<string[]> => {
+    if (FORGET_TYPES.length === 0) return [];
+    const rows = await read((sql) =>
+        sql`SELECT DISTINCT aggregate_id FROM eventstore
+            WHERE event IN (SELECT jsonb_array_elements_text(${jsonb(sql, [...FORGET_TYPES])}::jsonb))`
+    );
+    return rows.map((row) => String(row.aggregate_id));
+};
+
+// @v05 }
 /** Once at boot: the event store's schema, then the tables of 0003; the forgotten ids are erased before ready. */
 export const prepare = async (): Promise<void> => {
     await raw.prepare();
     await preparePersonal(false);
+    await replayForgets(await forgetSubjects()); // @v05
     startRetention();
 };
 

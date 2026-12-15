@@ -16,6 +16,8 @@ import {
 import { appends, ensurePersonalSchema, jsonb, read, type Sql, verifyPersonalChains, WRITE_DEADLINE_MS } from './db.ts';
 import { feedIndex } from '../shared/customFields.ts';
 import { checkSecretsKey, keyedHash, matches, open, type PlainSecret, seal, type SealedSecret } from './secrets.ts';
+import { currentKeyId, LEGACY, mac, ring, ringHashes } from './secrets.ts'; // @v05
+import { Misconfigured } from '../shared/errors.ts'; // @v05
 
 export type { Classes };
 export { verifyPersonalChains };
@@ -47,6 +49,13 @@ export const lookupValue = (value: unknown, kind: LookupKind): string => {
 
 /** The keyed hash of a value in `personal_lookup` (R15-59): never the value. */
 export const lookupHash = (value: unknown, kind: LookupKind): Promise<string> => keyedHash(lookupValue(value, kind));
+// @v05 {
+
+/** Every hash a stored row of the value may hold while the ring has several keys or 0.4 rows are left (R16-23). */
+export const lookupHashes = async (value: unknown, kind: LookupKind): Promise<string[]> => [
+    ...new Set((await ringHashes(lookupValue(value, kind))).map((pair) => pair.hash)),
+];
+// @v05 }
 
 /** The scope of a looked-up field: the event type and the field. */
 export const lookupScope = (type: string, field: string): string => type + '/' + field;
@@ -66,8 +75,14 @@ export type PersonalRow = {
     data: Record<string, unknown>;
 };
 export type Erasure = { subject: string; tables: string[] };
-/** One row of `personal_lookup`: erased with the chain of `subject`. */
-export type LookupRow = { event: number; scope: string; hash: string; subject: string };
+// @v04 {
+// /** One row of `personal_lookup`: erased with the chain of `subject`. */
+// export type LookupRow = { event: number; scope: string; hash: string; subject: string };
+// @v04 }
+// @v05 {
+/** One row of `personal_lookup`: erased with the chain of `subject`; `keyId` names the ring key of its hash. */
+export type LookupRow = { event: number; scope: string; hash: string; subject: string; keyId?: string };
+// @v05 }
 type PlainLookup = Omit<LookupRow, 'hash'> & { value: unknown; kind: LookupKind };
 
 /** One write after the split: the events as the event store keeps them, and what goes beside them. */
@@ -227,7 +242,14 @@ export const prepareWrite = async (events: readonly Event[]): Promise<Write> => 
     const lookups = await Promise.all(
         found.map(async ({ value, kind, ...row }) => ({ ...row, hash: await lookupHash(value, kind) })),
     );
-    return { ...parted, lookups, secrets: await Promise.all(plain.map(seal)), erase, subjects };
+    // @v04 {
+    // return { ...parted, lookups, secrets: await Promise.all(plain.map(seal)), erase, subjects };
+    // @v04 }
+    // @v05 {
+    const keyId = lookups.length === 0 ? undefined : await currentKeyId();
+    const keyed = lookups.map((row) => ({ ...row, keyId }));
+    return { ...parted, lookups: keyed, secrets: await Promise.all(plain.map(seal)), erase, subjects };
+    // @v05 }
 };
 
 /** Whether a write stores anything beside its events. */
@@ -358,7 +380,14 @@ export const lookedUp = async (wanted: readonly { scope: string; hash: string }[
 // ---- secrets (0003 section 5) ----
 
 const sealedOf = async (key: string): Promise<SealedSecret | null> => {
-    const [row] = await read((sql) => sql`SELECT key, kind, value, nonce FROM secrets WHERE key = ${key}`);
+    // @v04 {
+    // const [row] = await read((sql) => sql`SELECT key, kind, value, nonce FROM secrets WHERE key = ${key}`);
+    // @v04 }
+    // @v05 {
+    const [row] = await read((sql) =>
+        sql`SELECT key, kind, value, nonce, key_id AS "keyId" FROM secrets WHERE key = ${key}`
+    );
+    // @v05 }
     return row === undefined ? null : row as SealedSecret;
 };
 
@@ -392,6 +421,13 @@ export const setPassword = async (account: string, password: string): Promise<vo
     await write((sql) => sql`SELECT personal_secret_v1(${jsonb(sql, sealed)}::jsonb)`);
 };
 
+// @v05 {
+/** Writes a sealed secret in place, with its key id; no event is written (an `encrypt` secret outside a command). */
+export const storeSecret = async (sealed: SealedSecret): Promise<void> => {
+    await write((sql) => sql`SELECT personal_secret_v2(${jsonb(sql, sealed)}::jsonb)`);
+};
+
+// @v05 }
 // ---- erasure (R15-33, R15-41, R15-43) ----
 
 const write = <T>(query: (sql: Sql) => PromiseLike<T>): Promise<T> => appends().call(query, WRITE_DEADLINE_MS);
@@ -478,6 +514,105 @@ export const eraseForgotten = async (): Promise<number> => {
     return rows.length;
 };
 
+// @v05 {
+/** Erases ids as a forget does (R15-33): chains, newest rows, secrets, lookups, custom fields, then outside the tables. */
+export const eraseSubjects = async (subjects: readonly string[]): Promise<void> => {
+    if (subjects.length === 0) return;
+    const tables = [...new Set(Object.values(CUSTOM_TABLES).flat())];
+    await write((sql) =>
+        sql`SELECT personal_forget_v1(s, ${jsonb(sql, tables)}::jsonb)::text
+            FROM jsonb_array_elements_text(${jsonb(sql, [...subjects])}::jsonb) s`
+    );
+    await forgetOutside(subjects);
+};
+
+/** The id a store subject names: its last part (`/customer/cu-1` is `cu-1`). */
+export const subjectId = idOf;
+
+/** R16-26: the ids the event store's forget events name and `forgotten` does not list yet are erased; no event. */
+export const replayForgets = async (storeSubjects: readonly string[]): Promise<string[]> => {
+    const ids = [...new Set(storeSubjects.map(idOf).filter((id) => id !== ''))].sort();
+    if (ids.length === 0) return [];
+    const known = await read((sql) =>
+        sql`SELECT subject FROM forgotten
+            WHERE subject IN (SELECT jsonb_array_elements_text(${jsonb(sql, ids)}::jsonb))`
+    );
+    const listed = new Set(known.map((row) => String(row.subject)));
+    const fresh = ids.filter((id) => !listed.has(id));
+    await eraseSubjects(fresh);
+    return fresh;
+};
+
+/** The event types of the model's forget commands (R16-26). */
+export const FORGET_TYPES: readonly string[] = Object.entries(CLASSES)
+    .filter(([, marks]) => (marks as EventClasses).forget).map(([type]) => type).sort();
+
+/** Rows per key id that are not under the given key (null: every row), in `secrets` (kind `encrypt`) and lookups. */
+export const rowsByKeyId = async (
+    except: string | null = null,
+): Promise<{ secrets: Record<string, number>; personal_lookup: Record<string, number> }> => {
+    const rows = await read((sql) =>
+        sql`SELECT 'secrets' AS t, key_id, count(*)::int AS n FROM secrets
+                WHERE kind = 'encrypt' AND (${except}::text IS NULL OR key_id IS DISTINCT FROM ${except}) GROUP BY key_id
+            UNION ALL
+            SELECT 'personal_lookup', key_id, count(*)::int FROM personal_lookup
+                WHERE ${except}::text IS NULL OR key_id IS DISTINCT FROM ${except} GROUP BY key_id`
+    );
+    const out = { secrets: {} as Record<string, number>, personal_lookup: {} as Record<string, number> };
+    for (const row of rows) {
+        const table = row.t === 'secrets' ? out.secrets : out.personal_lookup;
+        table[row.key_id === null ? LEGACY : String(row.key_id)] = Number(row.n);
+    }
+    return out;
+};
+
+/** The rows of both tables per key id, summed (decision 1 after the scenarios). */
+export const summed = (byTable: Record<string, Record<string, number>>): Record<string, number> => {
+    const sum: Record<string, number> = {};
+    for (const table of Object.values(byTable)) {
+        for (const [id, n] of Object.entries(table)) sum[id] = (sum[id] ?? 0) + n;
+    }
+    return Object.fromEntries(Object.entries(sum).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+};
+
+/** The 0.4 text of a lookup row, from the personal row of its event and subject; null when that row is gone. */
+export const lookupText = (scope: string, data: unknown): string | null => {
+    const cut = scope.lastIndexOf('/');
+    const [type, field] = [scope.slice(0, cut), scope.slice(cut + 1)];
+    if (!isObject(data) || data[field] === undefined) return null;
+    const kind = (CLASSES[type] as EventClasses | undefined)?.lookup?.[field] ?? 'text';
+    return lookupValue(data[field], kind);
+};
+
+/** R16-24, before ready: every key id of the rows is in the ring, and the ring opens the rows of the 0.4 format. */
+export const checkKeyRing = async (): Promise<void> => {
+    const counts = summed(await rowsByKeyId());
+    if (Object.keys(counts).length === 0) return;
+    const { keys } = await ring();
+    for (const [id, n] of Object.entries(counts)) {
+        if (id !== LEGACY && !keys.some((key) => key.id === id)) {
+            throw new Misconfigured(`no key of the ring has the key id ${id} (${n} rows)`);
+        }
+    }
+    const refused = new Misconfigured('no key of the ring opens the rows of the 0.4 format');
+    const [sealed] = await read((sql) =>
+        sql`SELECT key, kind, value, nonce FROM secrets WHERE kind = 'encrypt' AND key_id IS NULL ORDER BY key LIMIT 1`
+    );
+    if (sealed !== undefined && await open({ ...sealed, keyId: null } as SealedSecret).then(() => false, () => true)) {
+        throw refused;
+    }
+    const [lookup] = await read((sql) =>
+        sql`SELECT l.scope, l.hash, p.data FROM personal_lookup l
+            JOIN personal_events p ON p.subject = l.subject AND p.event_id = l.event_id
+            WHERE l.key_id IS NULL ORDER BY l.id LIMIT 1`
+    );
+    const text = lookup === undefined ? null : lookupText(String(lookup.scope), lookup.data);
+    if (text === null) return;
+    for (const key of keys) if (await mac(key.legacyLookup, text) === lookup.hash) return;
+    throw refused;
+};
+
+// @v05 }
 /** A model with an `encrypt` secret does not start without SECRETS_KEY (R15-34): checked before any store is asked. */
 export const checkKey = (): void => checkSecretsKey(NEEDS_SECRETS_KEY);
 
@@ -485,5 +620,6 @@ export const checkKey = (): void => checkSecretsKey(NEEDS_SECRETS_KEY);
 export const preparePersonal = async (withOutbox: boolean): Promise<void> => {
     checkKey();
     await ensurePersonalSchema(withOutbox);
+    await checkKeyRing(); // @v05
     await eraseForgotten();
 };

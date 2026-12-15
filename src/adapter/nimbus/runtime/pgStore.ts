@@ -163,7 +163,10 @@ const appendBatch = async (batch: QueuedAppend[]): Promise<void> => {
         const [row] = await appends().call(
             (sql) =>
                 sql`
-            SELECT eventstore_append_batch_v2(
+// @v04 {
+//             SELECT eventstore_append_batch_v2(
+// @v04 }
+            SELECT eventstore_append_batch_v3( // @v05
                 ${jsonb(sql, batch.map(appendItem))}::jsonb,
                 ${APPEND_LOCK}::bigint
             ) AS results
