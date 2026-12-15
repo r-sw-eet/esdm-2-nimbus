@@ -43,6 +43,13 @@ export const append = async (events: Event[], preconditions: Precondition[] = []
     session.events.push(...events);
 };
 
+/** The events earlier rows of a mode `all` file decided, as a boundary reads stored ones (R17-136). */
+export const decidedItems = (): { type: string; data: Record<string, unknown> }[] => {
+    const session = sessions.getStore();
+    if (session === undefined || !session.dry) return [];
+    return session.events.map((event) => ({ type: event.type, data: (event.data ?? {}) as Record<string, unknown> }));
+};
+
 /** A decided event as a stored one of either store, so the handler reads it like any other. */
 const pending = (event: Event, index: number, playhead: number): StoreEvent => {
     const [, aggregate = '', ...rest] = event.subject.split('/');

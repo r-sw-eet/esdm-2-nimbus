@@ -21,6 +21,9 @@ import { needsPersonalStore } from '../storeEmitter.ts';
 const ROWS_PATH = 'src/eventstore/importRows.ts';
 const STORE_PATH = 'src/eventstore/importStore.ts';
 const DECIDE_PATH = 'src/write/decide.ts';
+const BOUNDARY_STORE_PATH = 'src/write/boundaryStore.ts';
+const BOUNDARY_IMPORT = "import { type Bound, check, type Instance, type Item, plan, refuse } from './boundaries.ts';";
+const BOUNDARY_CHECK = 'check(instance, stored, events, allowed[instance.boundary])';
 
 /** Whether the model has an import door (R17-130). */
 export const usesImports = (model: Model): boolean => importedCommands(model).length > 0;
@@ -109,10 +112,23 @@ const openapi = (model: Model, doc: OpenapiParts): void => {
 const throughImportStore = (_model: Model, files: ReadonlyMap<string, string>): [string, string][] => {
     const decide = files.get(DECIDE_PATH);
     if (decide === undefined) return [];
-    return [[
+    const changed: [string, string][] = [[
         DECIDE_PATH,
         decide.replace("} from '../eventstore/store.ts';", "} from '../eventstore/importStore.ts';"),
     ]];
+    const boundaries = files.get(BOUNDARY_STORE_PATH);
+    if (boundaries !== undefined) changed.push([BOUNDARY_STORE_PATH, decidedInBoundaries(boundaries)]);
+    return changed;
+};
+
+/** A boundary in mode `all` sees the rows decided before it in the same file as stored (R17-136). */
+const decidedInBoundaries = (text: string): string => {
+    if (!text.includes(BOUNDARY_IMPORT) || !text.includes(BOUNDARY_CHECK)) {
+        throw new Error('the boundary store has changed: the import cannot add the decided rows to its check');
+    }
+    return text
+        .replace(BOUNDARY_IMPORT, `${BOUNDARY_IMPORT}\nimport { decidedItems } from '../eventstore/importStore.ts';`)
+        .replace(BOUNDARY_CHECK, 'check(instance, [...stored, ...decidedItems()], events, allowed[instance.boundary])');
 };
 
 const README = `## Imports

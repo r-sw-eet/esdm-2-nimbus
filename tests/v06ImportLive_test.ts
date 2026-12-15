@@ -50,15 +50,51 @@ const MODEL = (await Deno.readTextFile(FIXTURE + 'model/stock.esdm.yaml')).repla
     '    esdm-extensions.io/import: each, all\n    esdm-extensions.io/import-key: code\n',
 ) + RENAME;
 
+const boundary = (name: string, field: string) =>
+    `---
+apiVersion: schema.esdm.io/core/v1
+kind: dynamic-consistency-boundary
+name: ${name}
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+scope:
+  domain: stock
+  boundedContext: store
+identifiedBy:
+  - name: ${field}
+    source: command-payload
+    field: ${field}
+consults:
+  - boundedContext: store
+    aggregate: item
+    event: added
+    criteria: event.${field} = ${field}
+invariants:
+  - name: one-item
+    rule: count(events) <= 1
+`;
+// No import key, so two rows with one code reach the boundary instead of the key check; one code and one e-mail each.
+const BOUNDED = (await Deno.readTextFile(FIXTURE + 'model/stock.esdm.yaml'))
+    .replaceAll(
+        '    name: { type: string, x-data-class: none }\n',
+        '    name: { type: string, x-data-class: none }\n    email: { type: string, x-data-class: personal }\n',
+    )
+    .replace(
+        /(    name: \{ type: string, x-data-class: none, metadata: [^\n]*\n)/,
+        '$1    email: { type: string, x-data-class: personal }\n',
+    ) + boundary('one-item-per-code', 'code') + boundary('one-item-per-email', 'email');
+const SECRETS_KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
+
 const key = await signer('EdDSA');
 const ann = await key.sign(claims({ sub: 'u-ann', tenant: 't-1', roles: ['clerk'], aud: 'stock-test' }));
 
-const generated = async (target: TargetName): Promise<Map<string, string>> => {
+const generated = async (target: TargetName, model: string): Promise<Map<string, string>> => {
     const dir = await Deno.makeTempDir({ prefix: 'esdm-v06-import-' });
     try {
         await Deno.mkdir(`${dir}/model`);
         await Deno.mkdir(`${dir}/wiring`);
-        await Deno.writeTextFile(`${dir}/model/stock.esdm.yaml`, MODEL);
+        await Deno.writeTextFile(`${dir}/model/stock.esdm.yaml`, model);
         await Deno.writeTextFile(`${dir}/wiring/auth.yaml`, AUTH);
         const out = await generateApp(dir, target === 'nimbus-esdb' ? 'nimbus-eventsourcingdb' : 'nimbus-postgres');
         assertEquals(out.code, 0, out.log.join('\n'));
@@ -76,10 +112,15 @@ const dropPg = async (url: string): Promise<void> => {
 };
 
 /** One app per target; on EventSourcingDB with a PostgreSQL of its own for `import_rows`. */
-const importLive = (name: string, test: (app: App) => Promise<void>, targets: TargetName[] = BOTH): void => {
+const importLive = (
+    name: string,
+    test: (app: App) => Promise<void>,
+    targets: TargetName[] = BOTH,
+    model = MODEL,
+): void => {
     for (const target of targets) {
         Deno.test(`${target}: ${name}`, async () => {
-            const files = await generated(target);
+            const files = await generated(target, model);
             const own = target === 'nimbus-esdb' ? await freshDatabase() : null;
             try {
                 await withApp(target, {
@@ -206,4 +247,35 @@ importLive(
             await api.stop();
         }
     },
+);
+
+// blueprint-test: R17-136.all-sees-earlier-rows
+importLive(
+    'mode all refuses a file whose rows clash on a boundary among themselves, plain or personal; nothing is stored',
+    async (app) => {
+        const api = await serve(app, {}, 'all');
+        try {
+            const files = [
+                'Nr,Name,email\nC-1,One,one@example.test\nC-1,Two,two@example.test\n',
+                'Nr,Name,email\nC-2,One,same@example.test\nC-3,Two,same@example.test\n',
+            ];
+            for (const [n, file] of files.entries()) {
+                const refused = await importCsv(api.url, 'add-item', `k-bound-${n}`, file, 'all');
+                assertEquals(refused.status, 400, refused.text);
+                assertEquals(refused.body.details.errorCode, 'IMPORT_REFUSED');
+                assertEquals(statuses(refused, (b) => (b.details as Record<string, unknown>).report), [
+                    'passed',
+                    'refused',
+                ]);
+            }
+            assertEquals(await eventsOf(api.url, 'added'), [], 'mode all stored a row');
+            const each = await importCsv(api.url, 'add-item', 'k-bound-each', files[1], 'each');
+            assertEquals(statuses(each, (b) => b), ['stored', 'refused']);
+            assertEquals((await eventsOf(api.url, 'added')).length, 1);
+        } finally {
+            await api.stop();
+        }
+    },
+    BOTH,
+    BOUNDED,
 );
