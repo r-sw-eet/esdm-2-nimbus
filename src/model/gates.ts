@@ -5,6 +5,7 @@ import { flagFindings } from '../lint/flagRules.ts';
 import { stateMachineFindings } from '../lint/stateMachineRules.ts';
 import { uploadFindings } from '../lint/uploadRules.ts';
 import { v05Findings } from '../lint/v05Rules.ts';
+import { v06Findings } from '../lint/v06Rules.ts';
 import { allowanceFindings } from './allowances.ts';
 import { aggregateInvariants, eventFindings, guardFindings } from './aggregateRules.ts';
 import { boundCommandErrors, planBoundary } from './boundaryPlan.ts';
@@ -59,6 +60,8 @@ export const gateFindings = (model: Model): Findings => {
         flagFindings(model),
         // R16-4: the lints of the 0.5 drafts.
         v05Findings(model),
+        // R17-1: the lints of the 0.6 drafts, each in its lane's module under src/lint/v06/.
+        v06Findings(model),
     ];
 
     return {

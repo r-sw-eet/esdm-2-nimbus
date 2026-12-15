@@ -11,7 +11,26 @@ import { compilePredicate, FEEL_PATH, feelImport } from './feelTs.ts';
 import { q } from './quote.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
 import { CUSTOM_DEFS_PATH, customProperty, systemParts } from './systemEmitter.ts';
-import { activeParts, partList } from './parts.ts';
+import { activeParts, type DoorMapping, partList } from './parts.ts';
+
+/** R17-101: the request mapping of a command's HTTP door, from the first part that gives one. */
+const requestMappingOf = (model: Model | null, command: Command): DoorMapping | null =>
+    model === null ? null : activeParts().map((part) => part.requestMapping?.(model, command) ?? null)
+        .find((m) => m !== null) ?? null;
+
+/** R17-102: the answer mapping of a query's HTTP door, from the first part that gives one. */
+const rowMappingOf = (model: Model | null, query: Query): DoorMapping | null =>
+    model === null ? null : activeParts().map((part) => part.rowMapping?.(model, query) ?? null)
+        .find((m) => m !== null) ?? null;
+
+/** The import lines of the mappings a door module calls. */
+const mappingImports = (path: string, mappings: (DoorMapping | null)[]): string[] => {
+    const byModule = new Map<string, Set<string>>();
+    for (const m of mappings) if (m !== null) byModule.set(m.from, (byModule.get(m.from) ?? new Set()).add(m.name));
+    return [...byModule].map(([from, names]) =>
+        'import { ' + [...names].sort().join(', ') + " } from '" + relImport(path, from) + "';"
+    );
+};
 
 export const GATE_PATH = 'src/shared/gate.ts';
 export const CALLER_PATH = 'src/shared/caller.ts';
@@ -354,7 +373,12 @@ export function emitCommandHttp(
                 '    const sniffedFiles = sniffed(' + (customFiles ? 'uploads' : upper + '_UPLOADS') + ', files);',
             );
         } else {
-            lines.push('    const body = await commandBody(c);');
+            const mapping = requestMappingOf(model, command);
+            lines.push(
+                mapping === null
+                    ? '    const body = await commandBody(c);'
+                    : '    const body = ' + mapping.name + '(c, await commandBody(c));',
+            );
             // R15-1: the body, then the flag gate, then the gate (token, actors, acting-as, confirmed), then the fields.
             lines.push(...flagLine(command.name, command.door, ', body'), ...gateLine);
         }
@@ -416,6 +440,12 @@ export function emitCommandHttp(
     }
     lines.push('export default httpCommandRouter;');
 
+    lines.unshift(
+        ...mappingImports(
+            path,
+            aggregate.commands.filter((c) => c.uploadFields().length === 0).map((c) => requestMappingOf(model, c)),
+        ),
+    );
     project.add(path, adapter.file(lines));
 }
 
@@ -507,12 +537,16 @@ export function emitQueryHttp(
         lines.push('');
         lines.push("    const result = await getRouter('queryRouter').route(query);");
         lines.push('');
-        lines.push('    return c.json(result);');
+        const mapping = rowMappingOf(model, query);
+        lines.push(
+            mapping === null ? '    return c.json(result);' : '    return c.json(' + mapping.name + '(c, result));',
+        );
         lines.push('});');
         lines.push('');
     }
     lines.push('export default httpQueryRouter;');
 
+    lines.unshift(...mappingImports(path, queries.map(([query]) => rowMappingOf(model, query))));
     project.add(path, adapter.file(lines));
 }
 

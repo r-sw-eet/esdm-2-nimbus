@@ -3,6 +3,8 @@
 
 import postgres from 'postgres';
 import { Misconfigured } from './errors.ts';
+import { touchDirectory } from './notifyHooks.ts'; // @v06
+import { count as countMetric } from './telemetry.ts'; // @v06
 
 type Sql = ReturnType<typeof postgres>;
 
@@ -171,6 +173,7 @@ export const reserveAccount = async (
         INSERT INTO sign_in_accounts (name, account, tenant, actors, confirmed_at, created_at)
         VALUES (${foldName(name)}, ${account.account}, ${account.tenant}, ${s.json(account.actors)}, NULL, now())
         ON CONFLICT DO NOTHING RETURNING account`;
+    if (rows.length === 1) touchDirectory(account.account, account.tenant, account.actors); // @v06
     if (rows.length === 1) return 'reserved';
     return (await s`SELECT 1 FROM sign_in_accounts WHERE account = ${account.account}`).length > 0 ? 'account' : 'name';
 };
@@ -400,6 +403,7 @@ export const attempt = async (keys: string[]): Promise<number> => {
             const wait = count < SIGN_IN_MAX_FAILURES
                 ? null
                 : Math.min(SIGN_IN_WAIT_MS * 2 ** (count - SIGN_IN_MAX_FAILURES), maxWait(key));
+            if (wait !== null) countMetric('esdm_sign_in_wait_total', { key: key.split(':')[0] }); // @v06
             await tx`
                 UPDATE sign_in_failures SET
                     count = ${count},

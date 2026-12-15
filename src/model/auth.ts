@@ -83,7 +83,10 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
     const auth = rec(raw['auth']);
     const at = (code: string, message: string) => errors.push(`${code}: ${AUTH_FILE}: ${message}`);
     for (const key of Object.keys(raw).filter((k) => k !== 'auth')) at('0004-E5', `the key "${key}" is not auth`);
-    for (const key of Object.keys(auth).filter((k) => ![...MODES, 'audience', 'claims', 'logout'].includes(k))) {
+    // `hosts`: the host platforms of the 0011 amendment (R17-1); its lint is 0011-E3 to E7 of src/lint/v06/hostAuth.ts.
+    for (
+        const key of Object.keys(auth).filter((k) => ![...MODES, 'audience', 'claims', 'logout', 'hosts'].includes(k))
+    ) {
         at('0004-E5', `auth has the unknown key "${key}"`);
     }
     const modes = MODES.filter((m) => auth[m] != null);
@@ -155,6 +158,7 @@ export const readAuth = (raw: Rec): Findings & { config: AuthConfig | null } => 
             ...present('factor', rec(auth['claims'])['factor']),
             ...present('passkeys', mode === 'issue' ? issue['passkeys'] : undefined),
             ...present('logout', auth['logout']),
+            ...(auth['hosts'] == null ? {} : { hosts: Array.isArray(auth['hosts']) ? auth['hosts'].map(rec) : [] }),
         },
     };
 };

@@ -26,6 +26,7 @@ import {
     tooManyAttempts,
 } from './errors.ts';
 import { describe } from './failure.ts';
+import { count } from './telemetry.ts'; // @v06
 import { bearer, clientAddress, keySource, privateAnswer, setOwnTokenCheck } from './gate.ts';
 import { callerOfToken } from './gate.ts'; // @v05
 import * as store from './signInStore.ts';
@@ -142,6 +143,7 @@ const mailKeys = (name: string, address: string | null): string[] => [
 export const registered = async (reservation: Reservation | null): Promise<void> => {
     if (reservation === null) return;
     if (!await store.mailAllowed(mailKeys(reservation.name, reservation.address))) {
+        count('esdm_mail_suppressed_total', { purpose: 'confirm' }); // @v06
         getLogger().warn({ category: 'SignIn', message: `mail limit: no confirm token for ${reservation.account}` });
         return;
     }
@@ -273,6 +275,7 @@ const busyAnswer = async <T>(c: Context, work: () => Promise<T>): Promise<T> => 
         return await work();
     } catch (error) {
         const after = (error as { details?: { errorCode?: unknown; retryAfter?: unknown } }).details;
+        if (after?.errorCode === 'BUSY') count('esdm_hash_busy_total'); // @v06
         if (after?.errorCode === 'BUSY') c.header('Retry-After', String(after.retryAfter));
         throw error;
     }
@@ -340,12 +343,15 @@ export const signInRouter = (): Hono => {
         if (left > 0) {
             const seconds = Math.ceil(left / 1000);
             c.header('Retry-After', String(seconds));
+            count('esdm_sign_in_total', { outcome: 'slowed' }); // @v06
+            count('esdm_rate_limited_total', { door: 'auth/sign-in', code: 'TOO_MANY_ATTEMPTS' }); // @v06
             throw tooManyAttempts(seconds);
         }
         const account = await store.accountByName(name);
         const hash = account === null ? null : await passwordHash(account.account);
         // R15-22: an unknown name costs one Argon2id run too, and answers the same body.
         const passed = await busyAnswer(c, () => argonVerifyOrDummy(password.normalize('NFC'), hash));
+        if (!passed || account!.locked) count('esdm_sign_in_total', { outcome: 'failed' }); // @v06
         if (!passed || account!.locked) throw signInFailed();
         // @v05 {
         // R16-39: with TOTP on the right password gives its try back, but clears no count, and asks for the code.
@@ -355,6 +361,7 @@ export const signInRouter = (): Hono => {
         }
         // @v05 }
         await store.succeeded(nameKey, addressKey);
+        count('esdm_sign_in_total', { outcome: 'ok' }); // @v06
         return c.json(await newSession(account!));
     });
 
@@ -369,6 +376,7 @@ export const signInRouter = (): Hono => {
         );
         if (rotated === 'reused' || rotated === 'unknown') {
             if (rotated === 'reused') {
+                count('esdm_refresh_reuse_total'); // @v06
                 getLogger().warn({ category: 'Auth', message: 'a used refresh token came again; its family ends' });
             }
             throw tokenInvalid();
@@ -557,6 +565,7 @@ const newRecoveryCodes = async (account: string): Promise<string[]> => {
 
 /** R16-39: the right password of an account with TOTP on: a single-use challenge for the second step. */
 const factorChallenge = async (account: string): Promise<Exception> => {
+    count('esdm_sign_in_total', { outcome: 'factor_required' }); // @v06
     const challenge = randomToken();
     await store.storeToken(
         await store.tokenHash(challenge),

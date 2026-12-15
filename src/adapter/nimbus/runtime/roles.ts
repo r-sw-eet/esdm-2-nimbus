@@ -3,6 +3,7 @@
 
 import type { Caller } from '../shared/caller.ts';
 import { forbidden, nameTaken, notFound, roleAboveGrantor, subjectNotPristine } from '../shared/errors.ts';
+import { touchDirectory } from '../shared/notifyHooks.ts'; // @v06
 import { BodyCheck, decideAndWrite, readRow, type SystemContext, type SystemDoor } from './systemCore.ts';
 import { SYSTEM } from './systemModel.ts';
 
@@ -160,13 +161,23 @@ export const ROLE_DOORS: readonly SystemDoor[] = [
         const subject = check.text('subject');
         check.done();
         const tenant = tenantOf('grant-role', caller);
-        return decideAndWrite(ROLES, tenant, 'grant-role', caller, correlation, (state) => {
+        // @v05only {
+        // return decideAndWrite(ROLES, tenant, 'grant-role', caller, correlation, (state) => {
+        // @v05only }
+        const granted = decideAndWrite(ROLES, tenant, 'grant-role', caller, correlation, (state) => { // @v06
             withinGrantor(roleIn(state, id!).doors, caller, state);
             return {
                 events: [{ name: 'role-granted', data: { tenant, roleId: id!, subject: subject! } }],
                 result: { id },
             };
         });
+        // @v06 {
+        // R17-26: a stored grant notes its subject in the notification directory.
+        return granted.then((answer) => {
+            touchDirectory(subject!, tenant, []);
+            return answer;
+        });
+        // @v06 }
     }),
     door('revoke-role', (body, caller, correlation) => {
         const check = new BodyCheck(body);

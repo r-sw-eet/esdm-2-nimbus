@@ -8,6 +8,7 @@ import { clockNow } from './clock.ts';
 import { type DoorMarks, setChallengeCheck, setRateCheck } from './doorChecks.ts';
 import { clientAddress } from './gate.ts';
 import { askMain, handleMain } from './mainIsolate.ts';
+import { count } from './telemetry.ts'; // @v06
 import { challengeCheck, checkChallengeSettings } from './challenge.ts';
 import {
     anyChallenge,
@@ -183,6 +184,7 @@ export const rateCheck = async (c: Context, door: DoorMarks, caller: Caller): Pr
     // R16-12: the door and the key kinds, never a key value.
     getLogger().info({ category: 'RateLimit', message: `${name}: rate limited, key ${limit.key.join(', ')}` });
     c.header('Retry-After', String(answer.retryAfter));
+    count('esdm_rate_limited_total', { door: name, code: 'RATE_LIMITED' }); // @v06
     throw rateLimited(name, answer.retryAfter);
 };
 

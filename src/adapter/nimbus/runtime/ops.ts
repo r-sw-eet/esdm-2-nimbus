@@ -9,6 +9,7 @@ import { close as closeEventStore, connect, verify } from './eventstore/store.ts
 import { initMongoDB } from './mongodb.ts';
 import { PROCESS_MANAGERS, SUBSCRIPTION_IDS } from './names.ts';
 import { OPS_VERBS } from './opsVerbs.ts'; // @v05
+import { OPS_TARGETS } from './opsVerbs.ts'; // @v06
 import { classify, isMisconfigured } from './shared/failure.ts';
 import { healthReport } from './shared/health.ts';
 import { HEARTBEAT_STALE_MS, heartbeatFile } from './shared/heartbeat.ts';
@@ -55,12 +56,30 @@ const alive = async (): Promise<never> => {
     return answer(fresh ? 0 : 1, { alive: fresh, beat });
 };
 
+// @v06 {
+/** R17-63: a target of a 0.6 part by its prefix (`webhook:<id>`), with the id after the colon; null for any other. */
+const partTarget = (id: string): { prefix: string; id: string } | null => {
+    const colon = id.indexOf(':');
+    const prefix = colon < 0 ? '' : id.slice(0, colon);
+    return Object.hasOwn(OPS_TARGETS, prefix) ? { prefix, id: id.slice(colon + 1) } : null;
+};
+
+/** The entries `ops status` lists per prefix of the 0.6 parts. */
+const targetStatus = async (): Promise<Record<string, unknown>> =>
+    Object.fromEntries(
+        await Promise.all(Object.entries(OPS_TARGETS).map(async ([prefix, target]) => [prefix, await target.status()])),
+    );
+
+// @v06 }
 const opsStatus = async (rest: string[]): Promise<never> => {
     if (rest.length === 1 && rest[0] === '--alive') return await alive();
     if (rest.length !== 0) return usage();
     const report = await healthReport(SUBSCRIPTION_IDS, PROCESS_MANAGERS, null);
     const ok = Object.values(report.status).every((status) => status === 'OK');
-    return answer(ok ? 0 : 1, report);
+    // @v05only {
+    // return answer(ok ? 0 : 1, report);
+    // @v05only }
+    return answer(ok ? 0 : 1, { ...report, ...await targetStatus() }); // @v06
 };
 
 const knownSubscription = (id: string): void => {
@@ -72,6 +91,13 @@ const knownSubscription = (id: string): void => {
 const opsRetry = async (rest: string[]): Promise<never> => {
     if (rest.length !== 1) return usage();
     const [id] = rest;
+    // @v06 {
+    const target = partTarget(id);
+    if (target !== null) {
+        const done = await OPS_TARGETS[target.prefix].retry(target.id);
+        return answer(done.code, done.body);
+    }
+    // @v06 }
     knownSubscription(id);
     const done = await retry(id);
     if (!done.ok) return refuse(1, done.code, done.message);
@@ -81,6 +107,13 @@ const opsRetry = async (rest: string[]): Promise<never> => {
 const opsSkip = async (rest: string[]): Promise<never> => {
     if (rest.length !== 2) return usage();
     const [id, eventId] = rest;
+    // @v06 {
+    const target = partTarget(id);
+    if (target !== null) {
+        const done = await OPS_TARGETS[target.prefix].skip(target.id, eventId);
+        return answer(done.code, done.body);
+    }
+    // @v06 }
     knownSubscription(id);
     const done = await skip(id, eventId);
     if (!done.ok) return refuse(1, done.code, done.message);

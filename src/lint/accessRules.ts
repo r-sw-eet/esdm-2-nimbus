@@ -97,7 +97,15 @@ export const accessFindings = (model: Model): Findings => {
             }
             const called = door.kind === 'command' &&
                 routes.some((r) => r.command === door.command && r.actor !== null && actors.includes(r.actor));
-            for (const actor of actors.filter((a) => model.actor(a)?.type === 'system' && !called)) {
+            // R17-1: a scheduled actor calls its `runs` command and its `runs-over` query itself (0013).
+            const scheduledFor = (actor: string): boolean => {
+                const marks = model.actor(actor)?.annotations ?? {};
+                return marks[ANNOTATION.schedule] !== undefined &&
+                    (marks[door.kind === 'command' ? ANNOTATION.runs : ANNOTATION.runsOver] ?? '').trim() === name;
+            };
+            for (
+                const actor of actors.filter((a) => model.actor(a)?.type === 'system' && !called && !scheduledFor(a))
+            ) {
                 fail('E1', at, `"${actor}" is a system actor and no inbound route calls this door as it`);
             }
         }

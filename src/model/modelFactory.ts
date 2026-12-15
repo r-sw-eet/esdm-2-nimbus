@@ -1,6 +1,7 @@
 import { hasFeelPrefix, withoutFeelPrefix } from '../feel/feel.ts';
 import { placementFindings05 } from '../lint/v05Placement.ts';
-import type { RawDocument } from './documentLoader.ts';
+import { placementFindings06 } from '../lint/v06Placement.ts';
+import { type RawDocument, sourceOf } from './documentLoader.ts';
 import { FIELD_TYPES_API, FIELD_TYPES_KIND, parseFieldTypes, resolveFieldType } from './fieldTypes.ts';
 import { ANNOTATION, ANONYMOUS_ACTOR, flag, names, UPLOAD_STORES, type UploadStore } from './marks.ts';
 import {
@@ -123,6 +124,23 @@ const ANNOTATIONS: Record<string, string[]> = {
     'needs-factor': ['command', 'query'],
     'audit': ['aggregate'],
     'audit-access': ['aggregate'],
+    // 0.6 drafts (R17-1, R17-139): known here, checked by the lint modules of src/lint/v06/.
+    'schedule': ['actor'],
+    'runs': ['actor'],
+    'runs-over': ['actor'],
+    'delivers': ['domain', 'event'],
+    'webhook-actors': ['domain'],
+    'stream-actors': ['domain'],
+    'stream-access': ['domain'],
+    'export': ['query'],
+    'export-pdf': ['query'],
+    'export-max': ['query'],
+    'import': ['command'],
+    'import-key': ['command'],
+    'personal-export': ['domain'],
+    'personal-export-access': ['domain'],
+    'custom': ['command', 'policy'],
+    'custom-errors': ['command'],
     'audit-personal': ['aggregate'],
     'audit-callers': ['domain'],
     'audit-callers-access': ['domain'],
@@ -154,7 +172,17 @@ export interface ModelOptions {
     reactions?: unknown;
     /** 0002 flags: `env` (default) or `url`. */
     flags?: unknown;
+    /** 1006 (R17-78): `off` (default) or `signals`. */
+    telemetry?: unknown;
+    /** 1007 (R17-172): `true` emits the MCP server; default false. */
+    mcp?: unknown;
 }
+
+/** The kinds of the 0.6 drafts the model reads as written (lane P06); their parts resolve them. */
+const KINDS_06 = ['notification', 'versions'];
+
+/** 0020: a `*.notice.yaml` is a template beside the model, no model document (R17-1, the 0002-W2 amendment). */
+const NOTICE_FILE = /\.notice\.ya?ml$/;
 
 /**
  * Turns raw ESDM documents into a resolved {@linkcode Model}: groups by kind,
@@ -184,7 +212,13 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
 
     const byKind = new Map<string, RawDocument[]>();
     const documented = new Set<string>();
+    const notices = new Map<string, RawDocument>();
     for (const document of documents) {
+        const file = sourceOf(document);
+        if (file !== null && NOTICE_FILE.test(file)) {
+            notices.set(file, document);
+            continue;
+        }
         const kind = String(document['kind'] ?? '');
         const { boundedContext, aggregate } = record(document['scope']);
         const identity = JSON.stringify([kind, boundedContext ?? null, aggregate ?? null, document['name']]);
@@ -216,7 +250,8 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
             findings.errors.push(`0002-flags-E4: ${at}: when gates a door or a reaction, and a ${kind} is neither`);
         }
         findings.errors.push(...placementFindings05(kind, at, annotations(document)));
-        if (!COMPILED.includes(kind)) {
+        findings.errors.push(...placementFindings06(kind, at, annotations(document), document));
+        if (!COMPILED.includes(kind) && !KINDS_06.includes(kind)) {
             if (String(document['apiVersion'] ?? '').includes('/state-machine/')) {
                 findings.errors.push(`0001 E10: ${at}: the kind is not state-machine`);
             } else if (!DESCRIPTIVE.includes(kind)) {
@@ -244,6 +279,12 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
     if (flagSource !== 'env' && flagSource !== 'url') {
         findings.errors.push(`core: options.flags: "${flagSource}" is not env or url`);
     }
+    const telemetry = options.telemetry ?? 'off';
+    if (telemetry !== 'off' && telemetry !== 'signals') {
+        findings.errors.push(`core: options.telemetry: "${telemetry}" is not off or signals`);
+    }
+    const mcp = options.mcp ?? false;
+    if (typeof mcp !== 'boolean') findings.errors.push(`core: options.mcp: "${mcp}" is not true or false`);
 
     const contexts = new Map<string, BoundedContext>();
     for (const document of byKind.get('bounded-context') ?? []) {
@@ -382,16 +423,19 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
         }
 
         aggregate.events.push(
-            new Event(
-                name,
-                domainName,
-                aggregate.boundedContext,
-                aggregate.name,
-                aggregate.free
-                    ? Schema.fromRaw(record(document['data']))
-                    : schemaWithIdentity(Schema.fromRaw(record(document['data'])), aggregate.identityField),
-                lifecycle,
-                annotation(document, 'cloudevents.type') ?? `${domainName}.${aggregate.name}.${name}`,
+            Object.assign(
+                new Event(
+                    name,
+                    domainName,
+                    aggregate.boundedContext,
+                    aggregate.name,
+                    aggregate.free
+                        ? Schema.fromRaw(record(document['data']))
+                        : schemaWithIdentity(Schema.fromRaw(record(document['data'])), aggregate.identityField),
+                    lifecycle,
+                    annotation(document, 'cloudevents.type') ?? `${domainName}.${aggregate.name}.${name}`,
+                ),
+                { annotations: annotations(document) },
             ),
         );
     }
@@ -564,7 +608,9 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
     for (const [kind, text] of byKind.entries()) {
         if (kind === 'policy') continue;
         for (const document of text) {
-            if (annotation(document, MAPPING_ANNOTATION) !== null) {
+            // R17-1: a scheduled actor maps its query rows to its command (0013), so the mapping is its own.
+            const scheduled = kind === 'actor' && annotation(document, ANNOTATION.schedule) !== null;
+            if (annotation(document, MAPPING_ANNOTATION) !== null && !scheduled) {
                 findings.errors.push(`0005 E6: ${kind} "${document['name']}": a mapping belongs to a policy only`);
             }
         }
@@ -572,14 +618,17 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
     const policies = (byKind.get('policy') ?? []).map((d) => {
         const name = String(d['name']);
 
-        return new Policy(
-            name,
-            domainName,
-            list(d['handles']).map(eventRef),
-            list(d['emits']).map(commandRef),
-            typeof mappings[name] === 'string' ? mappings[name] : annotation(d, MAPPING_ANNOTATION) ?? '',
-            rules(d, 'constraints'),
-            annotation(d, ANNOTATION.when),
+        return Object.assign(
+            new Policy(
+                name,
+                domainName,
+                list(d['handles']).map(eventRef),
+                list(d['emits']).map(commandRef),
+                typeof mappings[name] === 'string' ? mappings[name] : annotation(d, MAPPING_ANNOTATION) ?? '',
+                rules(d, 'constraints'),
+                annotation(d, ANNOTATION.when),
+            ),
+            { annotations: annotations(d) },
         );
     });
     const features = byKind.get('feature') ?? [];
@@ -707,8 +756,22 @@ export const createModel = (documents: RawDocument[], options: ModelOptions = {}
     model.findings = findings;
     model.annotations = annotations(domainDocument);
     model.actors = (byKind.get('actor') ?? []).map((d) =>
-        new Actor(String(d['name'] ?? ''), String(record(d['scope'])['boundedContext'] ?? ''), String(d['type'] ?? ''))
+        Object.assign(
+            new Actor(
+                String(d['name'] ?? ''),
+                String(record(d['scope'])['boundedContext'] ?? ''),
+                String(d['type'] ?? ''),
+            ),
+            { annotations: annotations(d) },
+        )
     );
+    model.options = { telemetry: telemetry === 'signals' ? 'signals' : 'off', mcp: mcp === true };
+    model.v06 = {
+        ...model.v06,
+        notifications: byKind.get('notification') ?? [],
+        notices,
+        versions: byKind.get('versions') ?? [],
+    };
     model.access = {
         roleAdmins: names(annotation(domainDocument, ANNOTATION.roleAdmins)),
         actingAs: names(annotation(domainDocument, ANNOTATION.actingAs)),

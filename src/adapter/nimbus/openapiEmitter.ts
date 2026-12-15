@@ -382,6 +382,8 @@ export function openapiDocument(adapter: NimbusEventSourcingDbAdapter, model: Mo
     }
 
     if (v05On()) addV05(adapter, model, paths, schemas);
+    // Decision 1 of 0.6: each part writes its own paths, schemas and answers.
+    for (const part of activeParts()) part.openapi?.(model, { paths, schemas });
 
     paths['/openapi.json'] = {
         get: {

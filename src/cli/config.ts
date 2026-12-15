@@ -10,7 +10,7 @@ const isMapping = (value: unknown): value is Config =>
 const KNOWN: Record<string, string[]> = {
     '': ['target', 'model', 'out', 'wiring', 'auth', 'lint', 'options'],
     'lint': ['strict'],
-    'options': ['appName', 'source', 'namespace', 'basePackage', 'rules', 'reactions', 'flags'],
+    'options': ['appName', 'source', 'namespace', 'basePackage', 'rules', 'reactions', 'flags', 'telemetry', 'mcp'],
     'options.rules': ['lang'],
 };
 

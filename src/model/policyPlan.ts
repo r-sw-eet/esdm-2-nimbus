@@ -1,3 +1,4 @@
+import { ANNOTATION } from './marks.ts';
 import { commonScope, FeelError, type FeelNode, type FeelScope, mismatch, schemaType, scopeOf } from '../feel/feel.ts';
 import { checkMapping, parseMapping } from '../feel/mapping.ts';
 import { camel } from '../support/str.ts';
@@ -72,7 +73,8 @@ export const planPolicy = (policy: Policy, model: Model): Findings & { plan: Pol
         }
     }
 
-    if (policy.mapping === '') {
+    // R17-1: a policy with a custom stub (1005) fills the command in its body, so the convention does not apply.
+    if (policy.mapping === '' && policy.annotations[ANNOTATION.custom] === undefined) {
         for (const { aggregate, event } of handles) {
             for (const { command } of emits) {
                 for (const field of command.data) {

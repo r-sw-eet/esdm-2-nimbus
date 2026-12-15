@@ -7,6 +7,7 @@ import * as cursor from './cursor.ts';
 import { Misconfigured, OTHER_STORE } from './errors.ts';
 import { classify, delay, handleOrHalt, readOrHalt, sleep, valueOrHalt } from './failure.ts';
 import * as registry from './registry.ts';
+import { span } from './telemetry.ts'; // @v06
 
 /** Events in flight at once across the keys of one subscription (1002 section 9). */
 export const IN_FLIGHT = 16;
@@ -341,7 +342,10 @@ const follow = async <E extends { id: string; type: string }>(subscription: Subs
                 const handle = async () => {
                     started.set(ticket, { ref, at: Date.now() });
                     try {
-                        await subscription.handle(event);
+                        // @v05only {
+                        // await subscription.handle(event);
+                        // @v05only }
+                        await handleSpan(id, event, () => subscription.handle(event)); // @v06
                     } finally {
                         started.delete(ticket);
                     }
@@ -366,6 +370,31 @@ const follow = async <E extends { id: string; type: string }>(subscription: Subs
     if (broken !== null) throw (broken as { error: unknown }).error;
 };
 
+// @v06 {
+/**
+ * R17-79: one span `subscription.handle` per event a subscription hands to its handler, a child of the trace stored
+ * with the event (`traceparent`), with the outcome `handled` or `failed`.
+ */
+const handleSpan = <E extends { id: string; type: string }>(id: string, event: E, work: () => Promise<void>) => {
+    const parent = (event as { traceparent?: unknown }).traceparent;
+    const attributes = {
+        'messaging.system': 'esdm',
+        'esdm.subscription': id,
+        'esdm.event.type': event.type,
+        'esdm.event.id': event.id,
+    };
+    return span('subscription.handle', 'consumer', attributes, async (open) => {
+        try {
+            await work();
+            open.set({ 'esdm.outcome': 'handled' });
+        } catch (error) {
+            open.set({ 'esdm.outcome': 'failed' });
+            throw error;
+        }
+    }, typeof parent === 'string' ? parent : null);
+};
+
+// @v06 }
 /** Runs one subscription for ever: it follows its feed, and while halted it waits for the repair CLI. */
 export const run = async <E extends { id: string; type: string }>(subscription: Subscription<E>): Promise<never> => {
     for (;;) {

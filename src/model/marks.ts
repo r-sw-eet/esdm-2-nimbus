@@ -30,6 +30,25 @@ export const ANNOTATION = {
     auditPersonal: `${NS}audit-personal`,
     auditCallers: `${NS}audit-callers`,
     auditCallersAccess: `${NS}audit-callers-access`,
+    // 0.6 drafts: parsed by the model, read by their parts (R17-1, R17-139).
+    schedule: `${NS}schedule`,
+    runs: `${NS}runs`,
+    runsOver: `${NS}runs-over`,
+    mapping: `${NS}mapping`,
+    delivers: `${NS}delivers`,
+    webhookActors: `${NS}webhook-actors`,
+    streamActors: `${NS}stream-actors`,
+    streamAccess: `${NS}stream-access`,
+    export: `${NS}export`,
+    exportPdf: `${NS}export-pdf`,
+    exportMax: `${NS}export-max`,
+    column: `${NS}column`,
+    import: `${NS}import`,
+    importKey: `${NS}import-key`,
+    personalExport: `${NS}personal-export`,
+    personalExportAccess: `${NS}personal-export-access`,
+    custom: `${NS}custom`,
+    customErrors: `${NS}custom-errors`,
 } as const;
 
 /** The actor of `actors: [anonymous]`: it matches every caller, with or without a token (0004 amendment of 0.5). */

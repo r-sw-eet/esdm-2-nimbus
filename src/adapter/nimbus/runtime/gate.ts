@@ -17,6 +17,9 @@ import {
 import { afterToken, type RateLimitSpec } from './doorChecks.ts'; // @v05
 import { tokenFactor } from './factor.ts'; // @v05
 import { delay, describe, sleep } from './failure.ts';
+import { sourceOf } from './hostTokens.ts'; // @v06
+import { touchDirectory } from './notifyHooks.ts'; // @v06
+import { count } from './telemetry.ts'; // @v06
 import { AUTH_FILE_DEFAULT, KeySource, mapClaims, readAuthSettings, TokenError } from './token.ts';
 
 /** Who may pass one door; generated per command and query. */
@@ -36,6 +39,10 @@ export interface DoorSpec {
     /** R16-35: the door needs a second factor. */
     factor?: boolean;
     // @v05 }
+    // @v06 {
+    /** R17-177: one more audience a token may carry on this door, such as `<APP_BASE_URL>/mcp`. */
+    audience?: string | null;
+    // @v06 }
 }
 
 /** What the gate needs of the model: every actor of the domain, the actors that may act as another user. */
@@ -143,21 +150,44 @@ export const bearer = (c: Context): string | null => {
     return match === null ? null : match[1];
 };
 
+// @v06 {
+/** R17-84: the label of a refused token by its reason; `ended` is R16-47, `locked` an ended session (R15-80). */
+const refusedLabel = (reason: string): string =>
+    /not-before/.test(reason) ? 'ended' : /session of the token has ended/.test(reason) ? 'locked' : 'invalid';
+
+// @v06 }
 const refuse = (reason: string, kid: string | null): never => {
     // R15-3: the reason and the key id for the log, never the token.
     getLogger().info({ category: 'Auth', message: `token refused: ${reason}`, data: { kid } });
+    count('esdm_token_refused_total', { reason: refusedLabel(reason) }); // @v06
     throw tokenInvalid();
 };
 
+// @v06 {
+/** R17-177: one more audience a token may carry on a door, such as `<APP_BASE_URL>/mcp`. */
+type Aud = string | null;
+
+// @v06 }
 /** The caller a token names, after every token check; null without a token. */
-export const callerOfToken = async (token: string | null): Promise<Caller | null> => {
+// @v05only {
+// export const callerOfToken = async (token: string | null): Promise<Caller | null> => {
+// @v05only }
+export const callerOfToken = async (token: string | null, aud: Aud = null): Promise<Caller | null> => { // @v06
     if (token === null) return null;
+    // @v06 {
+    // R17-141: a token of a host platform has its own source; an own token is checked as in 0.5.
+    const host = sourceOf(token);
+    if (host !== null) return await host.caller(token);
+    // @v06 }
     if (source === null) await preparing?.catch(() => {});
     const keys = source;
     if (keys === null || !keys.ready) return refuse('the keys are not loaded yet', null);
     let payload: Record<string, unknown>;
     try {
-        payload = await keys.verify(token);
+        payload = await keys.verify(token, aud); // @v06
+        // @v05only {
+        // payload = await keys.verify(token);
+        // @v05only }
     } catch (error) {
         if (error instanceof TokenError) return refuse(error.reason, error.kid);
         throw error;
@@ -200,9 +230,20 @@ export const callerOfToken = async (token: string | null): Promise<Caller | null
 /** R15-1 from the token up to the field checks. */
 export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
     const token = bearer(c);
-    const found = await callerOfToken(token);
+    const found = await callerOfToken(token, door.audience ?? null); // @v06
+    // @v05only {
+    // const found = await callerOfToken(token);
+    // @v05only }
     if (found === null) {
-        if (door.actors !== null) throw tokenMissing();
+        // @v06 {
+        if (door.actors !== null) {
+            count('esdm_token_refused_total', { reason: 'missing' });
+            throw tokenMissing();
+        }
+        // @v06 }
+        // @v05only {
+        // if (door.actors !== null) throw tokenMissing();
+        // @v05only }
         await afterToken(c, door, ANONYMOUS); // @v05
         return ANONYMOUS;
     }
@@ -212,10 +253,24 @@ export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
         const roles = caller.tenant === null ? [] : await hooks.roles(caller.subject!, caller.tenant);
         caller = { ...caller, roles: roles.map((r) => r.name) };
         const byActor = caller.actors.some((a) => door.actors!.includes(a));
-        if (!byActor && !roles.some((r) => r.doors.includes(door.path))) throw forbidden(door.name, [...door.actors]);
+        // @v06 {
+        if (!byActor && !roles.some((r) => r.doors.includes(door.path))) {
+            count('esdm_access_refused_total', { door: door.name, code: 'ACCESS_DENIED' });
+            throw forbidden(door.name, [...door.actors]);
+        }
+        // @v06 }
+        // @v05only {
+        // if (!byActor && !roles.some((r) => r.doors.includes(door.path))) throw forbidden(door.name, [...door.actors]);
+        // @v05only }
     }
     if (caller.realSubject !== null && door.refusesActingAs) throw actingAsRefused(door.name);
     if (door.needsConfirmed && !caller.confirmed) throw notConfirmed(door.name);
+    // @v06 {
+    // R17-26: the notification directory notes the caller after the answer, never for an acting token.
+    if (caller.subject !== null && caller.realSubject === null) {
+        touchDirectory(caller.subject, caller.tenant, caller.actors);
+    }
+    // @v06 }
     return caller;
 };
 

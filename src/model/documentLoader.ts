@@ -3,6 +3,13 @@ import { nameFindings } from './nameGate.ts';
 
 export type RawDocument = Record<string, unknown>;
 
+/** The file a loaded document came from, relative to the model folder; a symbol, so no key or JSON shows it. */
+export const SOURCE_FILE: unique symbol = Symbol('esdm source file');
+
+/** The file of a document {@linkcode loadDirectory} read, or null for one a test built. */
+export const sourceOf = (document: RawDocument): string | null =>
+    (document as { [SOURCE_FILE]?: string })[SOURCE_FILE] ?? null;
+
 /** Parses one YAML document; an empty one is an empty mapping, and everything else than a mapping names its file. */
 export const parseMapping = (text: string, file: string): RawDocument => {
     let parsed: unknown;
@@ -49,6 +56,7 @@ export const loadDirectory = async (directory: string): Promise<RawDocument[]> =
             if (Object.keys(document).length === 0) continue;
             // R15-68: names become code, keys and paths; this runs with or without the external lint.
             refused.push(...nameFindings(document, relative));
+            Object.defineProperty(document, SOURCE_FILE, { value: relative, enumerable: false });
             documents.push(document);
         }
     }

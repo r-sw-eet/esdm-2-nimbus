@@ -5,7 +5,7 @@ import { parseRateBurst, parseRateKey, parseRateLimit } from '../../../model/mar
 import type { Door, Model, RateMarks } from '../../../model/types.ts';
 import { planWiring } from '../../../model/wiring.ts';
 import { hasSignIn, hasUploads } from '../doorEmitter.ts';
-import type { Part05 } from '../parts.ts';
+import { type Part05, partList } from '../parts.ts';
 import { q } from '../quote.ts';
 import { hasLockDoors, systemParts } from '../systemEmitter.ts';
 
@@ -104,6 +104,8 @@ export const limitsTs = (model: Model): string => {
         ...(parts.acting ? SYSTEM_DOORS.acting.map((name) => `access/${name}`) : []),
         ...(hasLockDoors(model) ? SYSTEM_DOORS.lock.map((name) => `access/${name}`) : []),
         ...(parts.fields ? SYSTEM_DOORS.fields.map((name) => `custom-fields/${name}`) : []),
+        // 0.6: the doors of the parts the rate settings accept (`webhooks/register`, `exports/start`, ...).
+        ...partList((part) => part.systemDoors?.(model)),
     ];
     for (const path of system) add(path, []);
     for (const route of planWiring(model).plan?.routes ?? []) add(`inbound/${route.name}`, ['inbound: true']);

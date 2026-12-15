@@ -81,11 +81,12 @@ import { RUNTIME as DECIDE_RUNTIME } from './runtimeLists/decide.ts';
 import { RUNTIME as STORES_RUNTIME } from './runtimeLists/stores.ts';
 import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
 import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
-import { activeParts, beginParts, hooked, needsPostgres, partList, v05On } from './parts.ts';
+import { RUNTIME as V06_RUNTIME } from './runtimeLists/v06.ts';
+import { activeParts, beginParts, hooked, needsPostgres, partList, v05On, v06On } from './parts.ts';
 
-/** A runtime module of the app from ./runtime/ (real TypeScript, the same on both targets), its 0.5 hooks on or off. */
+/** A runtime module of the app from ./runtime/ (real TypeScript, the same on both targets), its hooks on or off. */
 export const runtimeFile = (name: string): string =>
-    hooked(Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url)), v05On());
+    hooked(Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url)), v05On(), v06On());
 
 /** The shared runtime modules (1001 M4 to M9, M16) and where each lands in the app. */
 export const SHARED_RUNTIME: readonly [string, string][] = [
@@ -106,6 +107,7 @@ export const SHARED_RUNTIME: readonly [string, string][] = [
     ...STORES_RUNTIME,
     ...READS_RUNTIME,
     ...V05_RUNTIME,
+    ...V06_RUNTIME,
 ];
 
 /** The variable of the password of the PostgreSQL beside EventSourcingDB: never the event store's token. */
@@ -600,6 +602,15 @@ export const legacyCursors: LegacyCursors = {
             ...renames.map((r) => '    { id: ' + q(r.id) + ', from: ' + q(r.from) + ' },'),
             '];',
             ...this.customIndexesTs(model),
+            ...(v06On()
+                ? [
+                    '',
+                    "/** R15-35 with 0.6: the tables of the parts the app's role may also delete from. */",
+                    'export const PG_GRANTS: readonly string[] = [',
+                    ...[...new Set(partList((part) => part.pgGrants?.(model)))].sort().map((t) => '    ' + q(t) + ','),
+                    '];',
+                ]
+                : []),
         ]);
     }
 

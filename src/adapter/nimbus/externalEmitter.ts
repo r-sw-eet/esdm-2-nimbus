@@ -4,7 +4,7 @@ import { commonScope, scopeOf } from '../../feel/feel.ts';
 import type { Model } from '../../model/types.ts';
 import { compileFeel, compilePredicate, feelImport, mappedField, type Scope } from './feelTs.ts';
 import { q } from './quote.ts';
-import { v05On } from './parts.ts';
+import { hooked, v05On, v06On } from './parts.ts';
 import { flagsLiteral, reactionWhen, whenPredicate } from './systemEmitter.ts';
 
 /** Emission of external systems (proposal 0010) for the Nimbus targets. */
@@ -14,7 +14,7 @@ export const EXTERNAL_CALLS_PATH = 'src/external/calls.ts';
 export const EXTERNAL_ROUTES_PATH = 'src/external/routes.ts';
 
 export const externalRuntimeSource = (): string =>
-    Deno.readTextFileSync(new URL('./runtime/external.ts', import.meta.url));
+    hooked(Deno.readTextFileSync(new URL('./runtime/external.ts', import.meta.url)), v05On(), v06On());
 
 /** The function of a call: the name of its capability, with the system in front when two systems share it. */
 const callFn = (plan: WiringPlan, system: string, capability: string): string =>
@@ -38,7 +38,9 @@ export const commentText = (text: string): string =>
 /** A literal part of a template literal: no backslash, backtick or substitution of its own. */
 const templateText = (text: string): string => text.replace(/[\\`]|\$\{/g, (m) => '\\' + m);
 
-const CALL_ROOTS: Scope = (name) => name === 'event' || name === 'command' ? name : undefined;
+// 0.6: `mail` holds the rendered mail of 0014 and 0020, `feed` the host feed values of 0020 (R17-1).
+const CALL_ROOTS: Scope = (name) => ['event', 'command', 'mail', 'feed'].includes(name) ? name : undefined;
+const ROOTS_06 = ['mail', 'feed'];
 
 const bodyValue = (field: CallPlan['body'][number]): string => {
     const raw = field.from === null ? JSON.stringify(field.value) : compileFeel(field.from, CALL_ROOTS);
@@ -56,13 +58,16 @@ const systemBlock = (plan: WiringPlan, system: SystemPlan): string[] => {
         const values = call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`);
         const reads = (root: string) =>
             [...values, path].some((v) => new RegExp(`\\b${root}\\b`).test(v.replace(/'[^']*'/g, '')));
+        const more = ROOTS_06.filter(reads).map((root) => ` ${root}?: Rec;`).join('');
         lines.push(
             '',
             `/** ${commentText(`${system.name} ${call.capability}: ${call.method} ${call.path}`)}. */`,
             `export const ${
                 callFn(plan, system.name, call.capability)
-            } = (input: { event?: Rec; command?: Rec; key?: string }) => {`,
-            ...['event', 'command'].filter(reads).map((root) => `    const ${root} = input.${root} ?? {};`),
+            } = (input: { event?: Rec; command?: Rec;${more} key?: string }) => {`,
+            ...['event', 'command', ...ROOTS_06].filter(reads).map((root) =>
+                `    const ${root} = input.${root} ?? {};`
+            ),
             '    return send(',
             '        {',
             `            system: ${q(system.name)},`,

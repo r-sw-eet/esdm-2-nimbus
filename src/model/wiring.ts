@@ -109,6 +109,15 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
                 wiring.errors.push(`0010 E5: wiring ${relPath} sits outside outbound/ or inbound/`);
                 continue;
             }
+            // 0014: `<name>.mail.yaml` beside the calls is a mail template, read as written (R17-1, 0010-W6 amended).
+            if (parts[0] === 'outbound' && /\.mail\.ya?ml$/.test(entry.name)) {
+                wiring.mailTemplates ??= new Map();
+                wiring.mailTemplates.set(
+                    entry.name,
+                    parseMapping(await Deno.readTextFile(full), `external-systems/${relPath}`),
+                );
+                continue;
+            }
             if (entry.name.split('.').length > 2) {
                 wiring.warnings.push(`0010 W6: wiring ${relPath}: not named <system>.yaml, the file is not read`);
                 continue;
@@ -137,7 +146,8 @@ export const loadWiring = async (modelDir: string, explicit: string | null): Pro
 const KEYS = {
     outbound: ['system', 'description', 'base-url', 'auth', 'calls'],
     auth: ['kind', 'env', 'header'],
-    call: ['description', 'method', 'path', 'params', 'body', 'retry', 'response'],
+    // `template`: the mail template of 0014 (R17-1), its lint is 0014's.
+    call: ['description', 'method', 'path', 'params', 'body', 'retry', 'response', 'template'],
     value: ['type', 'from', 'value'],
     retry: ['times', 'backoff'],
     response: ['log'],
@@ -496,12 +506,23 @@ class Wirer {
     plan(): WiringPlan {
         const { handlers, scopes } = this.handlers();
         const systems: SystemPlan[] = [];
+        const made = madeBy06(this.model);
         for (const [name, doc] of this.model.wiring.outbound) {
             const plan = this.outbound(name, doc, (capability) => {
-                const scope = scopes.get(`${name}/${capability}`);
-                if (scope !== undefined) return scope;
+                const key = `${name}/${capability}`;
+                // R17-1: a call with a mail template reads `mail`, a notification's mail call `mail`, a host feed `feed`.
+                const extra: FeelScope = {
+                    ...(rec(rec(doc['calls'])[capability])['template'] !== undefined || made.mail.has(key)
+                        ? { mail: { is: 'any' } }
+                        : {}),
+                    ...(made.feed.has(key) ? { feed: { is: 'any' } } : {}),
+                };
+                const scope = scopes.get(key);
+                if (scope !== undefined) return { ...scope, ...extra };
+                // 0010-W5 amended: a notification's mail call and a host's feed call are made, by their parts.
+                if (made.mail.has(key) || made.feed.has(key)) return { event: { is: 'any' }, ...extra };
                 this.warn('W5', `outbound/${name}.yaml ${capability}`, 'no event handler makes this call');
-                return { event: { is: 'any' }, command: { is: 'any' } };
+                return { event: { is: 'any' }, command: { is: 'any' }, ...extra };
             });
             if (plan !== null) systems.push(plan);
         }
@@ -526,6 +547,26 @@ class Wirer {
         return { systems, routes, handlers, envNames: [...this.envNames].sort() };
     }
 }
+
+/**
+ * The outbound calls the parts of 0.6 make (R17-1): the mail call of a notification's mail channel
+ * (`channels.mail.call: <system>.<capability>`) and the feed call of a host of auth.yaml (`feed: {system, call}`),
+ * as `<system>/<capability>`.
+ */
+export const madeBy06 = (model: Model): { mail: Set<string>; feed: Set<string> } => {
+    const mail = new Set<string>();
+    for (const notification of model.v06.notifications) {
+        const call = rec(rec(rec(notification['channels'])['mail']))['call'];
+        const [system, capability] = String(call ?? '').split('.', 2);
+        if (typeof call === 'string' && system !== '' && capability !== undefined) mail.add(`${system}/${capability}`);
+    }
+    const feed = new Set<string>();
+    for (const host of model.auth.config?.hosts ?? []) {
+        const { system, call } = rec(host['feed']);
+        if (typeof system === 'string' && typeof call === 'string') feed.add(`${system}/${call}`);
+    }
+    return { mail, feed };
+};
 
 /** The lint of 0010 and the plan the emitter renders; null when the model has no external system at all. */
 export const planWiring = (model: Model): Findings & { plan: WiringPlan | null } => {

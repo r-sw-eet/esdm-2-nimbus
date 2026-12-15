@@ -6,6 +6,7 @@ import type { Caller } from './caller.ts';
 import { type DownloadFile, setDownloadHeaders, setUploadScan, type UploadPart } from './doorChecks.ts';
 import { Misconfigured } from './errors.ts';
 import { fileCsp } from './framing.ts';
+import { count } from './telemetry.ts'; // @v06
 
 /** UPLOAD_SCAN_MS and SCAN_RETRY_AFTER_S of the blueprint constants. */
 export const UPLOAD_SCAN_MS = 30_000;
@@ -219,6 +220,7 @@ export const scanParts = async (
                 message:
                     `an infected upload was refused: field ${part.field}, signature ${verdict.signature}, caller ${who}`,
             });
+            count('esdm_upload_infected_total', { field: part.field }); // @v06
             throw fileInfected(part.field, verdict.signature);
         }
         if (settings.fail === 'closed') {

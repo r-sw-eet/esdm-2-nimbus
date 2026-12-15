@@ -8,6 +8,7 @@ import { removeApp } from './removeApp.ts';
 import { claims, signer } from './v04DoorsKit.ts';
 import { NimbusEventSourcingDbAdapter } from '../src/adapter/nimbus/nimbusAdapter.ts';
 import { NimbusPostgresAdapter } from '../src/adapter/nimbus/nimbusPostgresAdapter.ts';
+import { MODULES_06 } from '../src/adapter/nimbus/modulesJson.ts';
 import { activeParts, hooked, needsPostgres, type Part05, setPartsOverride } from '../src/adapter/nimbus/parts.ts';
 import { runGenerate } from '../src/cli/generate.ts';
 import { loadAuth, loadRateLimits } from '../src/model/auth.ts';
@@ -108,6 +109,8 @@ const asReference = (path: string, text: string | undefined, version: string): s
     if (path !== 'modules.json') return text;
     const json = JSON.parse(text);
     for (const id of MODULES_05) delete json.modules[id];
+    // The modules of 0.6 a 0.5 or 0.4 app lists as unused (R17-2).
+    for (const id of MODULES_06) if (json.modules[id] === false) delete json.modules[id];
     return JSON.stringify({ ...json, generatorVersion: version, blueprint: version }, null, 2) + '\n';
 };
 

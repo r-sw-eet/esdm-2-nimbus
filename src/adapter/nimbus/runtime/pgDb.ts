@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import { Misconfigured } from '../shared/errors.ts';
+import { PG_GRANTS } from '../names.ts'; // @v06
 
 export type Sql = ReturnType<typeof postgres>;
 
@@ -645,6 +646,7 @@ export const migrateSchema = async (appRole: string): Promise<{ owner: string; a
             `DO $$ BEGIN EXECUTE format('GRANT USAGE, CREATE ON SCHEMA %I TO ${appRole}', current_schema()); END $$`,
             `GRANT SELECT, INSERT ON eventstore TO ${appRole}`,
             `REVOKE UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON eventstore FROM ${appRole}`,
+            ...PG_GRANTS.map((table) => `GRANT SELECT, INSERT, UPDATE, DELETE ON ${table} TO ${appRole}`), // @v06
         ].join(';\n')), WRITE_DEADLINE_MS);
     return { owner, appRole };
 };

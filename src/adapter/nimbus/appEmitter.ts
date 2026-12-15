@@ -18,9 +18,10 @@ import { RUNTIME as DECIDE_RUNTIME } from './runtimeLists/decide.ts';
 import { RUNTIME as STORES_RUNTIME } from './runtimeLists/stores.ts';
 import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
 import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
+import { RUNTIME as V06_RUNTIME } from './runtimeLists/v06.ts';
 import { composeWithEnv } from './externalEmitter.ts';
 import { needsSystem } from './systemEmitter.ts';
-import { activeParts, type EnvEntry, type Part05, partLines, partList, v05On } from './parts.ts';
+import { activeParts, type EnvEntry, type OpsTarget, type Part05, partLines, partList, v05On, v06On } from './parts.ts';
 
 // ---- routers + bootstrap ----------------------------------------------
 
@@ -280,6 +281,8 @@ export function catalogTs(adapter: NimbusEventSourcingDbAdapter, model: Model): 
         policies: [...model.policies].map((policy) => policy.name).sort(),
     };
     if (adapter.wiring !== null) catalog['externalSystems'] = externalCatalog(model, adapter.wiring);
+    // 0.6: the catalog entries of the parts (R17-14, R17-47, R17-65, ...), each a top-level key.
+    for (const part of activeParts()) Object.assign(catalog, part.catalog?.(model) ?? {});
     const json = JSON.stringify(catalog, null, 4);
 
     return "// The app's model catalog for the 1003 domain-console contract (GET /_dev/catalog).\n" +
@@ -463,6 +466,18 @@ export function devHttpTs(model: Model | null = null): string {
         model!.boundedContexts.some((c) => c.readModels.some((r) => customFieldsColumn(r) !== null));
     const clock = v05On();
     const limits = activeParts().some((part) => part.moduleNames.includes('rateLimit'));
+    // 0.6: the dev routes of the parts (R17-13, R17-14, ...) and the stored and current shape of R17-98.
+    const devRoutes = model === null ? { imports: [], lines: [] } : partLines((part) => part.devRoutes?.(model));
+    const eventFields = model === null ? [] : partList((part) => {
+        const fields = part.devEventFields?.(model);
+        return fields === undefined ? [] : [fields];
+    });
+    if (eventFields.length > 1) throw new Error('two parts map the rows of /_dev/events');
+    const devImports = [...devRoutes.imports, ...eventFields.flatMap((f) => f.imports)]
+        .map((line) => line + '\n').join('');
+    const devEventsLine = eventFields.length === 0
+        ? 'const devEvents = async (c: Context) => c.json(await recent(50));'
+        : `const devEvents = async (c: Context) => c.json((await recent(50)).map(${eventFields[0].map}));`;
     return `import { type Context, Hono } from 'hono';
 import { ${personal ? 'chainOf, load, ' : ''}recent${
         personal ? ', sweepRetention, verify, verifySecret' : ''
@@ -471,7 +486,7 @@ ${indexes ? "import { CUSTOM_INDEXES } from '../names.ts';\n" : ''}${
         clock ? "import { advanceClock, clockStep } from '../shared/clock.ts';\n" : ''
     }${personal && hasSignIn(model!) ? "import { ageSignIn } from '../shared/signInStore.ts';\n" : ''}${
         limits ? "import { limitsCatalog } from '../shared/rateLimit.ts';\n" : ''
-    }import { bpmnSource } from './bpmn.ts';
+    }${devImports}import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
 // Dev-only window onto the app for an external domain console (1003): the
@@ -488,14 +503,14 @@ ${
 const devBpmn = (c: Context) => c.body(bpmnSource, 200, { 'Content-Type': 'application/xml' });
 
 // Newest 50 events, in the uniform 1003 row shape.
-const devEvents = async (c: Context) => c.json(await recent(50));
+${devEventsLine}
 
 httpDevRouter.get('/_dev/catalog', devCatalog);
 httpDevRouter.get('/_dev/bpmn', devBpmn);
 httpDevRouter.get('/_dev/events', devEvents);
 ${clock ? devClockTs(personal, personal && hasSignIn(model!)) : ''}${
         personal ? devPersonalTs(indexes, hasSignIn(model!), clock) : ''
-    }
+    }${devRoutes.lines.length === 0 ? '' : '\n' + devRoutes.lines.join('\n') + '\n'}
 export default httpDevRouter;
 `;
 }
@@ -593,7 +608,14 @@ export function emitBootstrap(
 ): void {
     const auth = authMode(model);
     const v05 = v05On() ? v05Parts(model) : undefined;
-    const app: AppParts = { flags: hasFlags(model), uploads: hasUploads(model), system: needsSystem(model), v05 };
+    const v06 = v06On() ? v06Parts(model) : undefined;
+    const app: AppParts = {
+        flags: hasFlags(model),
+        uploads: hasUploads(model),
+        system: needsSystem(model),
+        v05,
+        ...(v06 === undefined ? {} : { v06 }),
+    };
     // Framing applies in every app with a 0.5 part (decision A6), so its variable does not hang on the limits part.
     const framing: EnvEntry[] = v05 === undefined ? [] : [FRAME_ANCESTORS_ENV];
     project.add(
@@ -638,13 +660,19 @@ export function emitBootstrap(
     project.add('src/events.ts', adapter.eventsTs(model));
     if (v05 !== undefined) {
         project.add(HOOKS_PATH, hooksTs(partLines((part) => part.install?.(model))));
-        project.add(OPS_VERBS_PATH, opsVerbsTs(partList((part) => part.opsVerbs?.(model))));
+        project.add(
+            OPS_VERBS_PATH,
+            opsVerbsTs(
+                partList((part) => part.opsVerbs?.(model)),
+                v06 === undefined ? null : partList((part) => part.opsTargets?.(model)),
+            ),
+        );
     }
     adapter.emitStoreBootstrap(project, model);
     const optional = new Set(
-        [...DOORS_RUNTIME, ...DECIDE_RUNTIME, ...STORES_RUNTIME, ...READS_RUNTIME, ...V05_RUNTIME].map(([, path]) =>
-            path
-        ),
+        [...DOORS_RUNTIME, ...DECIDE_RUNTIME, ...STORES_RUNTIME, ...READS_RUNTIME, ...V05_RUNTIME, ...V06_RUNTIME].map((
+            [, path],
+        ) => path),
     );
     for (const [name, path] of SHARED_RUNTIME) {
         if (!optional.has(path)) project.add(path, runtimeFile(name));
@@ -704,10 +732,13 @@ const hooksTs = (install: { imports: string[]; lines: string[] }): string =>
 /** The verbs of `ops` the 0.5 parts add (1001 M16). */
 export const OPS_VERBS_PATH = 'src/opsVerbs.ts';
 
-const opsVerbsTs = (verbs: { name: string; usage: string; imports: string[]; run: string }[]): string =>
+const opsVerbsTs = (
+    verbs: { name: string; usage: string; imports: string[]; run: string }[],
+    targets: OpsTarget[] | null = null,
+): string =>
     [
         '// The verbs of ops that the 0.5 parts add; each answers one JSON document, or null for the usage.',
-        ...new Set(verbs.flatMap((verb) => verb.imports)),
+        ...new Set([...verbs.flatMap((verb) => verb.imports), ...(targets ?? []).flatMap((target) => target.imports)]),
         '',
         '/** One answer of a verb: the exit code and the JSON document on stdout. */',
         'export type OpsAnswer = { code: number; body: unknown };',
@@ -721,6 +752,20 @@ const opsVerbsTs = (verbs: { name: string; usage: string; imports: string[]; run
         ...verbs.map((verb) => `    ${q(verb.name)}: { usage: ${q(verb.usage)}, run: ${verb.run} },`),
         '};',
         '',
+        ...(targets === null ? [] : [
+            '/** R17-63: a target of `ops status|retry|skip` by its prefix, such as `webhook:<id>`. */',
+            'export interface OpsTargetHandler {',
+            '    /** The entries `ops status` adds under the prefix. */',
+            '    status: () => Promise<unknown>;',
+            '    retry: (id: string) => Promise<OpsAnswer>;',
+            '    skip: (id: string, item: string) => Promise<OpsAnswer>;',
+            '}',
+            '',
+            'export const OPS_TARGETS: Record<string, OpsTargetHandler> = {',
+            ...targets.map((target) => `    ${q(target.prefix)}: ${target.handler},`),
+            '};',
+            '',
+        ]),
     ].join('\n');
 
 /** The lines of `.env.example` a part adds. */
@@ -743,7 +788,28 @@ export interface AppParts {
     system?: boolean;
     /** The 0.5 parts; absent in an app without any. */
     v05?: V05Parts;
+    /** The 0.6 parts; absent in an app without any. */
+    v06?: V06Parts;
 }
+
+/** What the 0.6 parts add to the bootstrap modules of an app that uses one (imports relative to src/). */
+export interface V06Parts {
+    degraded: { imports: string[]; entries: string[] };
+    readyChecks: { imports: string[]; lines: string[] };
+    shutdown: { imports: string[]; lines: string[] };
+    loops: { imports: string[]; starts: string[] };
+}
+
+const v06Parts = (model: Model): V06Parts => {
+    const degraded = partList((part) => part.degraded?.(model) === undefined ? [] : [part.degraded(model)]);
+    const loops = partList((part) => part.workerLoops?.(model) === undefined ? [] : [part.workerLoops(model)]);
+    return {
+        degraded: { imports: degraded.flatMap((d) => d.imports), entries: degraded.flatMap((d) => d.entries) },
+        readyChecks: partLines((part) => part.readyChecks?.(model)),
+        shutdown: partLines((part) => part.onShutdown?.(model)),
+        loops: { imports: loops.flatMap((l) => l.imports), starts: loops.flatMap((l) => l.starts) },
+    };
+};
 
 const IMPORTED = /(?:^|\n)\s*(?:import|export)\b[^'"]*?from\s*['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
 
@@ -879,6 +945,22 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
     const systemBoot = app.system ? "await atBoot('system', bootSystem);\n" : '';
     const v05Imports = (app.v05?.boot.imports ?? []).map((line) => line + '\n').join('');
     const v05Boot = (app.v05?.boot.lines ?? []).map((line) => line + '\n').join('');
+    // 0.6: the loops of the worker role, the shutdown steps, the log fields of a span (R17-75, R17-86).
+    const v06 = app.v06;
+    const v06Imports = v06 === undefined ? '' : [
+        ...new Set([
+            "import { logFormatter } from './shared/telemetry.ts';",
+            ...v06.loops.imports,
+            ...v06.shutdown.imports,
+        ]),
+    ].map((line) => line + '\n').join('');
+    const loops = v06 === undefined
+        ? ''
+        : '\n// The loops of the 0.6 parts run in role worker and all; told to stop, they start no new work (R11-12).\n' +
+            `const loops = appRole === 'api' ? [] : [${v06.loops.starts.join(', ')}];\n`;
+    const shutdownLines = (v06?.shutdown.lines ?? []).map((line) => '    ' + line + '\n').join('');
+    const stopLoops = v06 === undefined ? '' : '        ...loops.map((loop) => loop.stop()),\n';
+    const jsonFormatter = v06 === undefined ? 'jsonLogFormatter' : 'logFormatter(jsonLogFormatter)';
     const authBoot = auth === null
         ? ''
         : "\n// R15-5: a token config that is missing or broken ends the process before anything else (exit 78).\nif (appRole !== 'worker') await atBoot('auth', () => prepareAuth(AUTH_MODEL));\n";
@@ -904,7 +986,7 @@ import { atBoot, probeStores, role } from './shared/boot.ts';
 import { sleep } from './shared/failure.ts';
 ${partImports}${gateImports}${signInImports}import { clearHeartbeat, startHeartbeat } from './shared/heartbeat.ts';
 import { STOP_DEADLINE_MS } from './shared/subscription.ts';
-${systemImport}${v05Imports}import { startWorker, stopWorker } from './wiring.ts';
+${systemImport}${v05Imports}${v06Imports}import { startWorker, stopWorker } from './wiring.ts';
 import { httpWorkerCount, startHttpWorkers, stopHttpWorkers } from './workers.ts';
 import { initCommandRouter } from './write/commandRouter.ts';
 
@@ -912,7 +994,7 @@ setupLogger({
     logLevel: parseLogLevel(process.env.LOG_LEVEL),
     formatter: process.env.LOG_FORMAT === 'pretty'
         ? prettyLogFormatter
-        : jsonLogFormatter,
+        : ${jsonFormatter},
     useConsoleColors: process.env.LOG_FORMAT === 'pretty',
 });
 
@@ -936,7 +1018,7 @@ if (appRole !== 'api') {
     await atBoot('readStore rows', upgradeReadModels);
     await startWorker(heartbeat);
 }
-
+${loops}
 // With HTTP workers the main isolate keeps its loop for commits and, in role all, the feeds.
 const workers = appRole === 'worker' ? [] : startHttpWorkers();
 const server = appRole === 'worker' || workers.length > 0 ? null : startHttpServer();
@@ -946,11 +1028,11 @@ const shutdown = async (signal: string) => {
     if (stopping) return;
     stopping = true;
     getLogger().info({ message: \`Received \${signal}, shutting down...\` });
-    // Nothing new is accepted; a command that is stored still gets its answer, so the stores close last.
+${shutdownLines}    // Nothing new is accepted; a command that is stored still gets its answer, so the stores close last.
     await Promise.all([
         Promise.race([Promise.all([server?.shutdown(), stopHttpWorkers(workers)]), sleep(STOP_DEADLINE_MS)]),
         appRole === 'api' ? undefined : stopWorker(),
-    ]);
+${stopLoops}    ]);
     await Promise.race([Promise.allSettled([closeEventStore(), getMongoConnectionManager('default').close()]), sleep(1_000)]);
     process.exit(0);
 };
@@ -1107,6 +1189,8 @@ export function workerTs(
     const systemLine = app.system ? 'registerSystem();\n' : '';
     const joinImport = v05On() ? "import { joinMain } from './shared/mainIsolate.ts';\n" : '';
     const joinLine = v05On() ? 'joinMain();\n' : '';
+    const formatterImport = app.v06 === undefined ? '' : "import { logFormatter } from './shared/telemetry.ts';\n";
+    const jsonFormatter = app.v06 === undefined ? 'jsonLogFormatter' : 'logFormatter(jsonLogFormatter)';
     return `import './otel.ts';
 import {
     jsonLogFormatter,
@@ -1122,13 +1206,13 @@ import { initMongoDB } from './mongodb.ts';
 import { initQueryRouter } from './read/queryRouter.ts';
 ${
         adapter.isolateImports().map((line) => line + '\n').join('')
-    }${systemImport}${joinImport}import { initCommandRouter } from './write/commandRouter.ts';
+    }${systemImport}${joinImport}${formatterImport}import { initCommandRouter } from './write/commandRouter.ts';
 
 setupLogger({
     logLevel: parseLogLevel(process.env.LOG_LEVEL),
     formatter: process.env.LOG_FORMAT === 'pretty'
         ? prettyLogFormatter
-        : jsonLogFormatter,
+        : ${jsonFormatter},
     useConsoleColors: process.env.LOG_FORMAT === 'pretty',
 });
 
@@ -1265,6 +1349,32 @@ app.use(async (c: Context, next: Next) => {
         ? ''
         : '\n// The doors of the 0.5 parts that need no ready worker.\n' + lines(v05.routes.beforeReady);
     const lateRoutes = v05 === undefined ? '' : lines(v05.routes.afterReady);
+    // 0.6: the API version step of every door (R17-99), the degraded entries (R17-12) and readiness (R17-142).
+    const v06 = app.v06;
+    const v06Imports = v06 === undefined ? '' : lines([
+        ...new Set([
+            "import { apiVersionHeaders, apiVersionStep } from './shared/apiVersion.ts';",
+            ...v06.degraded.imports,
+            ...v06.readyChecks.imports,
+        ]),
+    ]);
+    const degraded = v06 === undefined || v06.degraded.entries.length === 0
+        ? 'report.degraded'
+        : `[...report.degraded, ...(await Promise.all([${v06.degraded.entries.join(', ')}])).flat()]`;
+    const ready = v06 === undefined || v06.readyChecks.lines.length === 0
+        ? 'await isReady()'
+        : `await isReady() && (await Promise.all([${
+            v06.readyChecks.lines.map((check) => `(${check})()`).join(', ')
+        }])).every(Boolean)`;
+    const versionStep = v06 === undefined ? '' : `
+// R17-99: the API version of every door; not /health*, /openapi.json (both above), /_dev/* or /.well-known/*.
+app.use(async (c: Context, next: Next) => {
+    if (/^\\/(_dev|\\.well-known)\\//.test(c.req.path)) return await next();
+    apiVersionStep(c);
+    await next();
+    apiVersionHeaders(c);
+});
+`;
     return `${hooksImport}import { Exception, getLogger } from '@nimbus-cqrs/core';
 import { CORRELATION_ID_KEY, getCorrelationId, handleError, logger } from '@nimbus-cqrs/hono';
 import { getEnv } from '@nimbus-cqrs/utils';
@@ -1288,7 +1398,7 @@ import { healthReport } from './shared/health.ts';
 import { classify, describe } from './shared/failure.ts';
 ${gateImports}import { statuses } from './shared/registry.ts';
 ${signInImports}${systemImport}import httpCommandRouter from './write/http.ts';
-${partImports}
+${partImports}${v06Imports}
 export const app = new Hono();
 
 const CORRELATION_HEADERS = ['x-correlation-id', 'x-request-id', 'request-id'];
@@ -1429,7 +1539,7 @@ const health = async (c: Context) => {
         },
         haltedSubscriptions: report.haltedSubscriptions,
         haltedProcesses: report.haltedProcesses,
-        degraded: report.degraded,
+        degraded: ${degraded},
     });
 };
 
@@ -1444,13 +1554,13 @@ const healthSubscriptions = async (c: Context) => {
 
 app.get('/health', health);
 app.get('/health/ready', async (c: Context) =>
-    ${notReady}${flagsNotReady}await isReady() ? c.json({ ready: true }) : starting(c, 'the app is not ready yet'));
+    ${notReady}${flagsNotReady}${ready} ? c.json({ ready: true }) : starting(c, 'the app is not ready yet'));
 app.get('/health/subscriptions', healthSubscriptions);
 
 // The client contract of 1004, the same bytes as openapi.json; a door's shape is no secret (R15-52).
 app.get('/openapi.json', (c: Context) =>
     c.body(OPENAPI, 200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' }));
-${signInRoutes}${earlyRoutes}
+${versionStep}${signInRoutes}${earlyRoutes}
 // Rows without the fields of this release would miss in answers, and a command taken before the subscriptions know
 // where they start would miss the policies that start at the end.
 app.use(async (c: Context, next: Next) => {

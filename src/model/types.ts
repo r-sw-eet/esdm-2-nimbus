@@ -234,6 +234,9 @@ export class Event {
         readonly lifecycle: Lifecycle,
         readonly type: string,
     ) {}
+
+    /** The annotations of the event document (0.6: `delivers` of 0015 and 0016). */
+    annotations: Record<string, string> = {};
 }
 
 /** Who may pass a command or query, and when it is switched on (0004 sections 1 to 7, 0002 flags). */
@@ -533,6 +536,9 @@ export class Policy {
         /** 0002 flags `when` over `flags` and `event`. */
         readonly when: string | null = null,
     ) {}
+
+    /** The annotations of the policy document (0.6: `custom` of 1005). */
+    annotations: Record<string, string> = {};
 }
 
 /** One reference to an event with concrete data, used in scenario given/then. */
@@ -703,6 +709,8 @@ export class EventHandler {
 export interface Wiring {
     outbound: Map<string, Record<string, unknown>>;
     inbound: Map<string, Record<string, unknown>>;
+    /** 0014: the mail templates `outbound/<name>.mail.yaml`, by file name; absent in a wiring of 0.5. */
+    mailTemplates?: Map<string, Record<string, unknown>>;
     errors: string[];
     warnings: string[];
 }
@@ -721,6 +729,14 @@ export class Actor {
         /** `human`, `system` or what else the model says. */
         readonly type: string,
     ) {}
+
+    /** The annotations of the actor document (0.6: `schedule`, `runs`, `runs-over`, `mapping` of 0013). */
+    annotations: Record<string, string> = {};
+
+    /** 0013: an actor with `schedule` is a scheduled actor. */
+    get scheduled(): boolean {
+        return this.annotations['esdm-extensions.io/schedule'] !== undefined;
+    }
 }
 
 /** The domain's 0004 annotations. Empty lists: no custom roles, no acting as. */
@@ -750,6 +766,8 @@ export interface AuthConfig {
     passkeys?: Record<string, unknown>;
     /** `logout` as written (R16-49): `backChannel`, `clientId`; absent without it. */
     logout?: Record<string, unknown>;
+    /** `hosts` as written (0011 host platforms amendment, R17-140): one entry per host; absent without it. */
+    hosts?: Record<string, unknown>[];
 }
 
 /** The `auth.yaml` the CLI found: its path, its raw content, and the config when it is valid. */
@@ -758,6 +776,37 @@ export interface AuthFile {
     raw: Record<string, unknown> | null;
     config: AuthConfig | null;
 }
+
+/** The generator options of 0.6 (`options.telemetry`, `options.mcp` of `esdmgen.yaml`). */
+export interface GeneratorOptions {
+    telemetry: 'off' | 'signals';
+    mcp: boolean;
+}
+
+/** The documents of the 0.6 drafts, as written: parsed, not resolved (lane P06); each part reads its own. */
+export interface V06Documents {
+    /** 0020: the documents of kind `notification` (`*.notify.yaml`). */
+    notifications: Record<string, unknown>[];
+    /** 0020: the templates `*.notice.yaml`, by file name relative to the model folder. */
+    notices: Map<string, Record<string, unknown>>;
+    /** 0018: the documents of kind `versions` (`*.versions.yaml`). */
+    versions: Record<string, unknown>[];
+    /** 0018: `<model>/versions.lock.json` as read (R17-104), null without one; set by the CLI. */
+    versionsLock: unknown | null;
+    /** 0008 amendment: the folder of `templates/*.pdf.yaml` beside the model, null without one; set by the CLI. */
+    templatesDir: string | null;
+    /** The model folder the CLI read; null for a model a test builds in memory. */
+    modelDir: string | null;
+}
+
+export const emptyV06 = (): V06Documents => ({
+    notifications: [],
+    notices: new Map(),
+    versions: [],
+    versionsLock: null,
+    templatesDir: null,
+    modelDir: null,
+});
 
 export class Model {
     constructor(
@@ -796,6 +845,10 @@ export class Model {
     auditCallers: AuditCallersMarks | null = null;
     /** Set by the CLI from `rate-limits.yaml` beside the model (R16-9). */
     rateLimits: RateLimitsFile = { path: null, raw: null };
+    /** The generator options of 0.6 from `esdmgen.yaml` (R17-78, R17-172); both off by default. */
+    options: GeneratorOptions = { telemetry: 'off', mcp: false };
+    /** The documents of the 0.6 drafts the model reads but does not resolve; their parts read them. */
+    v06: V06Documents = emptyV06();
 
     actor(name: string): Actor | null {
         return this.actors.find((a) => a.name === name) ?? null;

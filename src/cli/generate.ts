@@ -9,6 +9,8 @@ import { loadWiring } from '../model/wiring.ts';
 import { loadDirectory } from '../model/documentLoader.ts';
 import { createModel } from '../model/modelFactory.ts';
 import type { Findings, Model } from '../model/types.ts';
+import { activeParts } from '../adapter/nimbus/parts.ts';
+import { orphanExempt, VERSIONS_LOCK_FILE } from '../lint/v06Placement.ts';
 
 /**
  * `generate <app-dir>` — read the app's `esdmgen.yaml`, parse its ESDM model
@@ -17,7 +19,7 @@ import type { Findings, Model } from '../model/types.ts';
 export const runGenerate = async (args: string[]): Promise<number> => {
     const flags = parseArgs(args, {
         string: ['target', 'model', 'out', 'wiring', 'auth', 'rate-limits'],
-        boolean: ['skip-lint', 'strict'],
+        boolean: ['skip-lint', 'strict', 'check'],
         alias: { t: 'target', m: 'model', o: 'out', w: 'wiring' },
     });
 
@@ -43,8 +45,10 @@ export const runGenerate = async (args: string[]): Promise<number> => {
         return 1;
     }
 
+    const authFlag = flags.auth ?? config['auth'];
+    const authPath = authFlag == null ? null : resolve(appDir, String(authFlag));
     // --skip-lint skips only the external esdm lint; the generator's own gates below always run.
-    if (!flags['skip-lint'] && !(await lint(modelDir, strict))) {
+    if (!flags['skip-lint'] && !(await lint(modelDir, strict, () => orphanExempt(modelDir, authPath)))) {
         return 1;
     }
 
@@ -55,8 +59,8 @@ export const runGenerate = async (args: string[]): Promise<number> => {
     try {
         model = createModel(await loadDirectory(modelDir), options);
         model.wiring = await loadWiring(modelDir, wiringFlag == null ? null : resolve(appDir, String(wiringFlag)));
-        const authFlag = flags.auth ?? config['auth'];
-        model.auth = await loadAuth(modelDir, authFlag == null ? null : resolve(appDir, String(authFlag)));
+        model.auth = await loadAuth(modelDir, authPath);
+        model.v06 = { ...model.v06, modelDir, ...await readV06Files(modelDir, appDir) };
         const rateFlag = flags['rate-limits'];
         model.rateLimits = await loadRateLimits(modelDir, rateFlag == null ? null : resolve(appDir, String(rateFlag)));
     } catch (e) {
@@ -88,7 +92,29 @@ export const runGenerate = async (args: string[]): Promise<number> => {
     options['bpmnSource'] = await readBpmnSource(appDir);
 
     const project: GeneratedProject = adapter.generate(model, options);
+    // R17-163, R17-104: a part may refuse before anything is written; then nothing is (exit 1).
+    const refusals: string[] = [];
+    for (const part of activeParts()) refusals.push(...await part.beforeWrite?.(model, outDir, project.files()) ?? []);
+    if (refusals.length > 0) {
+        for (const line of refusals) console.error(line);
+        error('A part refuses the generation - nothing is written.');
+
+        return 1;
+    }
+    if (flags.check) {
+        console.log(`\n[OK] --check: ${project.files().size} files would be written to ${outDir}; nothing written`);
+
+        return 0;
+    }
     await project.writeTo(outDir);
+    // Files the parts own beside the generated ones: never in .generated-files, so never swept (R17-164).
+    for (const part of activeParts()) {
+        for (const [path, text] of await part.ownFiles?.(model, outDir) ?? []) {
+            const target = path.startsWith('/') ? path : `${outDir}/${path}`;
+            await Deno.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+            await Deno.writeTextFile(target, text);
+        }
+    }
 
     for (const path of project.files().keys()) {
         console.log(` * ${path}`);
@@ -120,7 +146,32 @@ const readBpmnSource = async (appDir: string): Promise<string> => {
  * Run `esdm lint` as a gate before generation. An invalid model never
  * reaches the adapter — garbage in would only mean garbage out.
  */
-const lint = async (modelDir: string, strict: boolean): Promise<boolean> => {
+/** The files of the 0.6 drafts beside the model: `versions.lock.json` (R17-104) and the folder `templates/`. */
+const readV06Files = async (
+    modelDir: string,
+    appDir: string,
+): Promise<{ versionsLock: unknown | null; templatesDir: string | null }> => {
+    let versionsLock: unknown | null = null;
+    try {
+        versionsLock = JSON.parse(await Deno.readTextFile(`${modelDir}/${VERSIONS_LOCK_FILE}`));
+    } catch (e) {
+        if (!(e instanceof Deno.errors.NotFound)) throw new Error(`${VERSIONS_LOCK_FILE}: ${(e as Error).message}`);
+    }
+    let templatesDir: string | null = null;
+    for (const candidate of [`${modelDir}/templates`, `${appDir}/templates`]) {
+        if (await Deno.stat(candidate).then((i) => i.isDirectory, () => false)) {
+            templatesDir = candidate;
+            break;
+        }
+    }
+    return { versionsLock, templatesDir };
+};
+
+const lint = async (
+    modelDir: string,
+    strict: boolean,
+    exempt: () => Promise<Set<string>> = () => Promise.resolve(new Set()),
+): Promise<boolean> => {
     const linter = new EsdmLinter();
     if (!linter.isAvailable()) {
         error(`Cannot validate the model: ${linter.binaryHint()}`);
@@ -137,6 +188,17 @@ const lint = async (modelDir: string, strict: boolean): Promise<boolean> => {
         error((e as Error).message);
 
         return false;
+    }
+
+    // R17-1: core lint cannot see a notification's mail channel or a host's feed, so it calls their system an orphan.
+    const orphans = result.findings.filter((f) => f.ruleId === ORPHAN_SYSTEM);
+    if (orphans.length > 0) {
+        const named = await exempt();
+        result = new LintResult(
+            result.findings.filter((f) =>
+                f.ruleId !== ORPHAN_SYSTEM || !named.has(/external-system "([^"]+)"/.exec(f.message)?.[1] ?? '')
+            ),
+        );
     }
 
     render(result);
@@ -159,6 +221,8 @@ const lint = async (modelDir: string, strict: boolean): Promise<boolean> => {
 
     return true;
 };
+
+const ORPHAN_SYSTEM = 'esdm/modeling/orphan-external-system';
 
 const render = (result: LintResult): void => {
     for (const finding of result.findings) {

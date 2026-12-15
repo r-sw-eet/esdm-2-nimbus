@@ -1,4 +1,8 @@
 // External systems (proposal 0010): the outbound request with its retry, the inbound token check.
+// @v06 {
+
+import { type Attributes, count, span } from '../shared/telemetry.ts';
+// @v06 }
 
 export type Rec = Record<string, unknown>;
 
@@ -63,6 +67,34 @@ const wordFor = (error: unknown, status: number): string => {
     return WORDS.find(([, pattern]) => texts.some((text) => pattern.test(text)))?.[0] ?? 'reset';
 };
 
+// @v06 {
+/** R17-81, R17-83: one span and one count per attempt; never a path, a body, a header value or a credential. */
+const attemptSpan =
+    (call: { system: string; capability: string; method: string }, attempt: number) =>
+    (url: string, init: RequestInit): Promise<Response> => {
+        const host = URL.canParse(url) ? new URL(url).hostname : '';
+        const base: Attributes = {
+            'http.request.method': call.method,
+            'server.address': host,
+            'esdm.attempt': attempt,
+        };
+        const labels = { system: call.system, capability: call.capability };
+        return span(`outbound ${call.system}.${call.capability}`, 'client', base, async (open) => {
+            try {
+                const response = await fetch(url, init);
+                const outcome = response.status >= 200 && response.status < 300 ? 'sent' : 'failed';
+                open.set({ 'http.response.status_code': response.status, 'esdm.outcome': outcome });
+                count('esdm_outbound_total', { ...labels, outcome });
+                return response;
+            } catch (error) {
+                open.set({ 'esdm.outcome': 'failed' });
+                count('esdm_outbound_total', { ...labels, outcome: 'failed' });
+                throw error;
+            }
+        });
+    };
+
+// @v06 }
 /** The HTTP request with the declared retry; every attempt is one structured log line. */
 export const send = async (
     call: {
@@ -97,7 +129,10 @@ export const send = async (
     for (let attempt = 1; attempt <= call.times; attempt++) {
         let status = 0;
         try {
-            const response = await fetch(call.url, {
+            // @v05only {
+            // const response = await fetch(call.url, {
+            // @v05only }
+            const response = await attemptSpan(call, attempt)(call.url, { // @v06
                 method: call.method,
                 headers: idempotencyKey === undefined
                     ? headers(call.auth)

@@ -380,6 +380,10 @@ export const decodeJwt = (token: string): Decoded => {
 
 export interface VerifyOptions {
     audience: string;
+    // @v06 {
+    /** R17-177: one more audience the token may carry, such as `<APP_BASE_URL>/mcp`. */
+    alsoAudience?: string | null;
+    // @v06 }
     /** The `iss` a token must carry; null without an issuer. */
     issuer: string | null;
     /** HS256 only with a fixed shared secret (R15-6). */
@@ -427,9 +431,17 @@ export const verifyJwt = async (
     }
     if (options.issuer !== null && payload['iss'] !== options.issuer) throw new TokenError('the issuer differs', kid);
     const aud = payload['aud'];
-    if (!(aud === options.audience || Array.isArray(aud) && aud.includes(options.audience))) {
+    // @v06 {
+    const holds = (audience: string) => aud === audience || Array.isArray(aud) && aud.includes(audience);
+    if (!holds(options.audience) && !(options.alsoAudience != null && holds(options.alsoAudience))) {
         throw new TokenError('the audience differs', kid);
     }
+    // @v06 }
+    // @v05only {
+    // if (!(aud === options.audience || Array.isArray(aud) && aud.includes(options.audience))) {
+    //     throw new TokenError('the audience differs', kid);
+    // }
+    // @v05only }
     return payload;
 };
 
@@ -572,11 +584,24 @@ export class KeySource {
         return this.signing === null ? [] : [this.signing, ...previous];
     }
 
-    verify(token: string): Promise<Rec> {
+    // @v06 {
+    /** R17-177: `alsoAudience` is one more audience the token may carry on this door. */
+    verify(token: string, alsoAudience: string | null = null): Promise<Rec> {
         return verifyJwt(token, (kid) => this.keysFor(kid), {
             audience: this.settings.audience,
+            alsoAudience,
             issuer: this.settings.mode === 'issue' ? this.settings.issue!.issuer : this.settings.issuer,
             allowHmac: this.settings.mode === 'key' && this.keys[0]?.alg === 'HS256',
         });
     }
+    // @v06 }
+    // @v05only {
+    // verify(token: string): Promise<Rec> {
+    //     return verifyJwt(token, (kid) => this.keysFor(kid), {
+    //         audience: this.settings.audience,
+    //         issuer: this.settings.mode === 'issue' ? this.settings.issue!.issuer : this.settings.issuer,
+    //         allowHmac: this.settings.mode === 'key' && this.keys[0]?.alg === 'HS256',
+    //     });
+    // }
+    // @v05only }
 }

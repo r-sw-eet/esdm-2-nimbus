@@ -4,7 +4,7 @@ import type { Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
 import { BLUEPRINT_VERSION, GENERATOR_VERSION } from '../../version.ts';
 import type { SubscriptionSpec } from './nimbusAdapter.ts';
-import { activeParts, v05On } from './parts.ts';
+import { activeParts, v05On, v06On } from './parts.ts';
 
 type Concern =
     | 'always'
@@ -353,6 +353,27 @@ const MODULES_05: { id: string; files: string[]; functions: string[] }[] = [
     },
 ];
 
+/** R17-2: the module ids of 0.6, M35 to M51, in the order of the module table. */
+export const MODULES_06 = [
+    'schedule',
+    'mailTemplate',
+    'notifications',
+    'webPush',
+    'chatTargets',
+    'webhooks',
+    'stream',
+    'telemetry',
+    'versions',
+    'jobs',
+    'cells',
+    'exports',
+    'personalExport',
+    'imports',
+    'hostAuth',
+    'customStubs',
+    'mcp',
+] as const;
+
 /** Whether the app uses a module of 0.5: its part is on; framing is in every app with a 0.5 part (A6). */
 const usesModule05 = (id: string): boolean =>
     id === 'framing' ? v05On() : activeParts().some((part) => part.moduleNames.includes(id));
@@ -520,6 +541,16 @@ export const modulesJson = (input: ModulesInput): string => {
         modules05[id] = { files: held, functions: listed };
     }
 
+    // R17-2: the seventeen modules of 0.6, `false` where the app does not use one; only in an app with a 0.6 part
+    // until the module map of 1001 knows them.
+    const modules06: Record<string, false | { files: string[]; functions: Record<string, string> }> = {};
+    for (const id of v06On() ? MODULES_06 : []) {
+        const parts = activeParts().filter((part) => part.release === '0.6' && part.moduleNames.includes(id));
+        modules06[id] = parts.length === 0
+            ? false
+            : { files: present(...parts.flatMap((part) => part.moduleFiles?.(input.model)[id] ?? [])), functions: {} };
+    }
+
     const perItem = (items: string[], template: (s: string) => string) =>
         Object.fromEntries(items.map((item) => [item, template(snake(item))]));
     const names: Record<string, unknown> = {
@@ -552,7 +583,7 @@ export const modulesJson = (input: ModulesInput): string => {
             readStore: 'mongodb',
             app: input.appName,
             model,
-            modules: { ...modules, ...modules05 },
+            modules: { ...modules, ...modules05, ...modules06 },
             names,
         },
         null,

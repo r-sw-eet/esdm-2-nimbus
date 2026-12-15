@@ -11,6 +11,7 @@ import { Misconfigured } from './errors.ts';
 import { askMain, handleMain } from './mainIsolate.ts';
 import { doorName, limitsModel, rateSettings } from './rateLimit.ts';
 import { anyChallenge, CHALLENGE_DOOR, takesChallenge } from './rateSettings.ts';
+import { count } from './telemetry.ts'; // @v06
 
 /** CHALLENGE_COST: the largest secret number of a challenge; CHALLENGE_COST_MIN below it only in dev mode. */
 export const CHALLENGE_COST = 50_000;
@@ -218,16 +219,24 @@ export const challengeCheck = async (c: Context, door: DoorMarks, _caller: Calle
     const name = doorName(door);
     if (!takesChallenge(name, limitsModel(), rateSettings())) return;
     const solution = decodeSolution(c.req.header('x-challenge'));
+    // @v06 {
+    // R17-84: one count per answer the challenge decides.
+    const counted = (outcome: string): void => count('esdm_challenge_total', { door: name, outcome });
+    if (solution === null) counted('required');
+    // @v06 }
     if (solution === null) throw challengeRequired(name);
     const expiresMs = await checkSolution(solution, name, clockNow(), cost(), theSecret());
+    if (expiresMs === null) counted('failed'); // @v06
     if (expiresMs === null) throw challengeFailed(name);
     const id = await sha256Hex(solution.challenge);
     const outcome = await askMain<'ok' | 'used' | 'full'>('challenge', { id, expiresMs });
+    if (outcome === 'used') counted('failed'); // @v06
     if (outcome === 'used') throw challengeFailed(name);
     if (outcome === 'full') {
         c.header('Retry-After', '1');
         throw challengesBusy();
     }
+    counted('passed'); // @v06
 };
 
 /** `GET /challenge?door=<name>` (R16-16): rate limited by address as the door `challenge`. */
