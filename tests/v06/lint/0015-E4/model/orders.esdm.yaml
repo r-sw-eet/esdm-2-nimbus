@@ -1,0 +1,74 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: orders
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+    domain: orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: shop-admin
+scope:
+    domain: orders
+    boundedContext: ordering
+type: human
+responsibilities:
+    - take orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+    domain: orders
+    boundedContext: ordering
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+    domain: orders
+    boundedContext: ordering
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/delivers: 'true'
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: orders
+    boundedContext: ordering
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: shop-admin
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+publishes: [placed]
