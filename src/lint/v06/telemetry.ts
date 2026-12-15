@@ -1,4 +1,5 @@
-// The lints of Runtime telemetry (option `telemetry: signals`) (1006); the codes and their owner are in ../v06Codes.ts. Empty until lane TEL fills it.
+// The lints of Runtime telemetry (1006): none. Telemetry is the generator option `telemetry: signals` (R17-78), which
+// the configuration check of esdmgen.yaml reads; the model has nothing of 1006 to check.
 
 import type { V06Lint } from '../v06Rules.ts';
 
