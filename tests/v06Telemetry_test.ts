@@ -36,7 +36,7 @@ Deno.test('without telemetry: signals the app is byte for byte the one of off; w
         const signals = await appFiles({ yaml: DESK }, target, '{ telemetry: signals }');
         assertStringIncludes(signals.get('src/shared/telemetry.ts')!, "import { withSpan } from '@nimbus-cqrs/core';");
         assert(signals.has('alerts/security.yaml') && signals.has('src/telemetryGauges.ts'), target);
-        assertStringIncludes(signals.get('src/main.ts')!, '[startGauges()]');
+        assertStringIncludes(signals.get('src/main.ts')!, '[startClockFollow(), startGauges()]');
         assertStringIncludes(signals.get('src/main.ts')!, 'logFormatter(jsonLogFormatter)');
         assert(!signals.get('compose.yaml')!.includes('LOG_FORMAT: pretty'), 'R17-86: JSON lines also under compose');
         assertStringIncludes(signals.get('.env.example')!, 'LOG_FORMAT=json\n');

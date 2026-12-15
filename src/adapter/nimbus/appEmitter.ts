@@ -20,7 +20,7 @@ import { RUNTIME as READS_RUNTIME } from './runtimeLists/reads.ts';
 import { RUNTIME as V05_RUNTIME } from './runtimeLists/v05.ts';
 import { RUNTIME as V06_RUNTIME } from './runtimeLists/v06.ts';
 import { composeWithEnv } from './externalEmitter.ts';
-import { needsSystem } from './systemEmitter.ts';
+import { hasHosts, needsSystem } from './systemEmitter.ts';
 import { activeParts, type EnvEntry, type OpsTarget, type Part05, partLines, partList, v05On, v06On } from './parts.ts';
 
 // ---- routers + bootstrap ----------------------------------------------
@@ -466,6 +466,9 @@ export function devHttpTs(model: Model | null = null): string {
         model!.boundedContexts.some((c) => c.readModels.some((r) => customFieldsColumn(r) !== null));
     const clock = v05On();
     const limits = activeParts().some((part) => part.moduleNames.includes('rateLimit'));
+    // R17-155: each host of the catalog with the health of its keys, as this isolate holds them.
+    const hosts = model !== null && v06On() && hasHosts(model);
+    const hostsEntry = 'hosts: catalog.hosts.map((host) => ({ ...host, health: hostsHealth()[host.name] ?? null }))';
     // 0.6: the dev routes of the parts (R17-13, R17-14, ...) and the stored and current shape of R17-98.
     const devRoutes = model === null ? { imports: [], lines: [] } : partLines((part) => part.devRoutes?.(model));
     const eventFields = model === null ? [] : partList((part) => {
@@ -486,6 +489,10 @@ ${indexes ? "import { CUSTOM_INDEXES } from '../names.ts';\n" : ''}${
         clock ? "import { advanceClock, clockStep } from '../shared/clock.ts';\n" : ''
     }${personal && hasSignIn(model!) ? "import { ageSignIn } from '../shared/signInStore.ts';\n" : ''}${
         limits ? "import { limitsCatalog } from '../shared/rateLimit.ts';\n" : ''
+    }${
+        hosts
+            ? "import { hostsHealth } from '../shared/hostTokens.ts';\n"
+            : ''
     }${devImports}import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
@@ -497,7 +504,11 @@ const httpDevRouter = new Hono();
 ${
         limits
             ? "// R16-8, R16-18: each door's limit and key as they apply, with where buckets and used challenges live.\n" +
-                'const devCatalog = (c: Context) => c.json({ ...catalog, limits: limitsCatalog() });\n'
+                `const devCatalog = (c: Context) => c.json({ ...catalog, limits: limitsCatalog()${
+                    hosts ? ', ' + hostsEntry : ''
+                } });\n`
+            : hosts
+            ? `const devCatalog = (c: Context) => c.json({ ...catalog, ${hostsEntry} });\n`
             : 'const devCatalog = (c: Context) => c.json(catalog);\n'
     }
 const devBpmn = (c: Context) => c.body(bpmnSource, 200, { 'Content-Type': 'application/xml' });
@@ -950,6 +961,7 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
     const v06Imports = v06 === undefined ? '' : [
         ...new Set([
             "import { logFormatter } from './shared/telemetry.ts';",
+            "import { followClock, startClockFollow } from './shared/clock.ts';",
             ...v06.loops.imports,
             ...v06.shutdown.imports,
         ]),
@@ -958,8 +970,10 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
         ? ''
         : '\n// The loops of the 0.6 parts run in role worker and all; told to stop, they start no new work (R11-12).\n' +
             `const loops: { stop(): Promise<unknown> }[] = appRole === 'api' ? [] : [${
-                v06.loops.starts.join(', ')
+                ['startClockFollow()', ...v06.loops.starts].join(', ')
             }];\n`;
+    // The shared clock: a process takes the lead of the app clock another one stored (dev mode, advance-clock).
+    const clockBoot = v06 === undefined ? '' : "await atBoot('app clock', async () => void await followClock());\n";
     const shutdownLines = (v06?.shutdown.lines ?? []).map((line) => '    ' + line + '\n').join('');
     const stopLoops = v06 === undefined ? '' : '        ...loops.map((loop) => loop.stop()),\n';
     const jsonFormatter = v06 === undefined ? 'jsonLogFormatter' : 'logFormatter(jsonLogFormatter)';
@@ -1009,7 +1023,7 @@ await atBoot('readStore', initMongoDB);
 if (appRole !== 'api') clearHeartbeat();
 await probeStores();
 await atBoot('readStore indexes', ensureIndexes);
-${signInBoot}${partBoot}${v05Boot}
+${signInBoot}${partBoot}${v05Boot}${clockBoot}
 // Routers must exist before the feeds start (policies and process managers send commands).
 initCommandRouter();
 initQueryRouter();

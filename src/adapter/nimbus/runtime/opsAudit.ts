@@ -4,6 +4,7 @@
 import { AUDIT_INDEX } from '../auditModel.ts';
 import { type AuditRow, clearAuditIndex, hasAuditIndex, insertRows } from './auditIndex.ts';
 import { connect, head, observe } from './store.ts';
+import { storedTypes as stored } from '../shared/upcast.ts'; // @v06
 
 type Answer = { code: number; body: unknown };
 
@@ -19,7 +20,10 @@ export const rebuildAuditIndex = async (): Promise<number> => {
     let rows = 0;
     let batch: AuditRow[] = [];
     try {
-        for await (const item of observe(null, { subject: '/', types: AUDIT_INDEX.types }, stop.signal)) {
+        // @v05only {
+        // for await (const item of observe(null, { subject: '/', types: AUDIT_INDEX.types }, stop.signal)) {
+        // @v05only }
+        for await (const item of observe(null, { subject: '/', types: stored(AUDIT_INDEX.types) }, stop.signal)) { // @v06
             if (!('position' in item)) continue;
             if (item.event !== null) {
                 const row = AUDIT_INDEX.row(item.event);

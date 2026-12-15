@@ -63,7 +63,7 @@ privateTest(
             assert(!exports.includes('useJobKeys('));
             assertStringIncludes(files.get('src/http.ts')!, 'exportRoutes(app, EXPORTS);\njobRoutes(app);');
             assertStringIncludes(files.get('src/main.ts')!, "await atBoot('export jobs', prepareJobs);");
-            assertStringIncludes(files.get('src/main.ts')!, '[startJobs()]');
+            assertStringIncludes(files.get('src/main.ts')!, '[startClockFollow(), startJobs()]');
             assert(files.has('src/eventstore/jobs.ts') && files.has('src/shared/cells.ts'), target);
             assertStringIncludes(files.get('src/eventstore/classes.ts')!, 'await forgetJobs(subject);');
             assertStringIncludes(files.get('compose.yaml')!, '- files-data:/app/files');

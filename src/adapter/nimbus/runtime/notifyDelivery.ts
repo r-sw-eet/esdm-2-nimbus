@@ -35,6 +35,7 @@ import { clockNow } from '../shared/clock.ts';
 import { subscriptionDocs } from '../shared/cursor.ts';
 import { Misconfigured } from '../shared/errors.ts';
 import { delay, describe, sleep } from '../shared/failure.ts';
+import { storedTypes } from '../shared/upcast.ts';
 import { pinnedPost, SendFailed } from '../shared/urlCheck.ts';
 import {
     encryptPush,
@@ -808,7 +809,8 @@ async function* storedUpToHead(
     if (top === null || (after !== null && after >= top)) return;
     const stop = new AbortController();
     try {
-        for await (const item of model.observe(after, { subject: '/', types }, stop.signal)) {
+        // R17-96: a rewind also reads the events stored under an earlier name of their type.
+        for await (const item of model.observe(after, { subject: '/', types: storedTypes(types) }, stop.signal)) {
             const step = item as Feedable;
             if (step.position === undefined) continue;
             const event = step.event ?? null;

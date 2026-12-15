@@ -3,6 +3,10 @@
 // production it is the system clock.
 
 import { askMain, castAll, handleMain, onCast } from './mainIsolate.ts';
+// @v06 {
+import { getEnv } from '@nimbus-cqrs/core';
+import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
+// @v06 }
 
 /** The largest step of one advance-clock call: one day. */
 export const CLOCK_STEP_MAX_S = 86_400;
@@ -22,6 +26,7 @@ export const clockAhead = (): number => (devMode ? aheadMs : 0);
 handleMain('clock', async (body) => {
     const next = aheadMs + Number((body as { ms: number }).ms);
     await castAll('clock', { aheadMs: next });
+    await shareClock(next); // @v06
     return next;
 });
 
@@ -52,3 +57,42 @@ export const clockStep = (body: Record<string, unknown>): number | null => {
     if (typeof minutes !== 'number' || typeof days !== 'number' || minutes < 0 || days < 0) return null;
     return (minutes + days * 1440) * 60_000;
 };
+// @v06 {
+
+/** How often a process reads the lead of the app clock that another process stored. */
+export const CLOCK_FOLLOW_MS = 1_000;
+
+/** The read store's collection that holds the lead of the app clock for every process of the app (dev mode). */
+const CLOCK_COLLECTION = 'dev_clock';
+
+const clockStore = async () =>
+    (await getMongoConnectionManager().getDatabase(getEnv({ variables: ['MONGO_DB'] }).MONGO_DB))
+        .collection<{ _id: string; aheadMs: number }>(CLOCK_COLLECTION);
+
+/** Stores the lead of the app clock, so the worker role (another process) reads the same time; never moves it back. */
+const shareClock = async (ms: number): Promise<void> => {
+    if (!devMode) return;
+    await (await clockStore()).updateOne({ _id: 'app' }, { $max: { aheadMs: ms } }, { upsert: true });
+};
+
+/** In the main isolate: takes the lead another process stored when it is further ahead; answers the lead in force. */
+export const followClock = async (): Promise<number> => {
+    if (!devMode) return 0;
+    const stored = Number((await (await clockStore()).findOne({ _id: 'app' }))?.aheadMs ?? 0);
+    if (stored > aheadMs) await castAll('clock', { aheadMs: stored });
+    return aheadMs;
+};
+
+/** The loop of {@linkcode followClock} in dev mode: every rule of the worker reads the clock the api moved. */
+export const startClockFollow = (): { stop(): Promise<void> } => {
+    if (!devMode) return { stop: () => Promise.resolve() };
+    let pass: Promise<unknown> = Promise.resolve();
+    const timer = setInterval(() => void (pass = followClock().catch(() => 0)), CLOCK_FOLLOW_MS);
+    return {
+        stop: async () => {
+            clearInterval(timer);
+            await pass;
+        },
+    };
+};
+// @v06 }
