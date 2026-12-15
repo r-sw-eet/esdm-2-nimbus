@@ -1,0 +1,85 @@
+{
+  "about": "clamd zINSTREAM frames and answers (R16-52); computed with Python struct and hashlib, not with the app code",
+  "chunkBytes": 65536,
+  "ping": {
+    "requestHex": "7a50494e4700",
+    "answer": "PONG\u0000"
+  },
+  "instream": [
+    {
+      "name": "empty",
+      "inputLength": 0,
+      "inputHex": "",
+      "frameLengths": [
+        0
+      ],
+      "streamLength": 14,
+      "streamSha256": "9c40cb926541a0ef64ecb24d763a555c0c8a0d1b5503a5d07adc3cba4cab3b83",
+      "streamHex": "7a494e53545245414d0000000000"
+    },
+    {
+      "name": "hello",
+      "inputLength": 5,
+      "inputHex": "68656c6c6f",
+      "frameLengths": [
+        5,
+        0
+      ],
+      "streamLength": 23,
+      "streamSha256": "e646dc7cd5bc00cfa1538ef11b13b2ca0ec20201218d3ba849d4746ad7c97e89",
+      "streamHex": "7a494e53545245414d000000000568656c6c6f00000000"
+    },
+    {
+      "name": "one-chunk",
+      "inputLength": 65536,
+      "inputPattern": "byte i = (i * 7 + 3) % 256",
+      "frameLengths": [
+        65536,
+        0
+      ],
+      "streamLength": 65554,
+      "streamSha256": "ef2d96c90c8be4b9dd50958548b4828728d2dfb1c805b4d5c9c1c8c57db81729"
+    },
+    {
+      "name": "three-chunks",
+      "inputLength": 150000,
+      "inputPattern": "byte i = (i * 7 + 3) % 256",
+      "frameLengths": [
+        65536,
+        65536,
+        18928,
+        0
+      ],
+      "streamLength": 150026,
+      "streamSha256": "745747a1ab5b85b64bd23e7af5bbe87e774f8ff31d43ecb5af6dffe357407879"
+    }
+  ],
+  "answers": [
+    {
+      "answer": "stream: OK\u0000",
+      "verdict": "clean"
+    },
+    {
+      "answer": "stream: Win.Test.EICAR_HDB-1 FOUND\u0000",
+      "verdict": "infected",
+      "signature": "Win.Test.EICAR_HDB-1"
+    },
+    {
+      "answer": "stream: Eicar-Test-Signature FOUND\u0000",
+      "verdict": "infected",
+      "signature": "Eicar-Test-Signature"
+    },
+    {
+      "answer": "INSTREAM size limit exceeded. ERROR\u0000",
+      "verdict": "error"
+    },
+    {
+      "answer": "stream: Can't allocate memory ERROR\u0000",
+      "verdict": "error"
+    },
+    {
+      "answer": "UNKNOWN COMMAND\u0000",
+      "verdict": "error"
+    }
+  ]
+}

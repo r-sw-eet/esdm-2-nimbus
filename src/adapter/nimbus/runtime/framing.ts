@@ -39,6 +39,9 @@ export const frameAncestors = (text: string | undefined, devConsole: boolean): s
 
 let ancestors: string[] | null = null;
 
+/** R16-50: the context key under which a file download leaves its own Cross-Origin-Resource-Policy. */
+export const FILE_CORP = 'fileCorp';
+
 /** The policy of every answer outside `/_dev`. */
 export const apiCsp = (): string =>
     ancestors === null ? API_CSP : `default-src 'none'; frame-ancestors ${ancestors.join(' ')}`;
@@ -59,6 +62,12 @@ export const applyFraming = (app: Hono, devConsole: boolean): void => {
         console.error(`configuration error: ${(error as Error).message}`);
         Deno.exit(78);
     }
+    // R16-50: a file answer keeps the resource policy its download chose; the app-wide value below would replace it.
+    app.use(async (c: Context, next: Next) => {
+        await next();
+        const corp: unknown = c.get(FILE_CORP);
+        if (typeof corp === 'string') c.res.headers.set('Cross-Origin-Resource-Policy', corp);
+    });
     app.use(
         secureHeaders({ xFrameOptions: false, ...(devConsole ? { crossOriginResourcePolicy: 'cross-origin' } : {}) }),
     );

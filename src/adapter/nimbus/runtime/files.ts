@@ -2,6 +2,7 @@
 // dropped when the command is refused, swept when a crash left it; read back only by a caller a query shows it to.
 
 import { Exception, getLogger } from '@nimbus-cqrs/core';
+import { InvalidInputException } from '@nimbus-cqrs/core'; // @v05
 import { getMongoConnectionManager } from '@nimbus-cqrs/mongodb';
 import { getEnv } from '@nimbus-cqrs/utils';
 import { ulid } from '@std/ulid';
@@ -10,6 +11,7 @@ import type { Context } from 'hono';
 import type { Caller } from './caller.ts';
 import { ANONYMOUS } from './caller.ts'; // @v05
 import { downloadHeaders, namedDoor, scanUploads } from './doorChecks.ts'; // @v05
+import { FILE_CORP } from './framing.ts'; // @v05
 import { accessDenied, fileKind, notFound } from './errors.ts';
 import { describe } from './failure.ts';
 import { withMinted } from './fields.ts';
@@ -40,6 +42,10 @@ export interface UploadSpec {
     subject: string | null;
     /** A create whose personal files belong to the new record: the door mints its id when the body has none. */
     mint?: boolean;
+    // @v05 {
+    /** R16-1: the command's input schema, checked before the scan with each file field as a file id. */
+    input?: { safeParse(data: unknown): { success: boolean; error?: { issues: { path: PropertyKey[] }[] } } };
+    // @v05 }
 }
 
 // ---- the kind (0012 section 2) -----------------------------------------
@@ -184,13 +190,15 @@ export const storePending = async (
     data: Record<string, unknown>,
     files: { field: string; bytes: Uint8Array<ArrayBuffer>; type: string }[],
 ): Promise<string[]> => {
-    // @v05 {
-    // R16-1, R16-51: every part is scanned after its size and kind check, before any id is minted.
-    await scanUploads(files, caller);
-    // @v05 }
     const ids: string[] = [];
     // R15-66: the record a create makes is the data subject; its id is known before the files are stored.
     if (spec.mint === true && spec.subject !== null && (data[spec.subject] ?? '') === '') data[spec.subject] = newId();
+    // @v05 {
+    // R16-1, R16-51: the fields are checked, then every part is scanned after its size and kind check, before any file
+    // id is minted.
+    checkUploadInput(spec, data);
+    await scanUploads(files, caller);
+    // @v05 }
     try {
         for (const { field, bytes, type } of files) {
             const id = 'file_' + ulid();
@@ -222,6 +230,26 @@ export const storePending = async (
     return ids;
 };
 
+// @v05 {
+/** A well-formed file id that stands for a file not stored yet. */
+const PLACEHOLDER_ID = 'file_' + '0'.repeat(26);
+
+/** R16-1: the refusal the router would give the data, with every upload field holding a file id. */
+export const checkUploadInput = (spec: UploadSpec, data: Record<string, unknown>): void => {
+    if (spec.input === undefined) return;
+    const filled: Record<string, unknown> = { ...data };
+    for (const field of Object.keys(spec.fields)) {
+        const [property, custom] = field.split('.', 2);
+        const inner = filled[property] as Record<string, unknown> | undefined;
+        filled[property] = custom === undefined ? PLACEHOLDER_ID : { ...inner, [custom]: PLACEHOLDER_ID };
+    }
+    const parsed = spec.input.safeParse(filled);
+    if (parsed.success) return;
+    const issues = (parsed.error?.issues ?? []).map((issue) => ({ ...issue, path: ['data', ...issue.path] }));
+    throw new InvalidInputException('The provided input is invalid', { errorCode: 'INVALID_INPUT', issues });
+};
+
+// @v05 }
 /** The files of a stored event: from now on they answer reads (R15-49). */
 export const keepPending = async (ids: string[]): Promise<void> => {
     for (const id of ids) {
@@ -374,14 +402,16 @@ export const fileAnswer = async (
         throw error;
     }
     // @v05 {
-    return new Response(bytes, {
-        headers: downloadHeaders({
-            'Content-Type': meta.type,
-            'Content-Length': String(bytes.byteLength),
-            'Cache-Control': meta.public ? 'public, max-age=300' : 'private, no-store',
-            'X-Content-Type-Options': 'nosniff',
-        }, { id, type: meta.type, public: meta.public }),
-    });
+    // R16-50: attachment, file CSP and resource policy come from the download hook.
+    const headers = downloadHeaders({
+        'Content-Type': meta.type,
+        'Content-Length': String(bytes.byteLength),
+        'Cache-Control': meta.public ? 'public, max-age=300' : 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+    }, { id, type: meta.type, public: meta.public });
+    const corp = headers['Cross-Origin-Resource-Policy'];
+    if (corp !== undefined) c.set(FILE_CORP, corp);
+    return new Response(bytes, { headers });
     // @v05 }
     // @v04 {
     // return new Response(bytes, {
