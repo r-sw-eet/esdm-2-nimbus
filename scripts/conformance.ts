@@ -1087,8 +1087,8 @@ async function main(): Promise<never> {
     const prod = scenario.compose === 'prod';
     const allSteps: Json[] = [...(scenario.steps ?? []), ...(scenario.checkpoints ?? [])];
     const usesOps = allSteps.some((s) => s.ops !== undefined);
-    // Until 0.5 is published, a body's `{ repeat, times }` keeps its 0.4 meaning (a literal object) in public scenarios.
-    expandBodies = SOURCE !== EXT;
+    // Since 0.5 a body's `{ repeat, times }` builds a long text in every scenario, public ones too.
+    expandBodies = true;
 
     let exitCode = 0;
     for (const tname of order) {
