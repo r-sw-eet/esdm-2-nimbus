@@ -307,7 +307,7 @@ return { results, ms: performance.now() - started };`,
 
 // blueprint-test: R15-56.named-types
 Deno.test('a model field of a named type takes the stricter option, and its issue carries type and message', async () => {
-    const answer = await siteIssues([{ id: 's1', title: 'ok', zip: '5850' }, { id: 's2', title: 'ok', zip: '12345' }]);
+    const answer = await siteIssues([{ id: 's1', title: 'ok', zip: '1234' }, { id: 's2', title: 'ok', zip: '12345' }]);
     assertEquals(answer[0][1].issues, [{
         path: ['data', 'zip'],
         rule: 'pattern',
