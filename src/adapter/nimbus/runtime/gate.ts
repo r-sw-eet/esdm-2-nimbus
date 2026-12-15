@@ -19,6 +19,7 @@ import { tokenFactor } from './factor.ts'; // @v05
 import { delay, describe, sleep } from './failure.ts';
 import { sourceOf } from './hostTokens.ts'; // @v06
 import { touchDirectory } from './notifyHooks.ts'; // @v06
+import { mcpCall } from './mcpScope.ts'; // @v06
 import { count } from './telemetry.ts'; // @v06
 import { AUTH_FILE_DEFAULT, KeySource, mapClaims, readAuthSettings, TokenError } from './token.ts';
 
@@ -230,7 +231,7 @@ export const callerOfToken = async (token: string | null, aud: Aud = null): Prom
 /** R15-1 from the token up to the field checks. */
 export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
     const token = bearer(c);
-    const found = await callerOfToken(token, door.audience ?? null); // @v06
+    const found = await callerOfToken(token, door.audience ?? mcpCall()?.audience ?? null); // @v06
     // @v05only {
     // const found = await callerOfToken(token);
     // @v05only }

@@ -204,7 +204,10 @@ Deno.test('the hooks of 0.6 land where the contract says', async () => {
     assertStringIncludes(file('src/opsVerbs.ts'), "'probe06': { status:");
     assertStringIncludes(file('src/names.ts'), "    'probe06_rows',");
     assertStringIncludes(file('openapi.json'), '"/probe06"');
-    assertStringIncludes(file('src/shared/gate.ts'), 'callerOfToken(token, door.audience ?? null)');
+    assertStringIncludes(
+        file('src/shared/gate.ts'),
+        'callerOfToken(token, door.audience ?? mcpCall()?.audience ?? null)',
+    );
     assert(files.has('src/shared/telemetry.ts') && files.has('src/shared/apiVersion.ts'));
     const modules = JSON.parse(file('modules.json')).modules;
     assertEquals(modules.schedule, { files: ['src/main.ts'], functions: {} });

@@ -135,8 +135,21 @@ export const explainLostRace = (_preconditions: Precondition[]): Promise<Excepti
 `,
 };
 
+/** R17-183: a command an MCP tool call sends with `_idempotencyKey` carries the causation of the call. */
+const MCP_IMPORT = "import { mcpCall } from '../shared/mcpScope.ts';\n";
+const OWN_CAUSATION = "    return typeof causation === 'string' ? causation : null;\n";
+const MCP_CAUSATION = "    return typeof causation === 'string' ? causation : mcpCall()?.causation ?? null;\n";
+
 /** The emitted \`src/write/decide.ts\` of one store. */
 export const decideModule = (store: DecideStore): string =>
+    v06On()
+        ? decideBody(store).replace(OWN_CAUSATION, MCP_CAUSATION).replace(
+            /\n\nexport type \{ Precondition \};/,
+            `\n${MCP_IMPORT}\nexport type { Precondition };`,
+        )
+        : decideBody(store);
+
+const decideBody = (store: DecideStore): string =>
     HEADERS[store] + `
 export { concurrencyConflict, isTransient, subjectNotPristine } from '../shared/errors.ts';
 

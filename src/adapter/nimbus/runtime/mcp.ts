@@ -18,6 +18,7 @@ import {
     toolResult,
     toolsOf,
 } from './mcpTools.ts';
+import { count } from './telemetry.ts';
 import { ownIssuer } from './token.ts';
 
 /** MCP_PROTOCOL_VERSIONS (section C), newest last. */
@@ -173,6 +174,7 @@ export const mcpRoutes = (app: Hono, model: McpModel): void => {
         const raw = await rawBody(c);
         const origin = c.req.header('origin');
         if (origin !== undefined && !originAllowed(origin)) {
+            count('esdm_access_refused_total', { door: 'mcp', code: 'ORIGIN_REFUSED' });
             return envelope(c, 403, 'FORBIDDEN', 'This origin may not call the MCP endpoint', {
                 errorCode: 'ORIGIN_REFUSED',
             });

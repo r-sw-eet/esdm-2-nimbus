@@ -8,4 +8,5 @@ export const RUNTIME: readonly [string, string][] = [
     ['hostTokens.ts', 'src/shared/hostTokens.ts'],
     ['notifyHooks.ts', 'src/shared/notifyHooks.ts'],
     ['envelope.ts', 'src/shared/envelope.ts'],
+    ['mcpScope.ts', 'src/shared/mcpScope.ts'],
 ];
