@@ -50,6 +50,7 @@ interface Connection extends SseState {
     pending: Json;
     open: boolean;
     controller: AbortController;
+    reader: ReadableStreamDefaultReader<string> | null;
 }
 
 export class StreamClient {
@@ -83,9 +84,11 @@ export class StreamClient {
             comments: 0,
             pending: {},
             controller,
+            reader: null,
         };
         this.#streams.set(name, conn);
         const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+        conn.reader = reader;
         (async () => {
             let rest = '';
             try {
@@ -119,6 +122,8 @@ export class StreamClient {
         const conn = this.#streams.get(name);
         if (conn === undefined) return false;
         conn.controller.abort();
+        // An abort alone does not end the body of an earlier fetch while a later one is open; the cancel does.
+        conn.reader?.cancel().catch(() => {});
         conn.open = false;
         return true;
     }
