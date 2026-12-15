@@ -8,7 +8,7 @@ import {
     MAPPING_SCOPE,
     PROCESS_SCOPE,
 } from '../src/adapter/nimbus/feelTs.ts';
-import * as external from '../src/adapter/nimbus/runtime/external.ts';
+import { type ExternalChecks, foldedRuntime } from './foldedRuntime.ts';
 import * as feelRuntime from '../src/adapter/nimbus/runtime/feel.ts';
 import { addTime, armingIdOf, outboxId } from '../src/adapter/nimbus/runtime/processManager.ts';
 import * as queryRuntime from '../src/adapter/nimbus/runtime/query.ts';
@@ -33,6 +33,8 @@ import {
 } from './family.ts';
 import { feedEvent, PURE_RUN, schedule } from './faultSchedule.ts';
 import { freshDatabase, FULL, stores } from './stores.ts';
+
+const external = await foldedRuntime<ExternalChecks>('external.ts');
 
 // The one runner of the shared vectors (blueprint/vectors/README.md, "The runner").
 

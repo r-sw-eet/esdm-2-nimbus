@@ -6,8 +6,10 @@ import { planQuery } from '../src/model/queryPlan.ts';
 import { loadWiring, planWiring } from '../src/model/wiring.ts';
 import { esdbBoundaryStore } from '../src/adapter/nimbus/boundaryEmitter.ts';
 import { composeWithEnv, externalCalls, externalRoutes } from '../src/adapter/nimbus/externalEmitter.ts';
-import { fingerprint, signatureOk } from '../src/adapter/nimbus/runtime/external.ts';
+import { type ExternalChecks, foldedRuntime } from './foldedRuntime.ts';
 import { NamedRule } from '../src/model/types.ts';
+
+const { fingerprint, signatureOk } = await foldedRuntime<ExternalChecks>('external.ts');
 
 const example = (name: string) => new URL(`../examples/${name}/model`, import.meta.url).pathname;
 const load = async (name: string) => createModel(await loadDirectory(example(name)));

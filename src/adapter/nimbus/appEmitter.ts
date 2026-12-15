@@ -957,7 +957,9 @@ export function mainTs(auth: AuthMode | null = null, app: AppParts = { flags: fa
     const loops = v06 === undefined
         ? ''
         : '\n// The loops of the 0.6 parts run in role worker and all; told to stop, they start no new work (R11-12).\n' +
-            `const loops = appRole === 'api' ? [] : [${v06.loops.starts.join(', ')}];\n`;
+            `const loops: { stop(): Promise<unknown> }[] = appRole === 'api' ? [] : [${
+                v06.loops.starts.join(', ')
+            }];\n`;
     const shutdownLines = (v06?.shutdown.lines ?? []).map((line) => '    ' + line + '\n').join('');
     const stopLoops = v06 === undefined ? '' : '        ...loops.map((loop) => loop.stop()),\n';
     const jsonFormatter = v06 === undefined ? 'jsonLogFormatter' : 'logFormatter(jsonLogFormatter)';
