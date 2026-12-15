@@ -3,6 +3,7 @@
 
 import { assert, assertEquals, assertNotEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { writeFiles } from './family.ts';
+import { beforeFlagShare } from './flagShareLines.ts';
 import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
 import { findingsOf, generateApp, privateApp, privateExamples, privateTest } from './v06Kit.ts';
@@ -57,7 +58,7 @@ const referenceGenerator = async (): Promise<{ dir: string; generate: Generate }
 /** The bytes a later release may change in a 0.5 app: the version it names and the 0.6 modules it lists as unused. */
 const asReference = (path: string, raw: string | undefined, version: string): string | undefined => {
     if (raw === undefined) return undefined;
-    const text = beforeLibrary3(path, raw);
+    const text = beforeFlagShare(path, beforeLibrary3(path, raw));
     if (path === 'openapi.json' || path === 'src/openapi.ts') {
         return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
     }
@@ -274,8 +275,8 @@ Deno.test(`every runtime module reads as its ${REFERENCE} bytes with 0.6 off`, a
         const now = await Deno.readTextFile(RUNTIME + path.slice('src/adapter/nimbus/runtime/'.length));
         for (const on05 of [true, false]) {
             assertEquals(
-                beforeLibrary3(path, hooked(now, on05, false)),
-                hooked(old, on05),
+                beforeFlagShare(path, beforeLibrary3(path, hooked(now, on05, false))),
+                beforeFlagShare(path, hooked(old, on05)),
                 `${path} with 0.5 ${on05 ? 'on' : 'off'}`,
             );
         }

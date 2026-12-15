@@ -4,6 +4,7 @@
 
 import { assert, assertEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { askApp, exampleDir, writeFiles } from './family.ts';
+import { beforeFlagShare } from './flagShareLines.ts';
 import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
 import { claims, signer } from './v04DoorsKit.ts';
@@ -104,7 +105,7 @@ const MODULES_05 = [
 /** The version 0.5.0 names in the contract and the module map are the only bytes a release may change in a 0.4 app. */
 const asReference = (path: string, raw: string | undefined, version: string): string | undefined => {
     if (raw === undefined) return undefined;
-    const text = beforeLibrary3(path, raw);
+    const text = beforeFlagShare(path, beforeLibrary3(path, raw));
     if (path === 'openapi.json' || path === 'src/openapi.ts') {
         return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
     }
@@ -210,7 +211,11 @@ Deno.test('every runtime module reads as its 0.4 bytes with the hooks off', asyn
                 .catch(() => null);
             if (old === null) continue;
             const now = await Deno.readTextFile(`${ROOT}src/adapter/nimbus/runtime/${entry.name}`);
-            assertEquals(beforeLibrary3(entry.name, hooked(now, false)), old, entry.name);
+            assertEquals(
+                beforeFlagShare(entry.name, beforeLibrary3(entry.name, hooked(now, false))),
+                beforeFlagShare(entry.name, old),
+                entry.name,
+            );
         }
     } finally {
         await Deno.remove(reference.dir, { recursive: true });

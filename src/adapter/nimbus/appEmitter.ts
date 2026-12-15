@@ -663,7 +663,7 @@ export function emitBootstrap(
     const contract = openapiJson(adapter, model, appName);
     project.add(OPENAPI_PATH, contract);
     project.add(OPENAPI_TS_PATH, openapiTs(contract));
-    project.add('src/workers.ts', workersTs(adapter));
+    project.add('src/workers.ts', workersTs(adapter, app.flags && model.flags.source === 'url'));
     project.add('src/worker.ts', workerTs(adapter, app));
     project.add('src/readiness.ts', readinessTs());
     project.add('src/names.ts', adapter.namesTs(model));
@@ -1059,15 +1059,21 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 /** Starts the HTTP isolates beside the main one; one deno isolate runs JavaScript on one core. */
-export function workersTs(adapter: NimbusEventSourcingDbAdapter): string {
+export function workersTs(adapter: NimbusEventSourcingDbAdapter, sharesFlags = false): string {
     const store = adapter.workerHooks();
     // 0.5: the main isolate answers what a process counts once (rate buckets, used challenges, the clock).
-    const hooks = v05On()
-        ? {
-            imports: [...store.imports, "import { serveWorker } from './shared/mainIsolate.ts';"],
-            onWorker: [...store.onWorker, 'serveWorker(worker);'],
-        }
-        : store;
+    const hooks = {
+        imports: [
+            ...store.imports,
+            ...(v05On() ? ["import { serveWorker } from './shared/mainIsolate.ts';"] : []),
+            ...(sharesFlags ? ["import { shareFlags } from './shared/flags.ts';"] : []),
+        ],
+        onWorker: [
+            ...store.onWorker,
+            ...(v05On() ? ['serveWorker(worker);'] : []),
+            ...(sharesFlags ? ['shareFlags(worker);'] : []),
+        ],
+    };
     return `import { getLogger } from '@nimbus-cqrs/core';
 import process from 'node:process';
 ${hooks.imports.map((line) => line + '\n').join('')}import { gatherListening } from './readiness.ts';

@@ -19,6 +19,39 @@ let ready = false;
 let degraded = false;
 let polling: ReturnType<typeof setInterval> | null = null;
 
+/** What one read of FLAGS_URL leaves: the main isolate reads for every HTTP worker of its process. */
+type Shared = { values: Record<string, boolean>; ready: boolean; degraded: boolean };
+
+const scope = globalThis as unknown as {
+    postMessage(message: unknown): void;
+    addEventListener(type: 'message', listener: (event: MessageEvent) => void): void;
+};
+// Only a worker isolate has postMessage on its global scope.
+const inWorker = typeof (globalThis as { postMessage?: unknown }).postMessage === 'function';
+const workers: Worker[] = [];
+let following = false;
+
+const shared = (): { flags: Shared } => ({ flags: { values, ready, degraded } });
+
+/** In the main isolate, once per HTTP worker: hands it the values now and after every read. */
+export const shareFlags = (worker: Worker): void => {
+    workers.push(worker);
+    worker.addEventListener('message', (event: MessageEvent) => {
+        if (event.data?.askFlags === true) worker.postMessage(shared());
+    });
+};
+
+/** In an HTTP worker: a poll of its own would leave it on old values after the process has read the new ones. */
+const followMain = (): void => {
+    if (following) return;
+    following = true;
+    scope.addEventListener('message', (event: MessageEvent) => {
+        const now = event.data?.flags as Shared | undefined;
+        if (now !== undefined) ({ values, ready, degraded } = now);
+    });
+    scope.postMessage({ askFlags: true });
+};
+
 /** `newPricing` is read from FLAGS_NEW_PRICING. */
 export const flagEnvName = (name: string): string =>
     'FLAGS_' + name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase();
@@ -47,9 +80,13 @@ const readUrl = async (url: string): Promise<void> => {
         }
         degraded = true;
     }
+    for (const worker of workers) worker.postMessage(shared());
 };
 
-/** Reads the flags once and, for the `url` source, polls them; boot calls it in every isolate that checks a gate. */
+/**
+ * Reads the flags once and, for the `url` source, polls them; boot calls it in every isolate that checks a gate. An
+ * HTTP worker takes the values of `url` from the main isolate.
+ */
 export const startFlags = async (flags: FlagConfig): Promise<void> => {
     config = flags;
     if (flags.source === 'env') {
@@ -59,6 +96,7 @@ export const startFlags = async (flags: FlagConfig): Promise<void> => {
         ready = true;
         return;
     }
+    if (inWorker) return followMain();
     const url = Deno.env.get('FLAGS_URL');
     if (url === undefined || url === '') throw new Misconfigured('the flags are read from FLAGS_URL, which is not set');
     await readUrl(url);
