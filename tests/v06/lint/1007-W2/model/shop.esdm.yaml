@@ -1,0 +1,1065 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+scope:
+    domain: shop
+    boundedContext: ordering
+type: human
+responsibilities:
+    - take orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+    domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+    domain: shop
+    boundedContext: ordering
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+    domain: shop
+    boundedContext: ordering
+    aggregate: order
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: shop
+    boundedContext: ordering
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: clerk
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+    domain: shop
+    boundedContext: ordering
+paradigm: tabular
+schema:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+projections:
+    - boundedContext: ordering
+      aggregate: order
+      event: placed
+      rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-1
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-2
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-3
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-4
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-5
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-6
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-7
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-8
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-9
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-10
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-11
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-12
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-13
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-14
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-15
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-16
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-17
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-18
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-19
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-20
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-21
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-22
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-23
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-24
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-25
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-26
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-27
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-28
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-29
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-30
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-31
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-32
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-33
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-34
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-35
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-36
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-37
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-38
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-39
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-40
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-41
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-42
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-43
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-44
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-45
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-46
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-47
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-48
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-49
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-50
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-51
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-52
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-53
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-54
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-55
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-56
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-57
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-58
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-59
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-60
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-61
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-62
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-63
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-64
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-65
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object

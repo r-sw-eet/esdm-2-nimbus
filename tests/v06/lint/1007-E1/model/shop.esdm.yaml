@@ -1,0 +1,160 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: clerk
+scope:
+    domain: shop
+    boundedContext: ordering
+type: human
+responsibilities:
+    - take orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+    domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+    domain: shop
+    boundedContext: ordering
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+    domain: shop
+    boundedContext: ordering
+    aggregate: order
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: shop
+    boundedContext: ordering
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: clerk
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: billing
+scope:
+    domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: invoice
+scope:
+    domain: shop
+    boundedContext: billing
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: billed
+scope:
+    domain: shop
+    boundedContext: billing
+    aggregate: invoice
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: shop
+    boundedContext: billing
+    aggregate: invoice
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: clerk
+data:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+publishes: [billed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: orders
+scope:
+    domain: shop
+    boundedContext: ordering
+paradigm: tabular
+schema:
+    type: object
+    properties:
+        id: { type: string }
+        item: { type: string }
+    required: [id, item]
+projections:
+    - boundedContext: ordering
+      aggregate: order
+      event: placed
+      rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-orders-1
+scope:
+    domain: shop
+    boundedContext: ordering
+readModel: orders
+metadata:
+    annotations:
+        esdm-extensions.io/actors: clerk
+result:
+    type: array
+    items:
+        type: object
