@@ -584,7 +584,8 @@ export const runJob = async (job: JobRow): Promise<void> => {
             }
         };
         const written = await writeJobFile(job.id, renewed());
-        const finished = clockNow();
+        // The worker's clock may trail the clock the job was made on (another process); a job never ends before it starts.
+        const finished = Math.max(clockNow(), Date.parse(job.createdAt));
         const done = await db((sql) =>
             sql`UPDATE export_jobs SET status = 'ready', lease_until = NULL, total = ${total}, size = ${written.size},
                     sha256 = ${written.sha256}, key_id = ${written.keyId}, finished_at = ${at(finished)}::timestamptz,
