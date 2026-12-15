@@ -61,6 +61,7 @@ const sql = postgres(Deno.env.get('POSTGRES_URL')!, { onnotice: () => {}, fetch_
 `;
 
 // blueprint-test: R15-36.v2-rows
+// blueprint-test: V.hash-chain-v2
 live('the trigger stores the inputs of the vector with its hashes of version 2', {
     targets: ['nimbus-postgres'],
 }, async (app) => {

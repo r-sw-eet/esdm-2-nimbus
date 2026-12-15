@@ -8,6 +8,7 @@ import {
     compareBytes,
     type Constraint,
     type Doc,
+    facetValues,
     mongoFilter,
     type Params,
     search,
@@ -171,6 +172,10 @@ const TIMES = ['date', 'datetime'];
 const TEXTS = ['text', 'long-text', 'email', 'url', 'phone'];
 const UNSORTED = ['multi-select', 'location', 'file', 'image'];
 
+/** 0003 section 8: only a `string` or `boolean` field whose definition says `facet` counts. */
+const isFacet = (d: CustomFieldDefinition): boolean =>
+    d.facet === true && (d.type === 'boolean' || !NUMBERS.includes(d.type));
+
 const isList = (d: CustomFieldDefinition): boolean => d.type === 'multi-select' || (d.type === 'link' && !!d.many);
 
 interface Wanted {
@@ -187,6 +192,8 @@ export interface CustomRequest {
     readonly constraints: Constraint[];
     readonly sort: { readonly definition: CustomFieldDefinition; readonly desc: boolean } | null;
     readonly facets: CustomFieldDefinition[];
+    /** The fields named by `facets`, null without that parameter; a plain list counts only these. */
+    readonly asked: CustomFieldDefinition[] | null;
     readonly search: CustomFieldDefinition[];
 }
 
@@ -195,7 +202,7 @@ const refused = (query: string, parameter: string, message: string): InvalidInpu
     new InvalidInputException(message, { errorCode: 'INVALID_PARAMETER', query, parameter });
 
 const isCustom = ([name, value]: [string, string]): boolean =>
-    name.startsWith('cf.') || (name === 'sort' && /^-?cf\./.test(value));
+    name.startsWith('cf.') || name === 'facets' || (name === 'sort' && /^-?cf\./.test(value));
 
 const parsed = (query: string, key: string, d: CustomFieldDefinition, raw: string): unknown => {
     if (NUMBERS.includes(d.type)) {
@@ -270,7 +277,20 @@ export const customRequest = async (
     const byName = new Map(definitions.map((d) => [d.name, d]));
     const wanted = new Map<string, Wanted[]>();
     let sort: CustomRequest['sort'] = null;
+    let asked: CustomFieldDefinition[] | null = null;
     for (const [key, value] of mine) {
+        if (key === 'facets') {
+            asked ??= [];
+            for (const item of value.split(',').map((part) => part.trim()).filter((part) => part !== '')) {
+                const d = item.startsWith('cf.') ? byName.get(item.slice(3)) : undefined;
+                if (d === undefined) {
+                    throw refused(query, 'facets', `facets: ${item} is not a custom field of ${query}`);
+                }
+                if (!isFacet(d)) throw refused(query, 'facets', `facets: the custom field ${d.name} is not a facet`);
+                if (!asked.includes(d)) asked.push(d);
+            }
+            continue;
+        }
         if (key === 'sort') {
             const desc = value.startsWith('-');
             const name = value.slice(desc ? 4 : 3);
@@ -319,7 +339,8 @@ export const customRequest = async (
         rest,
         constraints,
         sort,
-        facets: definitions.filter((d) => d.facet === true && (d.type === 'boolean' || !NUMBERS.includes(d.type))),
+        facets: definitions.filter(isFacet),
+        asked,
         search: definitions.filter((d) => d.search != null && d.search !== false && d.search !== 0),
     };
 };
@@ -419,6 +440,49 @@ export const customSortedPage = async (
     return { items: slice.flatMap((key) => byKey.get(key) ?? []), total: keys.length };
 };
 
+/** What a facet counts of an index row (0009 section 5): a boolean as its text, a list as its strings. */
+const facetValueOf = (row: IndexRow | undefined): unknown =>
+    row === undefined ? null : row.bool_value !== null ? String(row.bool_value) : row.list_value ?? row.text_value;
+
+export type FacetCounts = Record<string, { value: string; count: number }[]>;
+
+/**
+ * The counts of the fields a plain list names in `facets`, under `cf.<name>`: over the rows every constraint admits
+ * (the row rule always, a facet's own filter not), by the rules of 0009 section 5.
+ */
+export const customFacets = async (
+    collection: RowReader,
+    constraints: Constraint[],
+    params: Params,
+    spec: CustomSpec,
+    asked: CustomFieldDefinition[],
+    sql: Sql = personalSql(),
+): Promise<FacetCounts> => {
+    const out: FacetCounts = {};
+    if (asked.length === 0) return out;
+    await ensureIndex(sql, spec.table);
+    const keysOf = new Map<string, Promise<string[]>>();
+    for (const d of asked) {
+        const filter = mongoFilter(constraints, params, 'cf.' + d.name);
+        const text = JSON.stringify(filter);
+        if (!keysOf.has(text)) {
+            keysOf.set(
+                text,
+                collection.find(filter, { projection: { _id: 0, [spec.key]: 1 } }).toArray()
+                    .then((docs) => [...new Set(docs.map((doc) => String(doc[spec.key])))]),
+            );
+        }
+        const counts = new Map<string, number>();
+        for (const row of await indexRows(sql, spec.table, [d.name], await keysOf.get(text)!)) {
+            for (const value of facetValues(facetValueOf(row))) counts.set(value, (counts.get(value) ?? 0) + 1);
+        }
+        out['cf.' + d.name] = [...counts.entries()]
+            .sort((a, b) => b[1] - a[1] || compareBytes(a[0], b[0]))
+            .map(([value, count]) => ({ value, count }));
+    }
+    return out;
+};
+
 /** Whether a search answer needs the custom fields: their words for `q`, their order or their facets. */
 export const customSearchNeeded = (request: CustomRequest, params: Params): boolean =>
     request.sort !== null || request.facets.length > 0 ||
@@ -490,14 +554,7 @@ export const customSearch = async (
             doc._words['cf.' + d.name] = [...new Set(words(text).map(st))];
             doc._second['cf.' + d.name] = cfg.second ? [...new Set(secondWords(text).map(st))] : [];
         }
-        for (const d of request.facets) {
-            const row = own?.get(d.name);
-            doc['cf.' + d.name] = row === undefined
-                ? null
-                : row.bool_value !== null
-                ? String(row.bool_value)
-                : row.list_value ?? row.text_value;
-        }
+        for (const d of request.facets) doc['cf.' + d.name] = facetValueOf(own?.get(d.name));
         if (ranks !== null) {
             const rank = ranks.get(record);
             doc._cfUp = rank ?? NO_PLACE;

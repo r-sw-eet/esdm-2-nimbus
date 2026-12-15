@@ -1,0 +1,6 @@
+apiVersion: esdm-extensions.io/field-types/v1
+kind: field-types
+domain: sites
+types:
+  postal-code-de: { base: text, pattern: "^[0-9]{5}$", label: Postal code, message: "Five digits, e.g. 12345" }
+  article-code: { base: text, pattern: "^[A-Z]{2}-[0-9]{4}$", label: Article code, message: "Two letters, a hyphen, four digits" }

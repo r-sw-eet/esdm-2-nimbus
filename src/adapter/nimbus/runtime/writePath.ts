@@ -1,7 +1,7 @@
 // What happens around a command handler beyond the decision: the flag gate of a command a reaction sends (0002 flags)
 // and the custom field values (0003 section 8). The files of an upload door are the HTTP door's (R15-49).
 
-import { getLogger } from '@nimbus-cqrs/core';
+import { getLogger, InvalidInputException } from '@nimbus-cqrs/core';
 import { type Caller, callerOf } from './caller.ts';
 
 /** The flag values of the app, as `src/shared/flags.ts` holds them. */
@@ -79,4 +79,18 @@ async (command) => {
         ? command
         : { ...command, data: await spec.custom(command.data, callerOf(command)) };
     return await run(checked);
+};
+
+/** R15-88: the custom field values of an app that defines none; an empty object passes, every name is unknown. */
+export const noCustomValues = <D>(property: string, data: D): Promise<D> => {
+    const given = (data as Record<string, unknown>)[property];
+    if (given === undefined) return Promise.resolve(data);
+    const names = given !== null && typeof given === 'object' && !Array.isArray(given) ? Object.keys(given) : null;
+    const issues = names === null
+        ? [{ path: ['data', property], rule: 'type', limit: 'object' }]
+        : names.map((name) => ({ path: ['data', property, name], rule: 'unknown' }));
+    if (issues.length === 0) return Promise.resolve(data);
+    return Promise.reject(
+        new InvalidInputException('The provided input is invalid', { errorCode: 'INVALID_INPUT', issues }),
+    );
 };

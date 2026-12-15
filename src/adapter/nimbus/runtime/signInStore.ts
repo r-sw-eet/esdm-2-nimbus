@@ -105,6 +105,25 @@ export const closeSignInStore = async (): Promise<void> => {
     preparing = null;
 };
 
+/** R15-94: the test clock moves ahead by `ms`, so every stored time of these tables moves back by as much. */
+export const ageSignIn = async (ms: number): Promise<void> => {
+    const by = `${ms} milliseconds`;
+    await (await db()).sql.begin(async (tx) => {
+        await tx`
+            UPDATE sessions SET created_at = created_at - ${by}::interval, expires_at = expires_at - ${by}::interval,
+                ended_at = ended_at - ${by}::interval, family_started_at = family_started_at - ${by}::interval`;
+        await tx`
+            UPDATE sign_in_tokens SET expires_at = expires_at - ${by}::interval, used_at = used_at - ${by}::interval`;
+        await tx`
+            UPDATE sign_in_failures SET window_start = window_start - ${by}::interval,
+                wait_until = wait_until - ${by}::interval`;
+        await tx`UPDATE sign_in_mails SET window_start = window_start - ${by}::interval`;
+        await tx`
+            UPDATE sign_in_accounts SET created_at = created_at - ${by}::interval,
+                confirmed_at = confirmed_at - ${by}::interval, locked_at = locked_at - ${by}::interval`;
+    });
+};
+
 /** The SHA-256 of a token as hex: what the tables hold in its place. */
 export const tokenHash = async (token: string): Promise<string> =>
     [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))]

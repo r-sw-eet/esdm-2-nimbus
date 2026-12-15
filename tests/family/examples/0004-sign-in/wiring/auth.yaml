@@ -1,0 +1,7 @@
+# Own sign-in (0004 section 10): the app issues its own tokens.
+auth:
+  issue:
+    privateKey: ${AUTH_PRIVATE_KEY}
+    accessMinutes: 15
+    refreshDays: 30
+  audience: notes

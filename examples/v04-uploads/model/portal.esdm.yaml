@@ -2,8 +2,8 @@ apiVersion: schema.esdm.io/core/v1
 kind: domain
 name: portal
 description: >-
-  A company portal where each company can set its logo. The upload is a file at the door and a
-  file id in the event.
+  A company portal where each listed company can set its logo. The upload is a file at the door and
+  a file id in the event.
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: bounded-context
@@ -26,7 +26,21 @@ state:
     id: { type: string }
     name: { type: string }
     logo: { type: string }
-  required: [id, name, logo]
+  required: [id, name]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: company-listed
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -65,3 +79,21 @@ data:
           esdm-extensions.io/upload-max: 5MB
   required: [id, logo]
 publishes: [logo-set]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: list-company
+scope:
+  domain: portal
+  boundedContext: listing
+  aggregate: company
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    name: { type: string }
+  required: [id, name]
+publishes: [company-listed]

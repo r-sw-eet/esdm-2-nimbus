@@ -1,6 +1,7 @@
 // The field types of 0017 for definitions made while the app runs: the options each type takes, their limits, and
 // the resolution of a custom field to the typed check of `shared/fields.ts` (R15-56), with the stricter option.
 
+import { checkProblem, customCheck } from './customCheck.ts';
 import type { SelectOption, TypedSpec, TypeOptions } from '../shared/fields.ts';
 
 /** The options each type takes, in the custom field spelling (0017 section 1). */
@@ -22,10 +23,20 @@ export const TYPE_OPTIONS: Record<string, readonly string[]> = {
     'link': ['to', 'many', 'maxItems'],
     'user': ['actors'],
     'location': [],
+    'file': ['upload-max', 'kind'],
+    'image': ['upload-max'],
 };
 
-/** Types a running app cannot take as a custom field: a file needs an upload door of its own (0012). */
-export const NOT_CUSTOM = ['file', 'image'];
+/** UPLOAD_MAX_DEFAULT and UPLOAD_MAX_LIMIT of 0012 section 1: MB is 1 000 000 bytes. */
+export const UPLOAD_MAX_DEFAULT = 10_000_000;
+export const UPLOAD_MAX_LIMIT = 100_000_000;
+const SIZE_UNITS: Record<string, number> = { B: 1, KB: 1_000, MB: 1_000_000, GB: 1_000_000_000 };
+
+/** `500KB`, `5MB` in bytes; null when the text is no size with a unit. */
+export const sizeOf = (text: unknown): number | null => {
+    const match = /^\s*(\d+)\s*(B|KB|MB|GB)\s*$/.exec(String(text ?? ''));
+    return match === null ? null : Number(match[1]) * SIZE_UNITS[match[2]];
+};
 
 export const TEXT_MAX = 1000;
 export const LONG_TEXT_MAX = 10000;
@@ -107,7 +118,7 @@ const selectProblems = (raw: unknown): string | null => {
     return colors.every((c) => COLORS.includes(String(c))) ? null : 'color';
 };
 
-/** The problems of the options of one base type (0017 E3, E4, E6); `check` needs the generator, so it is refused. */
+/** The problems of the options of one base type (0017 E3, E4, E6); a `check` must read only `value` (R15-89). */
 export const optionProblems = (
     base: string,
     options: Rec,
@@ -115,13 +126,24 @@ export const optionProblems = (
 ): Problem[] => {
     const out: Problem[] = [];
     const bad = (option: string, rule: string) => out.push({ option, rule });
-    const allowed = [...(TYPE_OPTIONS[base] ?? []), 'default'];
+    const allowed = [...(TYPE_OPTIONS[base] ?? []), 'default', 'check'];
     for (const [option, value] of Object.entries(options)) {
         if (!allowed.includes(option)) {
-            bad(option, option === 'check' ? 'check' : 'option');
+            bad(option, 'option');
             continue;
         }
         switch (option) {
+            case 'check':
+                if (checkProblem(value) !== null) bad(option, 'check');
+                break;
+            case 'upload-max': {
+                const bytes = sizeOf(value);
+                if (bytes === null || bytes < 1 || bytes > UPLOAD_MAX_LIMIT) bad(option, 'limit');
+                break;
+            }
+            case 'kind':
+                if (!['any', 'document'].includes(String(value))) bad(option, 'limit');
+                break;
             case 'minLength':
             case 'minItems':
                 if (!isWhole(value)) bad(option, 'limit');
@@ -246,7 +268,11 @@ const stricter = (type: TypeOptions, field: TypeOptions): TypeOptions => {
     for (const [option, value] of Object.entries(field)) {
         const given = out[option];
         const order = STRICTER[option];
-        if (given !== undefined && order !== undefined && typeof value === 'number' && typeof given === 'number') {
+        if (option === 'upload-max' && given !== undefined) {
+            out[option] = (sizeOf(value) ?? Infinity) < (sizeOf(given) ?? Infinity) ? value : given;
+        } else if (
+            given !== undefined && order !== undefined && typeof value === 'number' && typeof given === 'number'
+        ) {
             out[option] = order === 'lower' ? Math.min(value, given) : Math.max(value, given);
         } else if (given === undefined) {
             out[option] = value;
@@ -260,6 +286,7 @@ export const loosened = (type: Rec, field: Rec): string[] =>
     Object.entries(field).flatMap(([option, value]) => {
         const given = type[option];
         if (given === undefined) return [];
+        if (option === 'upload-max') return (sizeOf(value) ?? Infinity) > (sizeOf(given) ?? Infinity) ? [option] : [];
         const order = STRICTER[option];
         if (order !== undefined && typeof value === 'number' && typeof given === 'number') {
             return (order === 'lower' ? value > given : value < given) ? [option] : [];
@@ -272,5 +299,9 @@ export const typedSpec = (type: string, own: Rec, named: NamedType | null): Type
     const base = named?.base ?? type;
     const options = stricter(stricter(DEFAULTS[base] ?? {}, typedOptions(named?.options ?? {})), typedOptions(own));
     if ((base === 'select' || base === 'multi-select') && options.options === undefined) options.options = [];
-    return { base, named: named?.name ?? null, message: named?.message ?? null, options, checks: [] };
+    // A named type's check holds for every field of it, then the field's own (0017 section 3).
+    const checks = [named?.options['check'], own['check']]
+        .filter((check): check is string => typeof check === 'string' && checkProblem(check) === null)
+        .map((check) => customCheck(check, base));
+    return { base, named: named?.name ?? null, message: named?.message ?? null, options, checks };
 };

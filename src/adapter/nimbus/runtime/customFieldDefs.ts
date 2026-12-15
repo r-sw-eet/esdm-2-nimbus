@@ -7,7 +7,8 @@ import { append, eraseCustomField, load, setCustomFieldHooks, storeEventToNimbus
 import { type Caller, callerMeta } from '../shared/caller.ts';
 import { type CustomFieldDefinition, useCustomFieldDefinitions } from '../shared/customFields.ts';
 import { forbidden, limitReached, nameTaken, notFound, typeInUse } from '../shared/errors.ts';
-import { checkTyped } from '../shared/fields.ts';
+import { checkTyped, isMinted } from '../shared/fields.ts';
+import { linkIssue } from '../shared/links.ts';
 import {
     BodyCheck,
     decideAndWrite,
@@ -22,10 +23,11 @@ import {
     FACET_BASES,
     loosened,
     type NamedType,
-    NOT_CUSTOM,
     optionProblems,
+    sizeOf,
     TYPE_OPTIONS,
     typedSpec,
+    UPLOAD_MAX_DEFAULT,
 } from './typeRules.ts';
 
 /** CUSTOM_FIELDS_MAX and CUSTOM_FIELDS_BYTES of the blueprint constants. */
@@ -164,7 +166,16 @@ export const checkCustomValues = async <D>(
         }
         const named = namedOf(state, definition.type);
         const spec = typedSpec(definition.type, definition.settings, named);
+        if ((spec.base === 'file' || spec.base === 'image') && !isMinted(value)) {
+            issues.push({ path, rule: 'upload', message: 'an upload field takes a file' });
+            continue;
+        }
         const { failure, value: normalised } = checkTyped(spec, value);
+        const link = failure === null ? await linkIssue(spec, normalised, path) : null;
+        if (link !== null) {
+            issues.push(link);
+            continue;
+        }
         if (failure === null) {
             out[definition.name] = normalised;
             continue;
@@ -182,6 +193,34 @@ export const checkCustomValues = async <D>(
     return { ...body, [property]: out } as D;
 };
 
+/**
+ * R15-90: the custom `file` and `image` fields of a record for the caller's tenant, as upload fields of a multipart
+ * door, each named `<property>.<field>` like its part.
+ */
+export const customUploads = async (
+    record: string,
+    property: string,
+    caller: Caller,
+    open: boolean,
+): Promise<{
+    limits: Record<string, number>;
+    fields: Record<string, { kind: 'image' | 'document' | 'any'; max: number; public: boolean; personal: boolean }>;
+}> => {
+    const { fields, state } = await definitionsOf(caller.tenant, record);
+    const out: Awaited<ReturnType<typeof customUploads>> = { limits: {}, fields: {} };
+    for (const definition of fields) {
+        const spec = typedSpec(definition.type, definition.settings, namedOf(state, definition.type));
+        if (spec.base !== 'file' && spec.base !== 'image') continue;
+        const options = spec.options as Record<string, unknown>;
+        const max = sizeOf(options['upload-max']) ?? UPLOAD_MAX_DEFAULT;
+        const kind = spec.base === 'image' ? 'image' : options['kind'] === 'document' ? 'document' : 'any';
+        const part = property + '.' + definition.name;
+        out.limits[part] = max;
+        out.fields[part] = { kind, max, public: open, personal: definition.personal };
+    }
+    return out;
+};
+
 const refused = (issues: Issue[]) =>
     new InvalidInputException('The provided input is invalid', { errorCode: 'INVALID_INPUT', issues });
 
@@ -193,13 +232,13 @@ const issuesOf = (error: unknown): Issue[] | null =>
  * A body whose model fields pass goes on, and the write path checks its custom fields.
  */
 export const withCustomIssues = async <D>(
-    check: () => D,
+    check: () => D | Promise<D>,
     custom: { record: string; create: boolean; property: string },
     body: unknown,
     caller: Caller,
 ): Promise<D> => {
     try {
-        return check();
+        return await check();
     } catch (error) {
         const first = issuesOf(error);
         if (first === null) throw error;
@@ -261,7 +300,7 @@ const definitionOf = (check: BodyCheck, state: FieldsState | null): FieldDefinit
     const type = check.text('type') ?? '';
     const named = namedOf(state, type);
     const base = named?.base ?? type;
-    if (type !== '' && (TYPE_OPTIONS[base] === undefined || NOT_CUSTOM.includes(base))) {
+    if (type !== '' && TYPE_OPTIONS[base] === undefined) {
         check.issues.push({ path: ['data', 'type'], rule: 'type' });
     }
     const label = check.text('label', false, 200) ?? null;
@@ -302,11 +341,11 @@ const definitionOf = (check: BodyCheck, state: FieldsState | null): FieldDefinit
 const typeOf = (check: BodyCheck): NamedType => {
     const name = check.text('name', true, 63);
     if (name !== undefined && !TYPE_NAME.test(name)) check.issues.push({ path: ['data', 'name'], rule: 'pattern' });
-    if ((name !== undefined && TYPE_OPTIONS[name] !== undefined) || NOT_CUSTOM.includes(name ?? '')) {
+    if (name !== undefined && TYPE_OPTIONS[name] !== undefined) {
         check.issues.push({ path: ['data', 'name'], rule: 'name' });
     }
     const base = check.text('base') ?? '';
-    if (base !== '' && (TYPE_OPTIONS[base] === undefined || NOT_CUSTOM.includes(base))) {
+    if (base !== '' && TYPE_OPTIONS[base] === undefined) {
         check.issues.push({ path: ['data', 'base'], rule: 'type' });
     }
     const label = check.text('label', false, 200) ?? null;

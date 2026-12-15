@@ -5,7 +5,7 @@ import { assertEquals } from '@std/assert';
 import { BOTH, live } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { bearer, claims, postJson, serve, signer } from './v04DoorsKit.ts';
-import { FIELD_EDITS, systemApp } from './v04SystemKit.ts';
+import { systemApp } from './v04SystemKit.ts';
 
 const key = await signer('EdDSA');
 const admin = (tenant: string) =>
@@ -21,7 +21,7 @@ for (const target of BOTH) {
     // blueprint-test: R15-67.retention-per-tenant
     live("a tenant with 7 days and one with 365 days: the sweep erases only the first tenant's value", {
         targets: [target],
-        files: await systemApp('v04-field-types', target, FIELD_EDITS),
+        files: await systemApp('v04-field-types', target),
         env: { AUTH_PUBLIC_KEY: key.publicPem, ...(target === 'nimbus-esdb' ? { PG_URL: await freshDatabase() } : {}) },
     }, async (app) => {
         const api = await serve(app);

@@ -16,6 +16,7 @@ export const GATE_PATH = 'src/shared/gate.ts';
 export const CALLER_PATH = 'src/shared/caller.ts';
 export const FLAGS_PATH = 'src/shared/flags.ts';
 export const FIELDS_PATH = 'src/shared/fields.ts';
+export const LINKS_PATH = 'src/shared/links.ts';
 export const SIGN_IN_PATH = 'src/shared/signIn.ts';
 export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 128;
@@ -57,13 +58,14 @@ const flagLine = (name: string, door: Door, data: string): string[] =>
     door.when === null ? [] : ['    flagGate(' + q(name) + ', ' + q(door.when) + ', ' + whenConst(name) + data + ');'];
 
 /** The gate's view of a door (R15-1). */
-const doorSpec = (name: string, door: Door): string =>
-    '{ name: ' + q(name) + ', actors: ' + (door.actors === null ? 'null' : JSON.stringify(door.actors)) +
+const doorSpec = (name: string, door: Door, context: string): string =>
+    '{ name: ' + q(name) + ', path: ' + q(context + '/' + name) + ', actors: ' +
+    (door.actors === null ? 'null' : JSON.stringify(door.actors)) +
     ', refusesActingAs: ' + door.refusesActingAs + ', needsConfirmed: ' + door.needsConfirmed + ' }';
 
-const doorsConst = (entries: [string, Door][]): string[] => [
+const doorsConst = (entries: [string, Door][], context: string): string[] => [
     'const DOORS: Record<string, DoorSpec> = {',
-    ...entries.map(([name, door]) => '    ' + q(name) + ': ' + doorSpec(name, door) + ','),
+    ...entries.map(([name, door]) => '    ' + q(name) + ': ' + doorSpec(name, door, context) + ','),
     '};',
     '',
 ];
@@ -194,6 +196,14 @@ export function emitCommandHttp(
             ? customProperty(command)
             : null;
     const custom = aggregate.commands.some((command) => customOf(command) !== null);
+    // R15-90: a multipart door also takes the files of the tenant's custom file and image fields.
+    const customFilesOf = (command: Command): boolean =>
+        customOf(command) !== null && command.uploadFields().length > 0 && !whenReadsData(command.door);
+    // 0017 section 4: a link field names records of its `to`; the check reads the event store.
+    const linksOf = (command: Command): boolean =>
+        checksFields(model, command) &&
+        [...command.data].some((field) => field.fieldType?.base === 'link' && field.upload === null);
+    const linked = aggregate.commands.some(linksOf);
     if (register !== null && register.uploadFields().length > 0) {
         throw new Error(`0012: the register command "${register.name}" of own sign-in takes no file`);
     }
@@ -216,7 +226,14 @@ export function emitCommandHttp(
             : []),
         ...(flagged.length > 0 ? ["import { flagGate } from '" + relImport(path, FLAGS_PATH) + "';"] : []),
         ...(auth ? ["import { type DoorSpec, gate } from '" + relImport(path, GATE_PATH) + "';"] : []),
-        ...(custom ? ["import { withCustomIssues } from '" + relImport(path, CUSTOM_DEFS_PATH) + "';"] : []),
+        ...(custom
+            ? [
+                'import { ' +
+                (aggregate.commands.some(customFilesOf) ? 'customUploads, ' : '') +
+                "withCustomIssues } from '" + relImport(path, CUSTOM_DEFS_PATH) + "';",
+            ]
+            : []),
+        ...(linked ? ["import { checkLinked } from '" + relImport(path, LINKS_PATH) + "';"] : []),
         ...(register !== null
             ? [
                 'import { type RegisterSpec, registered, reserveName, unreserve, withNfcPassword } from ' + "'" +
@@ -238,7 +255,11 @@ export function emitCommandHttp(
         lines.push("} from '../core/commands/" + fn + ".command.ts';");
     }
     const consts: string[] = [];
-    if (auth) consts.push(...doorsConst(aggregate.commands.map((command) => [command.name, command.door])));
+    if (auth) {
+        consts.push(
+            ...doorsConst(aggregate.commands.map((command) => [command.name, command.door]), aggregate.boundedContext),
+        );
+    }
     consts.push(...whenConsts(flagged.map((command) => [command.name, command.door])));
     for (const command of checked) consts.push(...fieldsConst(aggregate, command));
     for (const command of uploading) consts.push(...uploadsConst(aggregate, command));
@@ -262,7 +283,16 @@ export function emitCommandHttp(
             const limits = '{ ' + command.uploadFields().map((f) => q(camel(f.name)) + ': ' + f.upload!.maxBytes)
                 .join(', ') +
                 ' }';
-            const read = ['    const { body, files } = await multipartBody(c, ' + limits + ');'];
+            const customFiles = customFilesOf(command);
+            const read = customFiles
+                ? [
+                    '    const custom = await customUploads(' + q(aggregate.name) + ', ' + q(customOf(command)!) +
+                    ', caller, ' + (command.door.actors === null) + ');',
+                    '    const { body, files } = await multipartBody(c, { ...' + limits + ', ...custom.limits });',
+                    '    const uploads: UploadSpec = { ...' + upper + '_UPLOADS, fields: { ...' + upper +
+                    '_UPLOADS.fields, ...custom.fields } };',
+                ]
+                : ['    const { body, files } = await multipartBody(c, ' + limits + ');'];
             if (whenReadsData(command.door)) {
                 lines.push(...read, ...flagLine(command.name, command.door, ', body'), ...gateLine);
             } else {
@@ -272,7 +302,9 @@ export function emitCommandHttp(
                     ...read,
                 );
             }
-            lines.push('    const sniffedFiles = sniffed(' + upper + '_UPLOADS, files);');
+            lines.push(
+                '    const sniffedFiles = sniffed(' + (customFiles ? 'uploads' : upper + '_UPLOADS') + ', files);',
+            );
         } else {
             lines.push('    const body = await commandBody(c);');
             // R15-1: the body, then the flag gate, then the gate (token, actors, acting-as, confirmed), then the fields.
@@ -281,11 +313,15 @@ export function emitCommandHttp(
         if (fields) {
             const input = isRegister ? 'withNfcPassword(body, REGISTER.password)' : 'body';
             const property = customOf(command);
+            const plain = 'checkFields(' + upper + '_FIELDS, ' + input + ')';
+            const check = linksOf(command)
+                ? 'await checkLinked(' + upper + '_FIELDS, ' + input + ', () => ' + plain + ')'
+                : plain;
             lines.push(
                 property === null
-                    ? '    const data = checkFields(' + upper + '_FIELDS, ' + input + ');'
-                    : '    const data = await withCustomIssues(() => checkFields(' + upper + '_FIELDS, ' + input +
-                        '), { record: ' + q(aggregate.name) + ', create: ' + (command.lifecycle === 'create') +
+                    ? '    const data = ' + check + ';'
+                    : '    const data = await withCustomIssues(' + (linksOf(command) ? 'async ' : '') + '() => ' +
+                        check + ', { record: ' + q(aggregate.name) + ', create: ' + (command.lifecycle === 'create') +
                         ', property: ' + q(property) + ' }, body, caller);',
             );
         } else if (upload) {
@@ -293,7 +329,8 @@ export function emitCommandHttp(
         }
         if (upload) {
             lines.push(
-                '    const pending = await storePending(' + upper + '_UPLOADS, ' + (auth ? 'caller' : 'ANONYMOUS') +
+                '    const pending = await storePending(' + (customFilesOf(command) ? 'uploads' : upper + '_UPLOADS') +
+                    ', ' + (auth ? 'caller' : 'ANONYMOUS') +
                     ', data, sniffedFiles);',
             );
         }
@@ -377,7 +414,7 @@ export function emitQueryHttp(
     }
     lines.unshift(...feelImport(whens.join('\n'), relImport(path, FEEL_PATH)));
     lines.push('');
-    if (auth) lines.push(...doorsConst(queries.map(([query]) => [query.name, query.door])));
+    if (auth) lines.push(...doorsConst(queries.map(([query]) => [query.name, query.door]), context.name));
     lines.push(...whens);
     lines.push('const httpQueryRouter = new Hono();');
     lines.push('');

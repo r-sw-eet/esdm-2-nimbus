@@ -5,14 +5,14 @@ import { assertEquals } from '@std/assert';
 import { BOTH, live, type Options } from './live.ts';
 import { freshDatabase } from './stores.ts';
 import { bearer, claims, postJson, serve, signer } from './v04DoorsKit.ts';
-import { FIELD_EDITS, systemApp } from './v04SystemKit.ts';
+import { systemApp } from './v04SystemKit.ts';
 
 const key = await signer('EdDSA');
 const options: Record<string, Options> = {};
 for (const target of BOTH) {
     options[target] = {
         targets: [target],
-        files: await systemApp('v04-field-types', target, FIELD_EDITS),
+        files: await systemApp('v04-field-types', target),
         // On the EventSourcingDB target the custom values live in PostgreSQL.
         env: { AUTH_PUBLIC_KEY: key.publicPem, ...(target === 'nimbus-esdb' ? { PG_URL: await freshDatabase() } : {}) },
     };
@@ -49,9 +49,9 @@ for (const target of BOTH) {
                 assertEquals(code(await define('f50', 'text')), '409 LIMIT_REACHED');
                 // The limit and the names are per tenant: another tenant starts at zero.
                 assertEquals(code(await define('floor', 'text', {}, await admin('t-b'))), 200);
-                // A type a custom field may not take, a setting of no type, a record of no model.
+                // A type that does not exist, a setting of no type, a record of no model.
                 const refused = [
-                    await define('pic', 'image'),
+                    await define('pic', 'picture'),
                     await define('odd', 'integer', { pattern: '^a$' }),
                     await postJson(
                         api.url + '/custom-fields/define-field',

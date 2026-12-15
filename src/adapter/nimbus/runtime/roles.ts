@@ -2,8 +2,7 @@
 // One subject per tenant; the read model `role-grants` answers the gate of every door (R15-16 to R15-18).
 
 import type { Caller } from '../shared/caller.ts';
-import { forbidden, nameTaken, notFound, roleAboveGrantor } from '../shared/errors.ts';
-import { newId } from '../shared/reaction.ts';
+import { forbidden, nameTaken, notFound, roleAboveGrantor, subjectNotPristine } from '../shared/errors.ts';
 import { BodyCheck, decideAndWrite, readRow, type SystemContext, type SystemDoor } from './systemCore.ts';
 import { SYSTEM } from './systemModel.ts';
 
@@ -67,14 +66,15 @@ export const roleLookup = async (subject: string, tenant: string): Promise<{ nam
 export const grantorDoors = (caller: Caller, state: RoleState): Set<string> => {
     const out = new Set<string>();
     for (const door of SYSTEM.doors) {
-        if (door.actors === null || door.actors.some((a) => caller.actors.includes(a))) out.add(door.name);
+        if (door.actors === null || door.actors.some((a) => caller.actors.includes(a))) out.add(door.path);
     }
     for (const role of rolesOf(state, caller.subject ?? '')) role.doors.forEach((door) => out.add(door));
     return out;
 };
 
-const DOOR_NAMES = new Set(SYSTEM.doors.map((d) => d.name));
-const GRANTABLE = new Set(SYSTEM.doors.filter((d) => d.grantable).map((d) => d.name));
+// R15-82: a role names each door by its route, `<context>/<command or query>`, so equal names never mix.
+const DOOR_PATHS = new Set(SYSTEM.doors.map((d) => d.path));
+const GRANTABLE = new Set(SYSTEM.doors.filter((d) => d.grantable).map((d) => d.path));
 
 /** A role may list only grantable doors the grantor can pass; the answer names the others. */
 const withinGrantor = (doors: readonly string[], caller: Caller, state: RoleState): void => {
@@ -92,9 +92,18 @@ const tenantOf = (door: string, caller: Caller): string => {
 const doorList = (check: BodyCheck): string[] | undefined => {
     const doors = check.texts('doors');
     doors?.forEach((door, i) => {
-        if (!DOOR_NAMES.has(door)) check.issues.push({ path: ['data', 'doors', i], rule: 'door' });
+        if (!DOOR_PATHS.has(door)) check.issues.push({ path: ['data', 'doors', i], rule: 'door' });
     });
     return doors;
+};
+
+/** R15-82: the client names a new role's id, by the id rule of every record. */
+const ROLE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+const roleId = (check: BodyCheck, name: string): string | undefined => {
+    const id = check.text(name, true, 128);
+    if (id !== undefined && !ROLE_ID.test(id)) check.issues.push({ path: ['data', name], rule: 'pattern' });
+    return id;
 };
 
 const roleIn = (state: RoleState, id: string): Role => {
@@ -108,17 +117,18 @@ const door = (name: string, run: SystemDoor['run']): SystemDoor => ({ name, acto
 export const ROLE_DOORS: readonly SystemDoor[] = [
     door('define-role', (body, caller, correlation) => {
         const check = new BodyCheck(body);
+        const id = roleId(check, 'id');
         const name = check.text('name');
         const doors = doorList(check);
         check.done();
         const tenant = tenantOf('define-role', caller);
         return decideAndWrite(ROLES, tenant, 'define-role', caller, correlation, (state) => {
             withinGrantor(doors!, caller, state);
+            if (state.roles.some((r) => r.id === id)) throw subjectNotPristine(`role ${id}`);
             if (state.roles.some((r) => r.name === name)) throw nameTaken(name!);
-            const roleId = newId();
             return {
-                events: [{ name: 'role-defined', data: { tenant, roleId, name: name!, doors: doors! } }],
-                result: { id: roleId },
+                events: [{ name: 'role-defined', data: { tenant, roleId: id!, name: name!, doors: doors! } }],
+                result: { id },
             };
         });
     }),
@@ -146,7 +156,7 @@ export const ROLE_DOORS: readonly SystemDoor[] = [
     }),
     door('grant-role', (body, caller, correlation) => {
         const check = new BodyCheck(body);
-        const id = check.text('id');
+        const id = check.text('roleId');
         const subject = check.text('subject');
         check.done();
         const tenant = tenantOf('grant-role', caller);
@@ -160,7 +170,7 @@ export const ROLE_DOORS: readonly SystemDoor[] = [
     }),
     door('revoke-role', (body, caller, correlation) => {
         const check = new BodyCheck(body);
-        const id = check.text('id');
+        const id = check.text('roleId');
         const subject = check.text('subject');
         check.done();
         const tenant = tenantOf('revoke-role', caller);

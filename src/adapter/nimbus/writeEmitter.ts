@@ -810,7 +810,11 @@ export function emitCommandRegistry(
     });
     const lines = ["import { getRouter } from '@nimbus-cqrs/core';"];
     if (specs.length > 0) {
-        lines.push("import { around, type WriteSpec } from '" + relImport(file, WRITE_PATH) + "';");
+        const none = specs.some((s) => s.spec.includes('noCustomValues('));
+        lines.push(
+            'import { around, ' + (none ? 'noCustomValues, ' : '') + "type WriteSpec } from '" +
+                relImport(file, WRITE_PATH) + "';",
+        );
         lines.push(...new Set(specs.flatMap((s) => s.imports)));
     }
     for (const command of aggregate.commands) {

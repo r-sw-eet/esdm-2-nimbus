@@ -7,7 +7,8 @@ import type { WiringPlan } from '../../model/wiring.ts';
 import { q } from './quote.ts';
 import { type NimbusEventSourcingDbAdapter, runtimeFile, SHARED_RUNTIME } from './nimbusAdapter.ts';
 import { wiringTs } from './policyEmitter.ts';
-import { hiddenSpec } from './readEmitter.ts';
+import { customFieldsColumn, hiddenSpec } from './readEmitter.ts';
+import { needsPersonalStore } from './storeEmitter.ts';
 import { stringify as yaml } from '@std/yaml';
 import { envName } from '../../model/auth.ts';
 import { FILE_ROUTES_PATH, filesTs, hasAuth, hasFlags, hasSignIn, hasUploads } from './doorEmitter.ts';
@@ -139,7 +140,7 @@ export function emitDev(
 ): void {
     project.add('src/dev/catalog.ts', catalogTs(adapter, model));
     project.add('src/dev/bpmn.ts', bpmnTs(String(options['bpmnSource'] ?? '')));
-    project.add('src/dev/http.ts', devHttpTs());
+    project.add('src/dev/http.ts', devHttpTs(model));
 }
 
 /**
@@ -454,10 +455,17 @@ export function bpmnTs(bpmnSource: string): string {
         'export const bpmnSource = ' + JSON.stringify(bpmnSource) + ';\n';
 }
 
-export function devHttpTs(): string {
+export function devHttpTs(model: Model | null = null): string {
+    const personal = model !== null && needsPersonalStore(model);
+    const indexes = personal &&
+        model!.boundedContexts.some((c) => c.readModels.some((r) => customFieldsColumn(r) !== null));
     return `import { type Context, Hono } from 'hono';
-import { recent } from '../eventstore/store.ts';
-import { bpmnSource } from './bpmn.ts';
+import { ${personal ? 'chainOf, load, ' : ''}recent${
+        personal ? ', sweepRetention, verify, verifySecret' : ''
+    } } from '../eventstore/store.ts';
+${indexes ? "import { CUSTOM_INDEXES } from '../names.ts';\n" : ''}${
+        personal && hasSignIn(model!) ? "import { ageSignIn } from '../shared/signInStore.ts';\n" : ''
+    }import { bpmnSource } from './bpmn.ts';
 import { catalog } from './catalog.ts';
 
 // Dev-only window onto the app for an external domain console (1003): the
@@ -475,10 +483,66 @@ const devEvents = async (c: Context) => c.json(await recent(50));
 httpDevRouter.get('/_dev/catalog', devCatalog);
 httpDevRouter.get('/_dev/bpmn', devBpmn);
 httpDevRouter.get('/_dev/events', devEvents);
-
+${personal ? devPersonalTs(indexes, hasSignIn(model!)) : ''}
 export default httpDevRouter;
 `;
 }
+
+/** R15-84: the dev actions of an app with personal data, on the console's switch like the rest of 1003. */
+const devPersonalTs = (indexes: boolean, signIn: boolean): string => `
+const bodyOf = async (c: Context): Promise<Record<string, unknown>> => {
+    const body = await c.req.json().catch(() => ({}));
+    return body !== null && typeof body === 'object' && !Array.isArray(body) ? body : {};
+};
+
+// The test clock: how far this process is ahead of the wall clock; the retention sweep reads it${
+    signIn ? ', and the sign-in tables age by each step (R15-94)' : ''
+}.
+let clockAhead = 0;
+
+httpDevRouter.get('/_dev/personal/:subject', async (c) => c.json(await chainOf(c.req.param('subject'))));
+
+httpDevRouter.post('/_dev/verify-secret', async (c) => {
+    const { key, candidate } = await bodyOf(c);
+    if (typeof key !== 'string' || typeof candidate !== 'string') return c.json({ error: 'key and candidate are texts' }, 400);
+    return c.json({ value: await verifySecret(key, candidate) });
+});
+
+httpDevRouter.post('/_dev/advance-clock', async (c) => {
+    const { minutes = 0, days = 0 } = await bodyOf(c);
+    if (typeof minutes !== 'number' || typeof days !== 'number' || minutes < 0 || days < 0) {
+        return c.json({ error: 'minutes and days are numbers of at least 0' }, 400);
+    }
+    const step = (minutes + days * 1440) * 60_000;
+    clockAhead += step;
+${signIn ? '    await ageSignIn(step);\n' : ''}    const now = Date.now() + clockAhead;
+    return c.json({ ok: true, now: new Date(now).toISOString(), erased: await sweepRetention(now) });
+});
+
+httpDevRouter.post('/_dev/rebuild-read-models', async (c) => {
+    const rebuilt: Record<string, number> = {};
+${
+    indexes
+        ? '    for (const [name, rebuild] of Object.entries(CUSTOM_INDEXES)) rebuilt[name] = await rebuild();'
+        : '    // No read model of this app has custom fields: nothing is fed from personal_events.'
+}
+    return c.json({ ok: true, rebuilt });
+});
+
+httpDevRouter.post('/_dev/replay', async (c) => {
+    const stored = await recent(Number.MAX_SAFE_INTEGER);
+    let events = 0;
+    for (const subject of new Set(stored.map((row) => '/' + row.aggregate + '/' + row.aggregate_id))) {
+        for await (const _event of load(subject)) events++;
+    }
+    return c.json({ ok: events === stored.length, events, stored: stored.length });
+});
+
+httpDevRouter.post('/_dev/verify-hashes', async (c) => {
+    const report = await verify();
+    return c.json({ ok: report.intact, ...report });
+});
+`;
 
 export function emitBootstrap(
     adapter: NimbusEventSourcingDbAdapter,
@@ -493,7 +557,7 @@ export function emitBootstrap(
     project.add('Dockerfile', dockerfile(auth !== null, app.uploads));
     project.add(
         'compose.yaml',
-        composeWithEnv(composeYaml(adapter, appName, app), [...authEnvNames(adapter, model), ...flagEnvNames(model)]),
+        composeWithEnv(composeYaml(adapter, appName, app), [...authEnvNames(model), ...flagEnvNames(model)]),
     );
     project.add('compose.override.yaml', composeOverrideYaml(adapter));
     project.add('README.md', adapter.appReadme(appName));
@@ -644,12 +708,12 @@ export const AUTH_MODEL: AuthModel = {
 }
 
 /** The variables of `auth.yaml` and of own sign-in that both app roles get from the environment. */
-export function authEnvNames(adapter: NimbusEventSourcingDbAdapter, model: Model): string[] {
+export function authEnvNames(model: Model): string[] {
     if (!hasAuth(model)) return [];
     const auth = model.auth.config!;
     const named = [auth.key, auth.issuer, auth.issue?.privateKey ?? null, auth.audience].map(envName);
-    const onPostgres = adapter.eventStoreEnv('').some(([name]) => name === 'POSTGRES_URL');
-    const signIn = hasSignIn(model) ? ['APP_BASE_URL', 'SIGN_IN_DELIVERY_URL', ...(onPostgres ? [] : ['PG_URL'])] : [];
+    // PG_URL of the personal store comes with the store's own settings.
+    const signIn = hasSignIn(model) ? ['APP_BASE_URL', 'SIGN_IN_DELIVERY_URL'] : [];
     return [...new Set([...named.filter((name): name is string => name !== null), ...signIn])];
 }
 

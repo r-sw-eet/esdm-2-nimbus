@@ -165,8 +165,8 @@ import { gate, prepareAuth, setActingSessionCheck } from './src/shared/gate.ts';
 await prepareAuth({ actors: ['company-admin', 'support-agent'], actingAs: ['support-agent'] });
 const web = new Hono();
 web.onError((error, c) => c.json(toHttp(error).body, toHttp(error).status as 401));
-const refusing = { name: 'delist-company', actors: ['company-admin'], refusesActingAs: true, needsConfirmed: false };
-const open = { ...refusing, name: 'change-company-profile', refusesActingAs: false };
+const refusing = { name: 'delist-company', path: 'companies/delist-company', actors: ['company-admin'], refusesActingAs: true, needsConfirmed: false };
+const open = { ...refusing, name: 'change-company-profile', path: 'companies/change-company-profile', refusesActingAs: false };
 web.post('/refusing', async (c) => c.json(await gate(c, refusing)));
 web.post('/open', async (c) => c.json(await gate(c, open)));
 const ask = async (path, token) => {

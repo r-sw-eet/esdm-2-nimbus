@@ -77,6 +77,9 @@ export const writeSpec = (
             }, data, caller),`,
         );
         imports.push(`import { checkCustomValues } from '${relImport(file, CUSTOM_DEFS_PATH)}';`);
+    } else if (custom !== null) {
+        // R15-88: without a definitions context no custom field is defined, so every value is unknown.
+        parts.push(`    custom: (data) => noCustomValues(${q(custom)}, data),`);
     }
     if (parts.length === 0) return null;
     return {
@@ -117,11 +120,13 @@ export const systemParts = (model: Model): { roles: boolean; acting: boolean; fi
 export const needsSystem = (model: Model): boolean => Object.values(systemParts(model)).some((on) => on);
 
 const runtime = (name: string): string => Deno.readTextFileSync(new URL('./runtime/' + name, import.meta.url));
+const feelSource = (name: string): string => Deno.readTextFileSync(new URL('../../feel/' + name, import.meta.url));
 
 const systemModelTs = (model: Model, source: string): string => {
     const doors = model.doors().map((door) => {
         const { name, door: spec } = door.kind === 'command' ? door.command : door.query;
-        return { name, actors: spec.actors, grantable: spec.grantable };
+        const context = door.kind === 'command' ? door.aggregate.boundedContext : door.query.boundedContext;
+        return { path: context + '/' + name, actors: spec.actors, grantable: spec.grantable };
     });
     const modelTypes = Object.fromEntries(
         [...model.fieldTypes].map(([name, t]) => [name, {
@@ -224,6 +229,10 @@ export const systemFiles = (model: Model, source: string): Map<string, string> =
     if (parts.fields) {
         files.set(SYSTEM_DIR + 'customFieldDefs.ts', runtime('customFieldDefs.ts'));
         files.set(SYSTEM_DIR + 'typeRules.ts', runtime('typeRules.ts'));
+        // R15-89: a tenant's `check` is parsed while the app runs, with the generator's own FEEL parser.
+        files.set(SYSTEM_DIR + 'customCheck.ts', runtime('customCheck.ts'));
+        files.set(SYSTEM_DIR + 'feel/lexer.ts', feelSource('lexer.ts'));
+        files.set(SYSTEM_DIR + 'feel/parser.ts', feelSource('parser.ts'));
     }
     files.set(SYSTEM_HTTP_PATH, systemHttpTs(parts));
     files.set(SYSTEM_BOOT_PATH, systemBootTs(parts));

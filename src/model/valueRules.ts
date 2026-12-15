@@ -123,7 +123,10 @@ const planned = (aggregate: Aggregate, command: Command): Findings & { rules: Ma
             continue;
         }
         const errors = found.errors.length;
-        const rule = ruleOf(field.schema, `"${field.name}"`, found);
+        const judged = ruleOf(field.schema, `"${field.name}"`, found);
+        // R15-86: a typed datetime has its own stored form, which the date-time format would widen again.
+        const { format: _format, ...unformatted } = judged;
+        const rule = field.schema['x-field-type'] === 'datetime' ? unformatted : judged;
         if (asksMore(rule)) rules.set(field.name, rule);
         if (!field.hasDefault || found.errors.length > errors) continue;
         const issues: Issue[] = [];

@@ -8,12 +8,24 @@ description: >-
 metadata:
   annotations:
     esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: account-manager
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: bounded-context
 name: customers
 scope:
   domain: crm
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: account-manager
+description: Staff of a tenant who defines the tenant's custom fields.
+scope:
+  domain: crm
+  boundedContext: customers
+type: human
+responsibilities:
+  - define the custom fields of the tenant's customers
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: aggregate
@@ -30,8 +42,7 @@ state:
     id: { type: string }
     name: { type: string }
     email: { type: string }
-    status: { type: string, default: active }
-  required: [id, name, email, status]
+  required: [id, name, email]
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -48,7 +59,8 @@ data:
     email: { type: string, x-data-class: personal }
     password: { type: string, x-data-class: secret, x-secret: hash }
     customFields: { type: object, x-custom-fields: { endEvents: [forgotten] } }
-  required: [id, name, email, password]
+    status: { type: string, default: active, x-data-class: none }
+  required: [id, name, email, password, status]
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: event
@@ -75,7 +87,8 @@ data:
   type: object
   properties:
     id: { type: string, x-data-class: none }
-  required: [id]
+    status: { type: string, default: erased, x-data-class: none }
+  required: [id, status]
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: command
@@ -154,7 +167,7 @@ projections:
   - boundedContext: customers
     aggregate: customer
     event: registered
-    rule: Insert a row with the id; name, email and customFields are joined from their chains at read time.
+    rule: Insert a row with the id and status; name, email and customFields are joined from their chains at read time.
   - boundedContext: customers
     aggregate: customer
     event: email-changed

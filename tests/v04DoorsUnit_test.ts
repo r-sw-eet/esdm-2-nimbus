@@ -217,7 +217,7 @@ Deno.test('the field issues come in schema order, one per field, with rule and l
     assertEquals(answer[0], [400, {
         errorCode: 'INVALID_INPUT',
         issues: [
-            { path: ['data', 'title'], rule: 'text' },
+            { path: ['data', 'title'], rule: 'type' },
             {
                 path: ['data', 'zip'],
                 rule: 'pattern',
@@ -232,13 +232,13 @@ Deno.test('the field issues come in schema order, one per field, with rule and l
             { path: ['data', 'slot'], rule: 'precision', limit: 'minute' },
             { path: ['data', 'tier'], rule: 'options' },
             { path: ['data', 'tags'], rule: 'uniqueItems' },
-            { path: ['data', 'where'], rule: 'location' },
+            { path: ['data', 'where'], rule: 'type' },
         ],
     }]);
     assertEquals(answer[1][1].issues, [
         { path: ['data', 'title'], rule: 'maxLength', limit: 80 },
-        { path: ['data', 'contact'], rule: 'email' },
-        { path: ['data', 'web'], rule: 'url', limit: ['https', 'http'] },
+        { path: ['data', 'contact'], rule: 'type' },
+        { path: ['data', 'web'], rule: 'type', limit: ['https', 'http'] },
         { path: ['data', 'seats'], rule: 'minimum', limit: 1 },
     ]);
     assertEquals(answer[2][1].issues, [{ path: ['data', 'title'], rule: 'required' }]);
@@ -264,11 +264,11 @@ return [
     assertEquals(answer, [
         { failure: null, value: '+49555212345' },
         { failure: null, value: '+442079460958' },
-        { failure: { rule: 'phone' }, value: '12' },
+        { failure: { rule: 'type' }, value: '12' },
         { failure: null, value: 'Ada.Lovelace@example.org' },
-        { failure: null, value: '2026-12-13T09:15:30.000Z' },
-        { failure: null, value: '2026-12-13T09:15:00.000Z' },
-        { failure: { rule: 'datetime' }, value: '2026-12-13T10:15:30' },
+        { failure: null, value: '2026-12-13T09:15:30Z' },
+        { failure: null, value: '2026-12-13T09:15:00Z' },
+        { failure: { rule: 'type' }, value: '2026-12-13T10:15:30' },
     ]);
 });
 

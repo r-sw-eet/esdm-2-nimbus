@@ -265,7 +265,7 @@ const extraImports = (
             'customRequest',
             'type CustomRequest',
             'type CustomSpec',
-            ...(search ? ['customSearch', 'customSearchNeeded'] : ['customSortedPage']),
+            ...(search ? ['customSearch', 'customSearchNeeded'] : ['customFacets', 'customSortedPage']),
         ]
         : [];
     return [
@@ -444,12 +444,18 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
     } else if (!search) {
         lines.push('    const page = Number(p.page);');
         lines.push('    const size = Number(p.pageSize);');
+        const counted = custom !== null ? ', ...facets' : '';
         if (custom !== null) {
+            lines.push('    const facets = custom.asked === null');
+            lines.push('        ? {}');
+            lines.push('        : { facets: await customFacets(collection, constraints, p, CUSTOM, custom.asked) };');
             lines.push('    if (custom.sort !== null) {');
             lines.push(
                 '        const sorted = await customSortedPage(collection, filter, CUSTOM, custom.sort, page, size, COLUMNS);',
             );
-            lines.push('        return { items: ' + joined('sorted.items.map(toRow)') + ', total: sorted.total };');
+            lines.push(
+                '        return { items: ' + joined('sorted.items.map(toRow)') + ', total: sorted.total, ...facets };',
+            );
             lines.push('    }');
         }
         lines.push("    const order = mongoSort(SORTS[String(p.sort ?? '')] ?? [], " + q(key) + ');');
@@ -457,7 +463,7 @@ export const plannedQueryModule = (ctx: QueryEmitContext): string[] => {
             '    const { items, total } = await pageOf(collection, filter, order, size, (page - 1) * size, COLUMNS);',
         );
         lines.push('');
-        lines.push('    return { items: ' + joined('items.map(toRow)') + ', total };');
+        lines.push('    return { items: ' + joined('items.map(toRow)') + ', total' + counted + ' };');
     } else {
         lines.push('    try {');
         lines.push("        const sortKeys = SORTS[String(p.sort ?? '')] ?? [];");

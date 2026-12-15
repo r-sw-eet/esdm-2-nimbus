@@ -229,8 +229,8 @@ live('a reset proves the mailbox: an account never confirmed is confirmed after 
             (await doors
                 .sql`SELECT confirmed_at IS NOT NULL AS c FROM sign_in_accounts WHERE account = ${mail.account}`)[0].c;
         assertEquals(await confirmed(), false);
-        const answer = await postJson(doors.url + '/auth/reset', { token: mail.token, newPassword: PASSWORD + ' 2' });
-        assertEquals(answer.status, 204);
+        const answer = await postJson(doors.url + '/auth/reset', { token: mail.token, password: PASSWORD + ' 2' });
+        assertEquals(answer.status, 200);
         assertEquals(await confirmed(), true);
     });
 });

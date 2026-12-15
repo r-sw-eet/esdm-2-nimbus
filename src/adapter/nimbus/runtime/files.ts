@@ -10,6 +10,7 @@ import type { Context } from 'hono';
 import type { Caller } from './caller.ts';
 import { accessDenied, fileKind, notFound } from './errors.ts';
 import { describe } from './failure.ts';
+import { withMinted } from './fields.ts';
 
 /** FILE_SNIFF_BYTES of the blueprint constants: the kind is read from this many first bytes only (R15-48). */
 export const FILE_SNIFF_BYTES = 8_192;
@@ -203,7 +204,10 @@ export const storePending = async (
                 state: 'pending',
                 at: Date.now(),
             });
-            data[field] = id;
+            // A custom upload field is named `<property>.<field>` (R15-90).
+            const [property, custom] = field.split('.', 2);
+            if (custom === undefined) data[field] = id;
+            else data[property] = { ...(data[property] as Record<string, unknown> | undefined ?? {}), [custom]: id };
         }
     } catch (error) {
         await dropPending(ids);
@@ -254,7 +258,7 @@ const keepStored = async (ids: string[]): Promise<void> => {
 export const withFiles = async <T>(ids: string[], run: () => Promise<T>): Promise<T> => {
     let result: T;
     try {
-        result = await run();
+        result = await withMinted(ids, run);
     } catch (error) {
         if (error instanceof Exception && (error.statusCode ?? 500) < 500) await dropPending(ids);
         throw error;

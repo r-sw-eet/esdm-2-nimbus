@@ -148,7 +148,7 @@ live('a refresh rotates the pair; a reused refresh token ends its whole family',
         assertEquals((await doors.notes(second.body.accessToken)).status, 401);
         // Sign-out ends a fresh family the same way.
         const third = (await doors.signIn('ada@example.org')).body;
-        assertEquals((await doors.signOut(third.refreshToken)).status, 204);
+        assertEquals((await doors.signOut(third.refreshToken)).status, 200);
         assertEquals((await doors.notes(third.accessToken)).status, 401);
         assertEquals((await doors.refresh(third.refreshToken)).status, 401);
     });
@@ -162,8 +162,8 @@ live('a reset token works once and not after 30 minutes; a confirmation token co
         const unknown = await postJson(doors.url + '/auth/reset-request', { name: 'nobody@example.org' });
         assertEquals([requested.status, unknown.status, requested.text], [202, 202, unknown.text]);
         const token = await doors.tokenFor('a-1', 'reset');
-        const reset = (t: string) => postJson(doors.url + '/auth/reset', { token: t, newPassword: 'a new password 1' });
-        assertEquals((await reset(token)).status, 204);
+        const reset = (t: string) => postJson(doors.url + '/auth/reset', { token: t, password: 'a new password 1' });
+        assertEquals((await reset(token)).status, 200);
         assertEquals((await reset(token)).status, 401);
         assertEquals((await doors.signIn('ada@example.org')).status, 401);
         assertEquals((await doors.signIn('ada@example.org', 'a new password 1')).status, 200);
@@ -181,7 +181,7 @@ live('a reset token works once and not after 30 minutes; a confirmation token co
         assertEquals((await reset(late)).status, 401);
         const confirm = await doors.tokenFor('a-1', 'confirm');
         const confirmed = (t: string) => postJson(doors.url + '/auth/confirm', { token: t });
-        assertEquals([(await confirmed(confirm)).status, (await confirmed(confirm)).status], [204, 401]);
+        assertEquals([(await confirmed(confirm)).status, (await confirmed(confirm)).status], [200, 401]);
     });
 });
 
@@ -202,7 +202,7 @@ live('a password change ends every other session and keeps the calling one', BAS
         }]]);
         assertEquals(
             (await change(calling.accessToken, { currentPassword: PASSWORD, newPassword: 'another password' })).status,
-            204,
+            200,
         );
         assertEquals((await doors.notes(calling.accessToken)).status, 200);
         assertEquals((await doors.refresh(calling.refreshToken)).status, 200);
@@ -213,6 +213,7 @@ live('a password change ends every other session and keeps the calling one', BAS
 });
 
 // blueprint-test: R15-28.no-secrets-anywhere
+// blueprint-test: R15-93.delivery-url
 live(
     'no password, token or hash in the log, an answer, an error body, /_dev or the sign-in tables',
     BASE,
@@ -279,10 +280,70 @@ live(
             }]);
             assertEquals(
                 (await postJson(doors.url + '/auth/confirm', { token: await doors.tokenFor('a-1', 'confirm') })).status,
-                204,
+                200,
             );
             const fields = await write({ id: 'n-1' });
             assertEquals([fields.status, fields.body.error], [400, 'INVALID_INPUT']);
         });
     },
 );
+
+// blueprint-test: R15-91.auth-bodies
+// blueprint-test: R15-92.auth-ok
+live('reset takes { token, password }; the doors that hand nothing back answer 200 { ok: true }', BASE, async (app) => {
+    await signInApp(app, async (doors) => {
+        await doors.register('a-1', 'ada@example.org');
+        const confirmed = await postJson(doors.url + '/auth/confirm', {
+            token: await doors.tokenFor('a-1', 'confirm'),
+        });
+        await postJson(doors.url + '/auth/reset-request', { name: 'ada@example.org' });
+        const token = await doors.tokenFor('a-1', 'reset');
+        const reset = (body: unknown) => postJson(doors.url + '/auth/reset', body);
+        const old = await reset({ token, newPassword: 'a new password 1' });
+        const short = await reset({ token, password: 'short' });
+        const passed = await reset({ token, password: 'a new password 1' });
+        const session = (await doors.signIn('ada@example.org', 'a new password 1')).body;
+        const changed = await postJson(
+            doors.url + '/auth/change-password',
+            { currentPassword: 'a new password 1', newPassword: 'another password' },
+            bearer(session.accessToken),
+        );
+        const out = await doors.signOut(session.refreshToken);
+        assertEquals(
+            {
+                old: [old.status, old.body.details.issues],
+                short: [short.status, short.body.details.issues],
+                done: [confirmed, passed, changed, out].map((a) => [a.status, a.body]),
+            },
+            {
+                old: [400, [{ path: ['password'], rule: 'required' }]],
+                short: [400, [{ path: ['password'], rule: 'minLength', limit: 10 }]],
+                done: [[200, { ok: true }], [200, { ok: true }], [200, { ok: true }], [200, { ok: true }]],
+            },
+        );
+    });
+});
+
+// blueprint-test: R15-94.clock-ages-sign-in
+live('advance-clock ages the sign-in tables: a mail window runs out, and so does a reset token', BASE, async (app) => {
+    await signInApp(app, async (doors) => {
+        await doors.register('a-1', 'ada@example.org');
+        await doors.tokenFor('a-1', 'confirm');
+        const request = () => postJson(doors.url + '/auth/reset-request', { name: 'ada@example.org' });
+        const resets = async () => {
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            return doors.delivery.got.filter((d) => d.purpose === 'reset').length;
+        };
+        // MAIL_PER_NAME is 3 an hour, and the confirmation mail was the first.
+        for (let i = 0; i < 3; i++) await request();
+        const held = await resets();
+        const clock = (minutes: number) => postJson(doors.url + '/_dev/advance-clock', { minutes });
+        await clock(61);
+        await request();
+        const after = await resets();
+        const token = doors.delivery.got.filter((d) => d.purpose === 'reset').at(-1)!.token;
+        await clock(31);
+        const late = await postJson(doors.url + '/auth/reset', { token, password: 'a new password 1' });
+        assertEquals([held, after, late.status], [2, 3, 401]);
+    });
+});

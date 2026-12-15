@@ -7,6 +7,18 @@ description: >-
 metadata:
   annotations:
     esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: site-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: site-admin
+description: Staff of a tenant who defines the tenant's custom fields and types.
+scope:
+  domain: sites
+  boundedContext: registry
+type: human
+responsibilities:
+  - define the custom fields and named types of the tenant's sites
 ---
 apiVersion: schema.esdm.io/core/v1
 kind: bounded-context
@@ -44,7 +56,7 @@ state:
     tags: { type: array }
     partner: { type: string }
     owner: { type: string }
-    logo: { type: string }
+    logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
     where: { type: object }
   required: [id]
 ---
@@ -149,7 +161,7 @@ schema:
     logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
     where: { type: object }
     customFields: { type: object, x-custom-fields: { endEvents: [] } }
-  required: [id]
+  required: [id, title, tier]
 projections:
   - boundedContext: registry
     aggregate: site
@@ -163,6 +175,13 @@ scope:
   domain: sites
   boundedContext: registry
 readModel: sites
+parameters:
+  type: object
+  properties:
+    sort:
+      type: string
+      enum: [title, tier, -tier]
+      default: title
 result:
   type: array
   items:

@@ -85,6 +85,10 @@ const SHAPES: Record<string, Shape> = {
         input: ['id', 'subject', 'type', 'source', 'correlation', 'causation', 'data', 'time'],
         expect: [],
     },
+    'hash-chain-v2': {
+        input: ['id', 'subject', 'type', 'source', 'correlation', 'causation', 'data', 'time'],
+        expect: [],
+    },
     'lifecycle': { input: ['name', 'annotation'], expect: ['error'] },
     'list': { input: ['query', 'rows', 'request'], expect: PAGE },
     'list-product': { input: ['query', 'filter'], expect: [] },

@@ -68,4 +68,4 @@ export const envelope = (
         },
     });
 
-export const V2_VECTOR = new URL('./v04/hash-chain-v2.json', import.meta.url);
+export const V2_VECTOR = new URL('./family/vectors/hash-chain-v2.json', import.meta.url);

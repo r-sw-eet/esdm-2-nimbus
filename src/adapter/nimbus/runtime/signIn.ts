@@ -252,8 +252,8 @@ const texts = async (c: Context, names: string[]): Promise<Record<string, string
     return Object.fromEntries(names.map((name) => [name, record[name] as string]));
 };
 
-const newPasswordChecked = (password: string): string => {
-    const issue = passwordIssue(password, ['newPassword']);
+const newPasswordChecked = (password: string, field: string): string => {
+    const issue = passwordIssue(password, [field]);
     if (issue !== null) throw invalidInput('The provided input is invalid', { issues: [issue] });
     return password.normalize('NFC');
 };
@@ -279,6 +279,9 @@ const ownPayload = async (c: Context): Promise<{ account: string; family: string
     }
     return { account, family };
 };
+
+/** R15-92: a door of section 10 that hands nothing back answers 200 with this body, as 1004 lists no 204. */
+const DONE = { ok: true };
 
 /** The doors of section 10 and the key set; all public, all private to the cache (R15-4). */
 export const signInRouter = (): Hono => {
@@ -333,20 +336,20 @@ export const signInRouter = (): Hono => {
         const family = await store.liveFamily(await store.tokenHash(refreshToken));
         if (family === null) throw tokenInvalid();
         await store.endFamily(family);
-        return c.body(null, 204);
+        return c.json(DONE);
     });
 
     router.post('/auth/change-password', async (c) => {
         const { account, family } = await ownPayload(c);
         const { currentPassword, newPassword } = await texts(c, ['currentPassword', 'newPassword']);
-        const next = newPasswordChecked(newPassword);
+        const next = newPasswordChecked(newPassword, 'newPassword');
         const hash = await passwordHash(account);
         if (!await busyAnswer(c, () => argonVerifyOrDummy(currentPassword.normalize('NFC'), hash))) {
             throw signInFailed();
         }
         await busyAnswer(c, () => setPassword(account, next));
         await store.endAccountSessions(account, family);
-        return c.body(null, 204);
+        return c.json(DONE);
     });
 
     router.post('/auth/reset-request', async (c) => {
@@ -370,15 +373,16 @@ export const signInRouter = (): Hono => {
     });
 
     router.post('/auth/reset', async (c) => {
-        const { token, newPassword } = await texts(c, ['token', 'newPassword']);
-        const next = newPasswordChecked(newPassword);
+        // R15-91: one new password, so its field is `password`.
+        const { token, password } = await texts(c, ['token', 'password']);
+        const next = newPasswordChecked(password, 'password');
         const account = await store.useToken(await store.tokenHash(token), 'reset');
         if (account === null) throw tokenInvalid();
         await busyAnswer(c, () => setPassword(account, next));
         // The reset token came by mail, so it proves the mailbox as a confirmation would (R15-72).
         await store.confirmAccount(account);
         await store.endAccountSessions(account, null);
-        return c.body(null, 204);
+        return c.json(DONE);
     });
 
     router.post('/auth/confirm', async (c) => {
@@ -386,7 +390,7 @@ export const signInRouter = (): Hono => {
         const account = await store.useToken(await store.tokenHash(token), 'confirm');
         if (account === null) throw tokenInvalid();
         await store.confirmAccount(account);
-        return c.body(null, 204);
+        return c.json(DONE);
     });
 
     router.get('/.well-known/jwks.json', (c) => {

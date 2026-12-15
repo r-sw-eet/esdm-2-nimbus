@@ -28,8 +28,8 @@ import { SYSTEM } from './systemModel.ts';
 export interface SystemModel {
     domain: string;
     source: string;
-    /** Every door of the model with its actors (null: public) and whether a custom role may open it. */
-    doors: readonly { name: string; actors: readonly string[] | null; grantable: boolean }[];
+    /** Every door of the model by its route, with its actors (null: public) and whether a custom role may open it. */
+    doors: readonly { path: string; actors: readonly string[] | null; grantable: boolean }[];
     roleAdmins: readonly string[];
     actingAs: readonly string[];
     /** The aggregates with custom fields, each with its `endEvents`. */
@@ -289,7 +289,13 @@ export interface SystemDoor {
  */
 export const mount = (web: Hono, context: string, doors: readonly SystemDoor[], refusesActingAs: boolean): void => {
     for (const door of doors) {
-        const spec = { name: door.name, actors: door.actors, refusesActingAs, needsConfirmed: false };
+        const spec = {
+            name: door.name,
+            path: `${context}/${door.name}`,
+            actors: door.actors,
+            refusesActingAs,
+            needsConfirmed: false,
+        };
         web.post(`/${context}/${door.name}`, async (c) => {
             const body = await commandBody(c);
             const caller = await gate(c, spec);

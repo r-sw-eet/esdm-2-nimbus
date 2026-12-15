@@ -3,7 +3,17 @@
 
 import { InvalidInputException } from '@nimbus-cqrs/core';
 import { parsePhoneNumberWithError } from 'libphonenumber-js/max';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { inUtc, isDay, type Issue, judge, type Rule } from './values.ts';
+
+const minted = new AsyncLocalStorage<ReadonlySet<string>>();
+
+/** Runs a command with the file ids its request stored: only those may fill an upload field (0012 section 3). */
+export const withMinted = <T>(ids: readonly string[], run: () => Promise<T>): Promise<T> =>
+    minted.run(new Set(ids), run);
+
+/** Whether the request of this command stored the file with this id. */
+export const isMinted = (id: unknown): boolean => typeof id === 'string' && (minted.getStore()?.has(id) ?? false);
 
 export const PATTERN_LIMIT_MS = 50;
 export const EMAIL_MAX = 254;
@@ -118,14 +128,15 @@ const decimals = (value: number): number => {
 const limitValue = (limit: number | string | undefined, now: Date): number | string | undefined =>
     limit === 'today' ? now.toISOString().slice(0, 10) : limit === 'now' ? now.toISOString() : limit;
 
+/** The type's own check of 0017 section 1; a value it refuses is rule `type`, like a wrong JSON type (R15-85). */
 const ownCheck = (base: string, options: TypeOptions, value: unknown): Outcome => {
     const ok = (v: unknown = value): Outcome => ({ failure: null, value: v });
     const bad = (rule: string, limit?: unknown): Outcome => ({ failure: fail(rule, limit), value });
     switch (base) {
         case 'text':
-            return CONTROL.test(value as string) ? bad('text') : ok();
+            return CONTROL.test(value as string) ? bad('type') : ok();
         case 'long-text':
-            return CONTROL_BUT_BREAKS.test(value as string) ? bad('long-text') : ok();
+            return CONTROL_BUT_BREAKS.test(value as string) ? bad('type') : ok();
         case 'email': {
             const text = value as string;
             const at = text.split('@');
@@ -133,7 +144,7 @@ const ownCheck = (base: string, options: TypeOptions, value: unknown): Outcome =
                 [...text].length > EMAIL_MAX || at.length !== 2 || at[0] === '' ||
                 !/^[^.\s]+(\.[^.\s]+)+$/.test(at[1]) ||
                 /\s/.test(text) || CONTROL.test(text)
-            ) return bad('email');
+            ) return bad('type');
             return ok(`${at[0]}@${at[1].toLowerCase()}`);
         }
         case 'url': {
@@ -142,18 +153,18 @@ const ownCheck = (base: string, options: TypeOptions, value: unknown): Outcome =
                 const url = new URL(value as string);
                 return schemes.includes(url.protocol.replace(/:$/, '')) && !/\s/.test(value as string)
                     ? ok()
-                    : bad('url', schemes);
+                    : bad('type', schemes);
             } catch {
-                return bad('url', schemes);
+                return bad('type', schemes);
             }
         }
         case 'phone': {
             try {
                 // deno-lint-ignore no-explicit-any
                 const parsed = parsePhoneNumberWithError(value as string, options.region as any);
-                return parsed.isValid() ? ok(parsed.number) : bad('phone');
+                return parsed.isValid() ? ok(parsed.number) : bad('type');
             } catch {
-                return bad('phone');
+                return bad('type');
             }
         }
         case 'rating': {
@@ -161,13 +172,13 @@ const ownCheck = (base: string, options: TypeOptions, value: unknown): Outcome =
             return (value as number) < 1 ? bad('minimum', 1) : (value as number) > max ? bad('max', max) : ok();
         }
         case 'date':
-            return isDay(value as string) ? ok() : bad('date');
+            return isDay(value as string) ? ok() : bad('type');
         case 'datetime': {
             const utc = inUtc(value as string);
-            if (utc === null) return bad('datetime');
-            // Stored with the precision of the field: the smaller parts are cut off.
+            if (utc === null) return bad('type');
+            // R15-86: stored with the precision of the field, never finer than a second, so without a fraction.
             const cut = options.precision === 'minute' ? 16 : 19;
-            return ok(utc.slice(0, cut) + (cut === 16 ? ':00' : '') + '.000Z');
+            return ok(utc.slice(0, cut) + (cut === 16 ? ':00' : '') + 'Z');
         }
         case 'duration':
             return options.precision === 'minute' && (value as number) % 60 !== 0 ? bad('precision', 'minute') : ok();
@@ -183,11 +194,11 @@ const ownCheck = (base: string, options: TypeOptions, value: unknown): Outcome =
         case 'user':
         case 'file':
         case 'image':
-            return (value as string) === '' ? bad(base) : ok();
+            return (value as string) === '' ? bad('type') : ok();
         case 'location': {
             const { lat, lng } = value as { lat?: unknown; lng?: unknown };
-            if (typeof lat !== 'number' || typeof lng !== 'number') return bad('location');
-            return lat < -90 || lat > 90 || lng < -180 || lng > 180 ? bad('location') : ok();
+            if (typeof lat !== 'number' || typeof lng !== 'number') return bad('type');
+            return lat < -90 || lat > 90 || lng < -180 || lng > 180 ? bad('type') : ok();
         }
         default:
             return ok();
@@ -257,7 +268,7 @@ export const checkTyped = (spec: TypedSpec, value: unknown, now: Date = new Date
     const type = spec.base === 'link' && spec.options.many === true ? 'array' : JSON_TYPE[spec.base];
     if (type !== undefined && !isType(value, type)) return { failure: fail('type', type), value };
     if (spec.base === 'link' && Array.isArray(value)) {
-        if (value.some((id) => typeof id !== 'string' || id === '')) return { failure: fail('link'), value };
+        if (value.some((id) => typeof id !== 'string' || id === '')) return { failure: fail('type'), value };
         return { failure: keywords(spec.base, spec.options, value, now), value };
     }
     const own = ownCheck(spec.base, spec.options, value);

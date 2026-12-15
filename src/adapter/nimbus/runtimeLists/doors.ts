@@ -5,6 +5,7 @@ export const RUNTIME: readonly [string, string][] = [
     ['token.ts', 'src/shared/token.ts'],
     ['gate.ts', 'src/shared/gate.ts'],
     ['fields.ts', 'src/shared/fields.ts'],
+    ['links.ts', 'src/shared/links.ts'],
     ['signIn.ts', 'src/shared/signIn.ts'],
     ['signInStore.ts', 'src/shared/signInStore.ts'],
     ['flags.ts', 'src/shared/flags.ts'],

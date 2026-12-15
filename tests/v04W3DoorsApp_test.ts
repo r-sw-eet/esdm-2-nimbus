@@ -19,8 +19,9 @@ Deno.test('the import map names a package of 0.4 only in an app that imports it'
         'libphonenumber-js',
         'postgres',
     ]);
-    // Typed fields with custom fields: the phone check and the personal store with its secrets.
+    // Typed fields with custom fields: the token config, the phone check and the personal store with its secrets.
     assertEquals(imports(await v04App('v04-field-types', 'nimbus-esdb')), [
+        '@std/yaml',
         'hash-wasm',
         'libphonenumber-js',
         'postgres',

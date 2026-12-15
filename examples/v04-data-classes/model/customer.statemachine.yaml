@@ -1,0 +1,19 @@
+# Proposal 0001: a forgotten customer is erased for good; its history stays, its personal data is gone.
+apiVersion: schema.esdm.io/state-machine/v1
+kind: state-machine
+name: customer-lifecycle
+scope:
+  domain: crm
+  boundedContext: customers
+  aggregate: customer
+initial: active
+states:
+  - { name: active }
+  - { name: erased, final: true }
+transitions:
+  - { on: registered, to: active }
+  - { on: email-changed, to: active }
+  - { on: forgotten, to: erased }
+admits:
+  - { command: change-email, from: [active] }
+  - { command: forget-customer, from: [active] }

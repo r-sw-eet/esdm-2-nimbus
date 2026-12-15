@@ -623,13 +623,21 @@ export type DevEventRow = {
     readonly event: string;
     readonly payload: unknown;
     readonly recorded_on: string;
+    /** R15-83: the metadata the event carries (correlationid, causationid, caller), absent when it has none. */
+    readonly metadata?: Record<string, unknown>;
+};
+
+/** The set parts of an event's metadata, or nothing when no part is set. */
+const metadataOf = (parts: Record<string, unknown>): { metadata?: Record<string, unknown> } => {
+    const set = Object.fromEntries(Object.entries(parts).filter(([, value]) => value !== null && value !== undefined));
+    return Object.keys(set).length === 0 ? {} : { metadata: set };
 };
 
 /** M1 recent: the newest events in the uniform 1003 row shape. */
 export const recent = async (count: number): Promise<DevEventRow[]> => {
     const rows = await read((sql) =>
         sql`
-        SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on
+        SELECT id, aggregate, aggregate_id, playhead, event, payload, recorded_on, correlation_id, causation_id, caller
         FROM eventstore
         ORDER BY id DESC
         LIMIT ${count}
@@ -643,5 +651,6 @@ export const recent = async (count: number): Promise<DevEventRow[]> => {
         event: String(row.event),
         payload: row.payload,
         recorded_on: new Date(row.recorded_on as Date).toISOString(),
+        ...metadataOf({ correlationid: row.correlation_id, causationid: row.causation_id, caller: row.caller }),
     }));
 };

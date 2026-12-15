@@ -60,13 +60,14 @@ for (const target of BOTH) {
                 const editor = (tenant: string | undefined) => ({ sub: 'u-ed', tenant, roles: [] });
                 const before = await change(editor('c-a'), 'c-a');
                 const role = await postJson(api.url + '/access/define-role', {
+                    id: 'r-ed',
                     name: 'editor',
-                    doors: ['change-company-profile'],
+                    doors: ['companies/change-company-profile'],
                 }, admin);
                 assertEquals(role.status, 200, role.text);
                 const granted = await postJson(
                     api.url + '/access/grant-role',
-                    { id: role.body.id, subject: 'u-ed' },
+                    { roleId: role.body.id, subject: 'u-ed' },
                     admin,
                 );
                 assertEquals(granted.status, 200, granted.text);
@@ -79,7 +80,7 @@ for (const target of BOTH) {
                     grantInB: said(
                         await postJson(
                             api.url + '/access/grant-role',
-                            { id: role.body.id, subject: 'u-ed' },
+                            { roleId: role.body.id, subject: 'u-ed' },
                             bearer(await token(ADMIN_B)),
                         ),
                     ),
@@ -105,24 +106,29 @@ for (const target of BOTH) {
             const api = await serve(app);
             try {
                 const admin = bearer(await token(ADMIN_A));
+                let defined = 0;
                 const define = (doors: string[]) =>
-                    postJson(api.url + '/access/define-role', { name: doors.join('+'), doors }, admin);
-                const above = await define(['list-company', 'change-company-profile']);
-                const platform = await define(['delist-company']);
-                const own = await define(['change-company-profile', 'list-my-inquiries']);
+                    postJson(api.url + '/access/define-role', {
+                        id: 'r-' + doors.length + '-' + (defined++),
+                        name: doors.join('+'),
+                        doors,
+                    }, admin);
+                const above = await define(['companies/list-company', 'companies/change-company-profile']);
+                const platform = await define(['companies/delist-company']);
+                const own = await define(['companies/change-company-profile', 'inquiries/list-my-inquiries']);
                 assertEquals([above.status, above.body.details], [403, {
                     errorCode: 'ROLE_ABOVE_GRANTOR',
-                    doors: ['list-company'],
+                    doors: ['companies/list-company'],
                 }]);
                 assertEquals([platform.status, platform.body.details], [403, {
                     errorCode: 'ROLE_ABOVE_GRANTOR',
-                    doors: ['delist-company'],
+                    doors: ['companies/delist-company'],
                 }]);
                 assertEquals(own.status, 200, own.text);
                 // change-role meets the same rule; a door of no model is bad input.
                 const changed = await postJson(api.url + '/access/change-role', {
                     id: own.body.id,
-                    doors: ['list-company'],
+                    doors: ['companies/list-company'],
                 }, admin);
                 assertEquals([changed.status, changed.body.details.errorCode], [403, 'ROLE_ABOVE_GRANTOR']);
                 const unknown = await define(['no-such-door']);
@@ -132,7 +138,11 @@ for (const target of BOTH) {
                 }]]);
                 // A person granted a role passes its doors only; granting it on is not above the grantor.
                 const support = bearer(await token(SUPPORT));
-                const noTenant = await postJson(api.url + '/access/define-role', { name: 'r', doors: [] }, support);
+                const noTenant = await postJson(
+                    api.url + '/access/define-role',
+                    { id: 'r', name: 'r', doors: [] },
+                    support,
+                );
                 assertEquals([noTenant.status, noTenant.body.details.errorCode], [403, 'FORBIDDEN']);
             } finally {
                 await api.stop();
@@ -158,19 +168,20 @@ for (const target of BOTH) {
                         return r.status;
                     });
                 const role = await postJson(api.url + '/access/define-role', {
+                    id: 'r-ed',
                     name: 'editor',
-                    doors: ['change-company-profile'],
+                    doors: ['companies/change-company-profile'],
                 }, admin);
                 const seen: unknown[] = [];
-                await postJson(api.url + '/access/grant-role', { id: role.body.id, subject: 'u-ed' }, admin);
+                await postJson(api.url + '/access/grant-role', { roleId: role.body.id, subject: 'u-ed' }, admin);
                 seen.push(said(await change()));
-                await postJson(api.url + '/access/revoke-role', { id: role.body.id, subject: 'u-ed' }, admin);
+                await postJson(api.url + '/access/revoke-role', { roleId: role.body.id, subject: 'u-ed' }, admin);
                 seen.push(said(await change()));
-                await postJson(api.url + '/access/grant-role', { id: role.body.id, subject: 'u-ed' }, admin);
+                await postJson(api.url + '/access/grant-role', { roleId: role.body.id, subject: 'u-ed' }, admin);
                 seen.push(said(await change()), await inquiries());
                 await postJson(api.url + '/access/change-role', {
                     id: role.body.id,
-                    doors: ['list-my-inquiries'],
+                    doors: ['inquiries/list-my-inquiries'],
                 }, admin);
                 seen.push(said(await change()), await inquiries());
                 const removed = await postJson(api.url + '/access/remove-role', { id: role.body.id }, admin);
@@ -201,7 +212,7 @@ const off = onMongo((call) => {
 const define = ROLE_DOORS.find((door) => door.name === 'define-role');
 let answer = 200;
 try {
-    await define.run({ name: 'late', doors: [] }, input, 'it-1');
+    await define.run({ id: 'r-late', name: 'late', doors: [] }, input, 'it-1');
 } catch (error) {
     const { status, body } = toHttp(error);
     answer = status + ' ' + body.details.errorCode;
@@ -318,8 +329,8 @@ return [await actingOpen('u-sup', 'u-ann', now), await actingOpen('u-sup', 'u-an
                 const acting = bearer(await token({ ...ADMIN_A, act: { sub: 'u-sup' } }));
                 const answers = [
                     await postJson(api.url + '/companies/delist-company', { id: 'c-a' }, acting),
-                    await postJson(api.url + '/access/define-role', { name: 'x', doors: [] }, acting),
-                    await postJson(api.url + '/access/grant-role', { id: 'r', subject: 'u-x' }, acting),
+                    await postJson(api.url + '/access/define-role', { id: 'x', name: 'x', doors: [] }, acting),
+                    await postJson(api.url + '/access/grant-role', { roleId: 'r', subject: 'u-x' }, acting),
                     await postJson(api.url + '/companies/change-company-profile', { id: 'c-a', name: 'z' }, acting),
                 ];
                 assertEquals(answers.map(said), [

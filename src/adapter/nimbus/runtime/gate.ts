@@ -19,6 +19,8 @@ import { AUTH_FILE_DEFAULT, KeySource, mapClaims, readAuthSettings, TokenError }
 /** Who may pass one door; generated per command and query. */
 export interface DoorSpec {
     name: string;
+    /** The route `<context>/<name>`: what a custom role names (R15-82). */
+    path: string;
     /** Null on a public door. */
     actors: readonly string[] | null;
     refusesActingAs: boolean;
@@ -180,7 +182,7 @@ export const gate = async (c: Context, door: DoorSpec): Promise<Caller> => {
         const roles = caller.tenant === null ? [] : await hooks.roles(caller.subject!, caller.tenant);
         caller = { ...caller, roles: roles.map((r) => r.name) };
         const byActor = caller.actors.some((a) => door.actors!.includes(a));
-        if (!byActor && !roles.some((r) => r.doors.includes(door.name))) throw forbidden(door.name, [...door.actors]);
+        if (!byActor && !roles.some((r) => r.doors.includes(door.path))) throw forbidden(door.name, [...door.actors]);
     }
     if (caller.realSubject !== null && door.refusesActingAs) throw actingAsRefused(door.name);
     if (door.needsConfirmed && !caller.confirmed) throw notConfirmed(door.name);

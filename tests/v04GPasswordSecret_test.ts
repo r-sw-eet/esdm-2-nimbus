@@ -48,7 +48,7 @@ for (const target of apps.keys()) {
                 { currentPassword: PASSWORD, newPassword: 'another password' },
                 bearer(pair.accessToken),
             );
-            assertEquals(changed.status, 204, changed.text);
+            assertEquals(changed.status, 200, changed.text);
             assertNotEquals((await sealed()).value, first.value);
             assertEquals([(await signIn(PASSWORD)).status, (await signIn('another password')).status], [401, 200]);
 

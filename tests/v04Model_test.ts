@@ -135,6 +135,7 @@ Deno.test('0003: event fields carry their data class, secret kind, data subject 
         ['email', 'personal', null],
         ['password', 'secret', 'hash'],
         ['customFields', null, null],
+        ['status', 'none', null],
     ]);
     assertEquals(registered?.data.field('customFields')?.customFields, { endEvents: ['forgotten'] });
     assertEquals(command(model, 'forget-customer').forget, true);

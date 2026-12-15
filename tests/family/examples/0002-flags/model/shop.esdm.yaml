@@ -1,0 +1,133 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: shop
+description: >-
+  A shop that rolls out its new pricing behind a flag: the charge reaction runs only when the
+  flag is on and the order is worth charging.
+metadata:
+  annotations:
+    esdm-extensions.io/flags: newPricing
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: billing
+scope:
+  domain: shop
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+  domain: shop
+  boundedContext: billing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    total: { type: integer }
+    status: { type: string, default: open }
+  required: [id, total, status]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: order
+data:
+  type: object
+  properties:
+    id: { type: string }
+    total: { type: integer }
+  required: [id, total]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: order
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    total: { type: integer }
+  required: [id, total]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: charge
+scope:
+  domain: shop
+  boundedContext: billing
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: created
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: charge
+data:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: create-charge
+scope:
+  domain: shop
+  boundedContext: billing
+  aggregate: charge
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/when: flags.newPricing = true
+data:
+  type: object
+  properties:
+    id: { type: string }
+    amount: { type: integer }
+  required: [id, amount]
+publishes: [created]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: charge-with-new-pricing
+description: When an order is placed and the new pricing flag is on, charge it.
+scope:
+  domain: shop
+deliveryGuarantee: at-most-once
+metadata:
+  annotations:
+    esdm-extensions.io/when: flags.newPricing = true and event.total > 0
+    esdm-extensions.io/mapping: '{ id: id, amount: total }'
+handles:
+  - boundedContext: billing
+    aggregate: order
+    event: placed
+emits:
+  - boundedContext: billing
+    aggregate: charge
+    command: create-charge

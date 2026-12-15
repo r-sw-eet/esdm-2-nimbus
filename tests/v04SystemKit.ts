@@ -32,35 +32,3 @@ export const systemApp = async (
         await Deno.remove(dir, { recursive: true });
     }
 };
-
-/** The field types example with a token config, an admin actor and role admins, so a tenant can define fields. */
-export const FIELD_EDITS: Edit[] = [
-    {
-        file: 'model/sites.esdm.yaml',
-        from: '    esdm-extensions.io/lang: feel\n---\napiVersion: schema.esdm.io/core/v1\nkind: bounded-context',
-        to: [
-            '    esdm-extensions.io/lang: feel',
-            '    esdm-extensions.io/role-admins: site-admin',
-            '---',
-            'apiVersion: schema.esdm.io/core/v1',
-            'kind: bounded-context',
-        ].join('\n'),
-    },
-    {
-        file: 'model/zz-actor.esdm.yaml',
-        from: null,
-        to: [
-            'apiVersion: schema.esdm.io/core/v1',
-            'kind: actor',
-            'name: site-admin',
-            'scope: { domain: sites, boundedContext: registry }',
-            'type: human',
-            '',
-        ].join('\n'),
-    },
-    {
-        file: 'auth.yaml',
-        from: null,
-        to: 'auth:\n  key: ${AUTH_PUBLIC_KEY}\n  audience: sites-test\n  claims: { subject: sub, tenant: tenant, actors: roles }\n',
-    },
-];

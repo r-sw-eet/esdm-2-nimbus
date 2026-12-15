@@ -9,6 +9,7 @@ import { camel, studly } from '../../support/str.ts';
 import { GENERATOR_VERSION } from '../../version.ts';
 import { hasAuth, hasSignIn, hasUploads } from './doorEmitter.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
+import { customFieldsColumn } from './readEmitter.ts';
 
 export const OPENAPI_PATH = 'openapi.json';
 export const OPENAPI_TS_PATH = 'src/openapi.ts';
@@ -94,27 +95,31 @@ export const SIGN_IN_DOORS: { path: string; fields: string[]; ok: string; answer
     {
         path: '/auth/sign-out',
         fields: ['refreshToken'],
-        ok: '204',
+        ok: '200',
         answers: ['400', '401', '413', '503'],
         bearer: false,
     },
     {
         path: '/auth/change-password',
         fields: ['currentPassword', 'newPassword'],
-        ok: '204',
+        ok: '200',
         answers: ['400', '401', '403', '413', '503'],
         bearer: true,
     },
     { path: '/auth/reset-request', fields: ['name'], ok: '202', answers: ['400', '413', '503'], bearer: false },
     {
         path: '/auth/reset',
-        fields: ['token', 'newPassword'],
-        ok: '204',
+        fields: ['token', 'password'],
+        ok: '200',
         answers: ['400', '401', '413', '503'],
         bearer: false,
     },
-    { path: '/auth/confirm', fields: ['token'], ok: '204', answers: ['400', '401', '413', '503'], bearer: false },
+    { path: '/auth/confirm', fields: ['token'], ok: '200', answers: ['400', '401', '413', '503'], bearer: false },
 ];
+
+/** The doors that answer a token pair; the others of section 10 answer `{ ok: true }` or `{ accepted: true }`. */
+const TOKEN_DOORS = new Set(['/auth/sign-in', '/auth/refresh']);
+const DONE_SCHEMA = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean', const: true } } };
 
 const ERROR_REF = { $ref: '#/components/schemas/Error' };
 
@@ -210,7 +215,8 @@ const queryResponse = (query: Query, plan: QueryPlan | undefined, readModel: Rea
         properties: {
             items: { type: 'array', items: rowSchema(readModel) },
             total: { type: 'integer', minimum: 0 },
-            ...(plan.search !== null ? { facets: { type: 'object' } } : {}),
+            // R15-81: a list over custom fields counts them under `facets` too.
+            ...(plan.search !== null || customFieldsColumn(readModel) !== null ? { facets: { type: 'object' } } : {}),
         },
     };
 };
@@ -337,7 +343,11 @@ export function openapiDocument(adapter: NimbusEventSourcingDbAdapter, model: Mo
                     },
                     responses: responses(
                         [door.ok, ...door.answers],
-                        door.ok === '200' ? { $ref: '#/components/schemas/TokenPair' } : { type: 'object' },
+                        TOKEN_DOORS.has(door.path)
+                            ? { $ref: '#/components/schemas/TokenPair' }
+                            : door.ok === '200'
+                            ? DONE_SCHEMA
+                            : { type: 'object' },
                     ),
                 },
             };

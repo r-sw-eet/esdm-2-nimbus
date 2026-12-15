@@ -29,6 +29,48 @@ Deno.serve({ hostname: '0.0.0.0', port: Number(Deno.args[1] ?? ${MOCK_INTERNAL})
 });
 `;
 
+export const SIDE_INTERNAL = 9001;
+
+/**
+ * The runner's side service: the flag values of a `flags: url` app (PUT /values sets them, GET /flags/<role> serves
+ * them, GET /reads says which roles read them since the last change), and the sign-in tokens the app delivers
+ * (POST /deliveries, GET /last-token?account=&purpose=). Arg: port.
+ */
+export const SIDE_SOURCE = `let values = {};
+let changedAt = 0;
+const reads = {};
+const tokens = {};
+Deno.serve({ hostname: '0.0.0.0', port: Number(Deno.args[0] ?? ${SIDE_INTERNAL}) }, async (req) => {
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^\\/+|\\/+$/g, '');
+    if (req.method === 'PUT' && path === 'values') {
+        values = await req.json();
+        changedAt = performance.now();
+        return Response.json({ ok: true });
+    }
+    if (req.method === 'GET' && path === 'reads') {
+        return Response.json(Object.fromEntries(Object.entries(reads).map(([role, at]) => [role, at > changedAt])));
+    }
+    if (req.method === 'GET' && path.startsWith('flags/')) {
+        reads[path.slice('flags/'.length)] = performance.now();
+        return Response.json(values);
+    }
+    if (req.method === 'POST' && path === 'deliveries') {
+        const { account, purpose, token } = await req.json();
+        tokens[account + ' ' + purpose] = token;
+        return Response.json({ ok: true });
+    }
+    if (req.method === 'GET' && path === 'last-token') {
+        const token = tokens[url.searchParams.get('account') + ' ' + url.searchParams.get('purpose')];
+        return token === undefined ? Response.json({}, { status: 404 }) : Response.json({ token });
+    }
+    return Response.json({}, { status: 404 });
+});
+`;
+
+/** The roles that read the flags: the api for its doors, the worker for its reactions. */
+export const FLAG_ROLES = ['api', 'worker'];
+
 export type Wiring = { outbound: Json[]; inbound: Json[] };
 
 /** system -> [{method, path, capability}] of the outbound calls, for the mock. */
@@ -72,14 +114,32 @@ export const mergedCompose = async (dir: string, project: string): Promise<Json>
 /** The compose file a run boots: of the app only the api has a port, and both roles call the mock. */
 export const runCompose = (
     emitted: Json,
-    ports: { api: number; mock: number },
+    ports: { api: number; mock: number; side?: number },
     wiring: Wiring | null,
     mockFile: string,
+    side: { file: string; flags: boolean; deliveries: boolean } | null = null,
 ): Json => {
     const compose = structuredClone(emitted);
     for (const [name, service] of Object.entries<Json>(compose.services ?? {})) {
         if (name === 'api') service.ports = [`127.0.0.1:${ports.api}:${API_INTERNAL}`];
         else delete service.ports;
+    }
+    if (side !== null) {
+        // Each role reads its own flags path, so the runner sees when both hold the values it set.
+        for (const role of FLAG_ROLES.filter((r) => compose.services?.[r] !== undefined)) {
+            const service = compose.services[role];
+            service.environment = {
+                ...service.environment,
+                ...(side.flags ? { FLAGS_URL: `http://c4side:${SIDE_INTERNAL}/flags/${role}` } : {}),
+                ...(side.deliveries ? { SIGN_IN_DELIVERY_URL: `http://c4side:${SIDE_INTERNAL}/deliveries` } : {}),
+            };
+        }
+        compose.services.c4side = {
+            image: 'denoland/deno:2.9.2',
+            command: ['run', '-A', '/c4/c4side.ts', String(SIDE_INTERNAL)],
+            volumes: [`${side.file}:/c4/c4side.ts:ro`],
+            ports: [`127.0.0.1:${ports.side}:${SIDE_INTERNAL}`],
+        };
     }
     if (wiring === null) return compose;
     // Outbound calls run in the worker, inbound tokens are checked in the api.
@@ -121,4 +181,64 @@ export const converge = async <R extends { body: Json }>(
         if (Date.now() > deadline) return { records, settled: false };
         await new Promise((resolve) => setTimeout(resolve, everyMs));
     }
+};
+
+// ---- tokens and the upload store of the 0.4 scenarios -----------------------------------------------
+
+const b64url = (bytes: Uint8Array): string =>
+    btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+/** The runner's own token key: a fresh Ed25519 pair per run, the public half as PEM for AUTH_PUBLIC_KEY. */
+export const tokenKey = async (): Promise<{ privateKey: CryptoKey; publicPem: string; privatePem: string }> => {
+    const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const pem = (der: ArrayBuffer, label: string) =>
+        `-----BEGIN ${label}-----\n${
+            btoa(String.fromCharCode(...new Uint8Array(der))).match(/.{1,64}/g)!.join('\n')
+        }\n-----END ${label}-----\n`;
+    return {
+        privateKey: pair.privateKey,
+        publicPem: pem(await crypto.subtle.exportKey('spki', pair.publicKey), 'PUBLIC KEY'),
+        privatePem: pem(await crypto.subtle.exportKey('pkcs8', pair.privateKey), 'PRIVATE KEY'),
+    };
+};
+
+/** A signed EdDSA JWT of the given claims. */
+export const signToken = async (claims: Json, privateKey: CryptoKey): Promise<string> => {
+    const enc = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+    const input = `${enc({ alg: 'EdDSA', typ: 'JWT' })}.${enc(claims)}`;
+    const sig = await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, new TextEncoder().encode(input));
+    return `${input}.${b64url(new Uint8Array(sig))}`;
+};
+
+/** Where the app keeps the files of the `local` upload store inside its container. */
+export const UPLOAD_TARGET = '/app/files';
+
+/** Extra environment for both roles, and a host folder in place of the upload store's volume. */
+export const withRunExtras = (compose: Json, env: Record<string, string>, uploadDir: string | null): Json => {
+    const out = structuredClone(compose);
+    for (const role of ['api', 'worker']) {
+        const service = out.services?.[role];
+        if (service === undefined) continue;
+        service.environment = { ...service.environment, ...env };
+        if (uploadDir === null || !Array.isArray(service.volumes)) continue;
+        service.volumes = service.volumes.map((v: Json) =>
+            v?.target === UPLOAD_TARGET ? { type: 'bind', source: uploadDir, target: UPLOAD_TARGET } : v
+        );
+    }
+    return out;
+};
+
+/** The pending files of the local store: the meta files whose state is still `pending` (0012, R15-49). */
+export const pendingFiles = async (uploadDir: string): Promise<number> => {
+    let count = 0;
+    try {
+        for await (const entry of Deno.readDir(`${uploadDir}/.meta`)) {
+            if (!entry.isFile || !entry.name.endsWith('.json')) continue;
+            const meta = JSON.parse(await Deno.readTextFile(`${uploadDir}/.meta/${entry.name}`));
+            if (meta?.state === 'pending') count++;
+        }
+    } catch (error) {
+        if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+    return count;
 };

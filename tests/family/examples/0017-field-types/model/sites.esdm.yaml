@@ -1,0 +1,188 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: sites
+description: >-
+  One record with a field of every 0017 type, and a customFields object, so the same checks can be
+  run against a model field and a custom field of the same type.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+    esdm-extensions.io/role-admins: site-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: site-admin
+description: Staff of a tenant who defines the tenant's custom fields and types.
+scope:
+  domain: sites
+  boundedContext: registry
+type: human
+responsibilities:
+  - define the custom fields and named types of the tenant's sites
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: registry
+scope:
+  domain: sites
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: site
+scope:
+  domain: sites
+  boundedContext: registry
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+    zip: { type: string }
+    about: { type: string }
+    contact: { type: string }
+    web: { type: string }
+    phone: { type: string }
+    seats: { type: integer }
+    price: { type: number }
+    stars: { type: integer }
+    open: { type: boolean }
+    founded: { type: string }
+    audited: { type: string }
+    slot: { type: integer }
+    tier: { type: string }
+    tags: { type: array }
+    partner: { type: string }
+    owner: { type: string }
+    logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
+    where: { type: object }
+  required: [id]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: registered
+scope:
+  domain: sites
+  boundedContext: registry
+  aggregate: site
+data:
+  type: object
+  properties:
+    id: { type: string, x-data-class: none }
+    title: { type: string, x-field-type: text, maxLength: 80, x-data-class: none }
+    zip: { type: string, x-field-type: postal-code-de, x-data-class: none }
+    about: { type: string, x-field-type: long-text, x-markdown: true, x-data-class: none }
+    contact: { type: string, x-field-type: email, x-data-class: personal, x-data-subject: id }
+    web: { type: string, x-field-type: url, x-data-class: none }
+    phone: { type: string, x-field-type: phone, x-region: DE, x-data-class: personal, x-data-subject: id }
+    seats: { type: integer, x-field-type: integer, minimum: 1, x-check: "value <= 500", x-data-class: none }
+    price: { type: number, x-field-type: number, x-decimals: 2, x-format: currency, x-currency: EUR, x-data-class: none }
+    stars: { type: integer, x-field-type: rating, x-max: 5, x-data-class: none }
+    open: { type: boolean, x-field-type: boolean, x-data-class: none }
+    founded: { type: string, format: date, x-field-type: date, x-maximum: today, x-data-class: none }
+    audited: { type: string, format: date-time, x-field-type: datetime, x-data-class: none }
+    slot: { type: integer, x-field-type: duration, x-precision: minute, x-data-class: none }
+    tier: { type: string, x-field-type: select, enum: [gold, silver], x-options: [ { value: gold, label: Gold, color: amber }, { value: silver, label: Silver, color: gray } ], x-data-class: none }
+    tags: { type: array, items: { type: string, enum: [cnc, laser] }, uniqueItems: true, x-field-type: multi-select, x-options: [ { value: cnc, label: CNC, color: blue }, { value: laser, label: Laser, color: red } ], x-data-class: none }
+    partner: { type: string, x-field-type: link, x-to: site, x-data-class: none }
+    owner: { type: string, x-field-type: user, x-data-class: none }
+    logo: { type: string, x-field-type: image, x-upload-max: 2MB, x-data-class: none }
+    where: { type: object, properties: { lat: { type: number }, lng: { type: number } }, required: [lat, lng], x-field-type: location, x-data-class: none }
+    customFields: { type: object, x-custom-fields: { endEvents: [] } }
+  required: [id, title]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: register-site
+scope:
+  domain: sites
+  boundedContext: registry
+  aggregate: site
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string, x-field-type: text, maxLength: 80 }
+    zip: { type: string, x-field-type: postal-code-de }
+    about: { type: string, x-field-type: long-text, x-markdown: true }
+    contact: { type: string, x-field-type: email }
+    web: { type: string, x-field-type: url }
+    phone: { type: string, x-field-type: phone, x-region: DE }
+    seats: { type: integer, x-field-type: integer, minimum: 1, x-check: "value <= 500" }
+    price: { type: number, x-field-type: number, x-decimals: 2, x-format: currency, x-currency: EUR }
+    stars: { type: integer, x-field-type: rating, x-max: 5 }
+    open: { type: boolean, x-field-type: boolean }
+    founded: { type: string, format: date, x-field-type: date, x-maximum: today }
+    audited: { type: string, format: date-time, x-field-type: datetime }
+    slot: { type: integer, x-field-type: duration, x-precision: minute }
+    tier: { type: string, x-field-type: select, enum: [gold, silver], x-options: [ { value: gold, label: Gold, color: amber }, { value: silver, label: Silver, color: gray } ] }
+    tags: { type: array, items: { type: string, enum: [cnc, laser] }, uniqueItems: true, x-field-type: multi-select, x-options: [ { value: cnc, label: CNC, color: blue }, { value: laser, label: Laser, color: red } ] }
+    partner: { type: string, x-field-type: link, x-to: site }
+    owner: { type: string, x-field-type: user }
+    logo: { type: string, x-field-type: image, x-upload-max: 2MB }
+    where: { type: object, properties: { lat: { type: number }, lng: { type: number } }, required: [lat, lng], x-field-type: location }
+    customFields: { type: object, x-custom-fields: { endEvents: [] } }
+  required: [id, title]
+publishes: [registered]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: sites
+scope:
+  domain: sites
+  boundedContext: registry
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    title: { type: string }
+    zip: { type: string }
+    about: { type: string }
+    contact: { type: string }
+    web: { type: string }
+    phone: { type: string }
+    seats: { type: integer }
+    price: { type: number }
+    stars: { type: integer }
+    open: { type: boolean }
+    founded: { type: string }
+    audited: { type: string }
+    slot: { type: integer }
+    tier: { type: string }
+    tags: { type: array }
+    partner: { type: string }
+    owner: { type: string }
+    logo: { type: string, metadata: { annotations: { esdm-extensions.io/file: "true" } } }
+    where: { type: object }
+    customFields: { type: object, x-custom-fields: { endEvents: [] } }
+  required: [id, title, tier]
+projections:
+  - boundedContext: registry
+    aggregate: site
+    event: registered
+    rule: Insert a row with every field of the event; personal fields and customFields are joined at read time.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-sites
+scope:
+  domain: sites
+  boundedContext: registry
+readModel: sites
+parameters:
+  type: object
+  properties:
+    sort:
+      type: string
+      enum: [title, tier, -tier]
+      default: title
+result:
+  type: array
+  items:
+    type: object

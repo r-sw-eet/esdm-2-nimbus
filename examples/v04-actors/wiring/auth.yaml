@@ -1,4 +1,4 @@
-# Token config of 0004: tests sign their tokens with this key.
+# Token config of 0004: the C4 runner signs its test tokens with this key.
 auth:
   key: ${AUTH_PUBLIC_KEY}
   audience: directory-test

@@ -76,7 +76,7 @@ Deno.test('R15-53.openapi-answers: each operation lists exactly the answers its 
     assertEquals(answers(signIn, '/auth/sign-in'), ['200', '400', '401', '413', '429', '503']);
     assertEquals(Object.keys(signIn.paths['/auth/sign-in'].post.responses['429'].headers), ['Retry-After']);
     assertEquals(answers(signIn, '/auth/reset-request'), ['202', '400', '413', '503']);
-    assertEquals(answers(signIn, '/auth/change-password'), ['204', '400', '401', '403', '413', '503']);
+    assertEquals(answers(signIn, '/auth/change-password'), ['200', '400', '401', '403', '413', '503']);
     assertEquals(
         signIn.paths['/auth/sign-in'].post.responses['200'].content['application/json'].schema,
         { $ref: '#/components/schemas/TokenPair' },
