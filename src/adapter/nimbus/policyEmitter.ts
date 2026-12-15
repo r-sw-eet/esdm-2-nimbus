@@ -6,7 +6,8 @@ import { compileFeel, compilePredicate, feelImport, mappedField, MAPPING_SCOPE }
 import { q } from './quote.ts';
 import { defaultLiteral } from './types.ts';
 import type { NimbusEventSourcingDbAdapter, SubscriptionSpec } from './nimbusAdapter.ts';
-import { callerAware } from './decideEmitter.ts';
+import { callerAware, partCode } from './decideEmitter.ts';
+import { activeParts, v06On } from './parts.ts';
 import { collectionNameOf, readModelRemoves } from './readEmitter.ts';
 import { commonScope, scopeOf } from '../../feel/feel.ts';
 import { relImport } from './queryEmitter.ts';
@@ -83,8 +84,15 @@ export function emitPolicy(
             indent + '}),',
         ]);
 
+    // 1005: a custom stub replaces the mapping; its data is known only when it answers.
+    const model = adapter.model;
+    const policyDoc = model?.policies.find((p) => p.name === policy.name) ?? null;
+    const stubBody = model === null || policyDoc === null
+        ? null
+        : activeParts().map((part) => part.policyBody?.(model, policyDoc) ?? null).find((b) => b !== null) ?? null;
+
     // 1002 section 9: a policy is ordered by the aggregate its command acts on, not by the event's subject.
-    const targets = policy.handles.map((from) => [
+    const targets = stubBody !== null ? policy.handles.map((): string[] => []) : policy.handles.map((from) => [
         ...new Set(policy.emits.flatMap(({ aggregate, command }) => {
             const identity = aggregate.free ? null : command.data.field(aggregate.identityField);
             return identity === null ? [] : value(from, identity) ?? [];
@@ -125,6 +133,38 @@ export function emitPolicy(
         ];
     };
 
+    // 1005 (R17-168): the stub's lines bind `data` for the one command the policy sends, checked by its input schema.
+    const stubCheckImport = (): string[] => {
+        const { aggregate, command } = policy.emits[0];
+        return [
+            'import { ' + camel(command.name) + "InputSchema as stubDataCheck } from '" +
+            adapter.relFromPolicies(
+                adapter.writeBase(aggregate) + '/core/commands/' + camel(command.name) + '.command.ts',
+            ) + "';",
+        ];
+    };
+    const stubCommandsFor = (body: string[]): string[] => {
+        const { command } = policy.emits[0];
+        const type = studly(alias(command)) + 'Command';
+        return [
+            '/** What the policy sends for an event: the command data its custom code stub computes (1005). */',
+            'const commandsFor = async (event: ' + union + ') => {',
+            ...body.map((line) => (line === '' ? '' : '    ' + line)),
+            '',
+            '    return [',
+            '        createCommand<Caused<' + type + '>>({',
+            '            type: ' + typeConst(command) + ',',
+            '            source: ' + q(source) + ',',
+            '            correlationid: causationId(' + subscriptionId + ', event.id, 0),',
+            '            causationid: causationId(' + subscriptionId + ', event.id, 0),',
+            ...(aware ? ['            ...sentBy(' + q(policy.name) + ', event),'] : []),
+            '            data: data as ' + type + "['data'],",
+            '        }),',
+            '    ];',
+            '};',
+        ];
+    };
+
     // 0002 flags section 3: a false `when` skips the reaction for the event, once and for good.
     const when = adapter.model?.policies.find((p) => p.name === policy.name)?.when ?? null;
     const policyFile = 'src/policies/' + camel(policy.name) + '.policy.ts';
@@ -138,14 +178,17 @@ export function emitPolicy(
         '    }',
         '',
     ];
+    const stub = stubBody === null ? null : partCode(stubBody.split('\n'), policyFile);
+    // R17-80: in a 0.6 app the command is routed inside the span of the event the reaction handles.
+    const spanned = v06On();
     const lines = [
-        "import { createCommand, getLogger, getRouter } from '@nimbus-cqrs/core';",
+        'import { createCommand, getLogger' + (spanned ? '' : ', getRouter') + " } from '@nimbus-cqrs/core';",
         ...(gate === null
             ? []
             : [flagsImport(policyFile), "import { reactionGate } from '" + relImport(policyFile, WRITE_PATH) + "';"]),
         ...adapter.policyStoreImports(),
         "import { classify } from '../shared/failure.ts';",
-        "import { type Caused, causationId } from '../shared/reaction.ts';",
+        'import { type Caused, causationId' + (spanned ? ', routeCaused' : '') + " } from '../shared/reaction.ts';",
         ...(aware ? ["import { sentBy } from '../shared/access.ts';"] : []),
         ...events.flatMap((event) =>
             adapter.eventImport(
@@ -158,6 +201,7 @@ export function emitPolicy(
             )
         ),
         ...commandImports,
+        ...(stub === null ? [] : [...stub.imports, ...stubCheckImport()]),
         '',
         ...(policy.constraints.length === 0 ? [] : [
             'const CONSTRAINTS: { name: string; holds: (event: ' + union + ') => boolean }[] = [',
@@ -168,18 +212,22 @@ export function emitPolicy(
             '];',
             '',
         ]),
-        '/** What the policy sends for an event, in the order of the model. */',
-        'const commandsFor = (event: ' + union + ') => {',
-        ...events.flatMap((event, i) => [
-            '    if (is' + classes.get(event)! + 'Event(event)) {',
-            '        return [',
-            ...commandsOf(policy.handles[i], '            '),
-            '        ];',
-            '    }',
-        ]),
-        '',
-        '    return [];',
-        '};',
+        ...(stub === null
+            ? [
+                '/** What the policy sends for an event, in the order of the model. */',
+                'const commandsFor = (event: ' + union + ') => {',
+                ...events.flatMap((event, i) => [
+                    '    if (is' + classes.get(event)! + 'Event(event)) {',
+                    '        return [',
+                    ...commandsOf(policy.handles[i], '            '),
+                    '        ];',
+                    '    }',
+                ]),
+                '',
+                '    return [];',
+                '};',
+            ]
+            : stubCommandsFor(stub.lines)),
         '',
         'export const ' + fn + ' = async (' + raw + ': ' + adapter.storeEventType() + ') => {',
         decoded('    '),
@@ -199,9 +247,11 @@ export function emitPolicy(
             '    }',
             '',
         ]),
-        '    for (const command of commandsFor(event)) {',
+        '    for (const command of ' + (stub === null ? '' : 'await ') + 'commandsFor(event)) {',
         '        try {',
-        "            await getRouter('commandRouter').route(command);",
+        spanned
+            ? '            await routeCaused(' + subscriptionId + ', command);'
+            : "            await getRouter('commandRouter').route(command);",
         '        } catch (error) {',
         '            // A domain refusal is final after one send; a lost race retries, anything else counts.',
         "            if (classify(error) !== 'refusal') {",

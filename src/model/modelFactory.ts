@@ -969,7 +969,7 @@ const singleDomainName = (domainDocs: RawDocument[]): string => {
 };
 
 const schemaWithIdentity = (schema: Schema, identityField: string): Schema =>
-    new Schema(schema.fields.map((f: Field) => f.withIdentity(f.name === identityField)));
+    new Schema(schema.fields.map((f: Field) => f.withIdentity(f.name === identityField)), schema.raw);
 
 const annotation = (document: RawDocument, key: string): string | null => {
     const value = record(record(document['metadata'])['annotations'])[key];

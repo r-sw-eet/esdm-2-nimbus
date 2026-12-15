@@ -19,7 +19,7 @@ import { valueRules } from '../../model/valueRules.ts';
 import { relImport } from './queryEmitter.ts';
 import type { BoundaryPlan } from '../../model/boundaryPlan.ts';
 import { BOUNDARY_STORE_PATH } from './boundaryEmitter.ts';
-import { ACCESS_PATH, callerAware, DECIDE_PATH } from './decideEmitter.ts';
+import { ACCESS_PATH, callerAware, DECIDE_PATH, decideStepsOf } from './decideEmitter.ts';
 import { q } from './quote.ts';
 import { defaultLiteral, isOpen, literal, tsType, zodWithDefault } from './types.ts';
 import type { NimbusEventSourcingDbAdapter } from './nimbusAdapter.ts';
@@ -64,6 +64,7 @@ export function boundaryShellHandler(
         'import { ' + cmdClass + 'Command, decide' + cmdClass + " } from '../../core/commands/" + fn +
         ".command.ts';",
         ...shell.imports,
+        ...decideStepsOf(adapter.model, command, file, '').imports,
     ];
     if (create) {
         lines.push(
@@ -89,6 +90,7 @@ export function boundaryShellHandler(
                 ');',
             ...(shell.parameter === '' ? [] : permitLine(aggregate, command, '    ')),
             ...replayedCreate(idProp),
+            ...decideStepsOf(adapter.model, command, file, '    ').lines,
         );
     }
     // A create decides without reading, so its attempt has nothing to await.
@@ -234,6 +236,8 @@ export function decision(
 ): string[] {
     const idProp = camel(aggregate.identityField);
     const ev = adapter.storeEventVar();
+    // 1005: a custom stub runs after the access rule and before every guard, so it reads the folded state.
+    const steps = decideStepsOf(adapter.model, command, shellFile(adapter, aggregate, command), indent).lines;
 
     return [
         // An id of another JSON kind has no events, so the mutate reads it as an unknown subject.
@@ -258,9 +262,12 @@ export function decision(
             ? [
                 indent + 'const state = fold(id, loaded);',
                 ...permitLine(aggregate, command, indent),
+                ...steps,
                 ...absenceGuard(aggregate, command, indent),
             ]
-            : [...absenceGuard(aggregate, command, indent), indent + 'const state = fold(id, loaded);']),
+            : steps.length === 0
+            ? [...absenceGuard(aggregate, command, indent), indent + 'const state = fold(id, loaded);']
+            : [indent + 'const state = fold(id, loaded);', ...steps, ...absenceGuard(aggregate, command, indent)]),
         indent + 'const events = ' + decided(adapter, aggregate, command, 'causation') + ';',
         '',
         indent + 'return {',
@@ -749,6 +756,7 @@ export function emitShellCommands(
                 'import { initial' + (judged ? ', subject' : '') + " } from '../../core/domain/" +
                 camel(aggregate.name) + ".state.ts';",
                 ...shell.imports,
+                ...decideStepsOf(adapter.model, command, file, '').imports,
                 '',
                 'export const run' + cmdClass + ' = async (command: ' + cmdClass + 'Command' + shell.parameter +
                 ') => {',
@@ -762,6 +770,7 @@ export function emitShellCommands(
                 ');',
                 ...(shell.parameter === '' ? [] : permitLine(aggregate, command, '    ')),
                 ...(judged ? replayedCreate(idProp) : []),
+                ...decideStepsOf(adapter.model, command, file, '    ').lines,
                 '',
                 '    const events = ' + decided(adapter, aggregate, command, 'causationOf(command)') + ';',
                 '',
@@ -781,6 +790,7 @@ export function emitShellCommands(
                 ".command.ts';",
                 "import { fold } from '../../core/domain/" + camel(aggregate.name) + ".state.ts';",
                 ...shell.imports,
+                ...decideStepsOf(adapter.model, command, file, '').imports,
                 '',
                 'export const run' + cmdClass + ' = async (command: ' + cmdClass + 'Command' + shell.parameter +
                 ') => {',

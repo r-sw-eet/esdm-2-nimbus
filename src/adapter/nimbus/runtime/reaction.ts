@@ -2,6 +2,10 @@
 // it already applied by that id, and an identity minted for the command follows from it.
 
 import { createHash } from 'node:crypto';
+// @v06 {
+import { type Command, getRouter } from '@nimbus-cqrs/core';
+import { span } from './telemetry.ts';
+// @v06 }
 
 // The RFC 4122 namespace for URLs, as bytes.
 const NAMESPACE = Uint8Array.from('6ba7b8119dad11d180b400c04fd430c8'.match(/../g)!, (pair) => parseInt(pair, 16));
@@ -41,3 +45,17 @@ export const newId = (): string => {
 
     return uuidText(bytes);
 };
+// @v06 {
+
+/**
+ * R17-80: a reaction routes its command inside a span of the `subscription.handle` span of the event it handles, so
+ * the command's `router.route` span and the events it appends carry that trace on.
+ */
+export const routeCaused = (reactor: string, command: Command & { causationid: string }): Promise<unknown> =>
+    span(
+        'reaction.send',
+        'internal',
+        { 'esdm.reaction': reactor, 'esdm.command.type': command.type, 'esdm.causation': command.causationid },
+        () => getRouter('commandRouter').route(command),
+    );
+// @v06 }

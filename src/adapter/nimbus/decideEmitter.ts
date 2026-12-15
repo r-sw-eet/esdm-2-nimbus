@@ -2,7 +2,9 @@
 // append on the version the decision read, re-decide on a lost race, 409 CONCURRENCY_CONFLICT after MUTATE_ATTEMPTS.
 
 import { knowsCallers } from '../../model/callers.ts';
-import type { Model } from '../../model/types.ts';
+import type { Command, Model } from '../../model/types.ts';
+import { hooked, partList, v05On, v06On } from './parts.ts';
+import { relImport } from './queryEmitter.ts';
 
 export const DECIDE_PATH = 'src/write/decide.ts';
 export const REACTION_PATH = 'src/shared/reaction.ts';
@@ -15,7 +17,37 @@ export const callerAware = (model: Model | null | undefined): boolean => knowsCa
 export { BODY_PATH, bodyModule } from './bodyEmitter.ts';
 
 /** The emitted `src/shared/reaction.ts`: how a reaction names its commands and the identities it mints. */
-export const reactionModule = (): string => Deno.readTextFileSync(new URL('./runtime/reaction.ts', import.meta.url));
+export const reactionModule = (): string =>
+    hooked(Deno.readTextFileSync(new URL('./runtime/reaction.ts', import.meta.url)), v05On(), v06On());
+
+const APP_IMPORT = /^import (.+) from '([^.'][^']*)';$/;
+
+/**
+ * Lines of the parts with their imports apart: an import line of a part names an app path from the app root
+ * (`src/...`), which becomes relative to `file`.
+ */
+export const partCode = (lines: readonly string[], file: string): { imports: string[]; lines: string[] } => {
+    const imports: string[] = [];
+    const code: string[] = [];
+    for (const line of lines) {
+        const found = APP_IMPORT.exec(line);
+        if (found === null) code.push(line);
+        else imports.push(`import ${found[1]} from '${relImport(file, found[2])}';`);
+    }
+    return { imports, lines: code };
+};
+
+/** 1005: what the decide of a command runs after its access rule and before its guards, for the module `file`. */
+export const decideStepsOf = (
+    model: Model | null,
+    command: Command,
+    file: string,
+    indent: string,
+): { imports: string[]; lines: string[] } => {
+    if (model === null) return { imports: [], lines: [] };
+    const steps = partCode(partList((part) => part.decideSteps?.(model, command)), file);
+    return { imports: steps.imports, lines: steps.lines.map((line) => indent + line) };
+};
 
 export type DecideStore = 'eventsourcingdb' | 'postgres';
 

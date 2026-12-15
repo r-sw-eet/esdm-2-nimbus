@@ -1,0 +1,198 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: library
+description: A lending desk with two custom code stubs, a check on loans and the fee a loan costs.
+metadata:
+  annotations:
+    esdm-extensions.io/lang: feel
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: desk
+scope:
+  domain: library
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: loan
+scope:
+  domain: library
+  boundedContext: desk
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    book: { type: string }
+    days: { type: integer }
+  required: [id, book, days]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: lent
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: loan
+data:
+  type: object
+  properties:
+    id: { type: string }
+    book: { type: string }
+    days: { type: integer }
+  required: [id, book, days]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: extended
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: loan
+data:
+  type: object
+  properties:
+    id: { type: string }
+    days: { type: integer }
+  required: [id, days]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: lend-book
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: loan
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+    esdm-extensions.io/custom: loan-check
+    esdm-extensions.io/custom-errors: TOO_LONG, BOOK_RESERVED
+data:
+  type: object
+  properties:
+    id: { type: string }
+    book: { type: string }
+    days: { type: integer, minimum: 1 }
+  required: [id, book, days]
+publishes: [lent]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: extend-loan
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: loan
+metadata:
+  annotations:
+    esdm-extensions.io/custom: extend-check
+data:
+  type: object
+  properties:
+    id: { type: string }
+    days: { type: integer, minimum: 1 }
+  required: [id, days]
+publishes: [extended]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: fee
+scope:
+  domain: library
+  boundedContext: desk
+identifiedBy:
+  source: state
+  field: id
+state:
+  type: object
+  properties:
+    id: { type: string }
+    cents: { type: integer }
+  required: [id, cents]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: charged
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: fee
+data:
+  type: object
+  properties:
+    id: { type: string }
+    cents: { type: integer }
+  required: [id, cents]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: charge-fee
+scope:
+  domain: library
+  boundedContext: desk
+  aggregate: fee
+metadata:
+  annotations:
+    esdm-extensions.io/lifecycle: create
+data:
+  type: object
+  properties:
+    id: { type: string }
+    cents: { type: integer, minimum: 0 }
+  required: [id, cents]
+publishes: [charged]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: policy
+name: fee-on-lent
+scope:
+  domain: library
+deliveryGuarantee: at-most-once
+metadata:
+  annotations:
+    esdm-extensions.io/custom: loan-fee
+handles:
+  - boundedContext: desk
+    aggregate: loan
+    event: lent
+emits:
+  - boundedContext: desk
+    aggregate: fee
+    command: charge-fee
+---
+apiVersion: schema.esdm.io/core/v1
+kind: read-model
+name: fees
+scope:
+  domain: library
+  boundedContext: desk
+paradigm: tabular
+schema:
+  type: object
+  properties:
+    id: { type: string }
+    cents: { type: integer }
+  required: [id, cents]
+projections:
+  - boundedContext: desk
+    aggregate: fee
+    event: charged
+    rule: Insert a row with every field of the event.
+---
+apiVersion: schema.esdm.io/core/v1
+kind: query
+name: list-fees
+scope:
+  domain: library
+  boundedContext: desk
+readModel: fees
+metadata:
+  annotations:
+    esdm-extensions.io/custom: fee-view
+result:
+  type: array
+  items:
+    type: object

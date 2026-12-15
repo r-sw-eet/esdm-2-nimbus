@@ -1,7 +1,11 @@
 import type { Model } from '../model/types.ts';
+import { settleLedger, writeSettled } from '../cli/stubLedger.ts';
 
 /** The generator's own list of what it wrote, one path per line. */
 export const LIST_PATH = '.generated-files';
+
+/** The folder of the generated stub interfaces (1005); their bodies live outside the generated tree. */
+const STUB_INTERFACES = 'src/custom/';
 
 const ignoreMissing = (error: unknown): null => {
     if (error instanceof Deno.errors.NotFound) return null;
@@ -40,6 +44,10 @@ export class GeneratedProject {
             const dir = target.slice(0, target.lastIndexOf('/'));
             await Deno.mkdir(dir, { recursive: true });
             await Deno.writeTextFile(target, contents);
+        }
+        // R17-164: a tree without a custom stub still settles the bodies an older generation left (none: no change).
+        if (![...this.fileMap.keys()].some((path) => path.startsWith(STUB_INTERFACES))) {
+            await writeSettled(root, await settleLedger(root, []));
         }
     }
 
