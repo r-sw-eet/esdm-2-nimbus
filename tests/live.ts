@@ -124,6 +124,9 @@ const APP_SETTINGS = new Set([
     'OPS_FILES_DIR',
 ]);
 
+/** A valid 32 byte key, so an app that needs SECRETS_KEY boots; tests that check the key set their own. */
+const TEST_SECRETS_KEY = 'MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=';
+
 /** The settings of the external systems of an app: no address outside this machine, and keys that open nothing. */
 export const closedSystems = (files: Map<string, string>): Record<string, string> =>
     Object.fromEntries(
@@ -131,7 +134,11 @@ export const closedSystems = (files: Map<string, string>): Record<string, string
             .filter(([, name]) => !APP_SETTINGS.has(name))
             .map(([, name]) => [
                 name,
-                name.endsWith('_BASE_URL') ? 'http://127.0.0.1:9' : 'it-' + name.toLowerCase(),
+                name === 'SECRETS_KEY'
+                    ? TEST_SECRETS_KEY
+                    : name.endsWith('_BASE_URL')
+                    ? 'http://127.0.0.1:9'
+                    : 'it-' + name.toLowerCase(),
             ]),
     );
 

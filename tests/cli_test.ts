@@ -56,6 +56,8 @@ Deno.test('generate prints the findings of every proposal and writes nothing', a
             'error 0017-E1',
             'error core',
             'warning 0001 W1',
+            // 0.5 warns on a public command that ends a record (0004-W4).
+            'warning 0004-W4',
         ]]);
         assertEquals(await Deno.stat(dir + '/generated').then(() => true, () => false), false);
     } finally {
