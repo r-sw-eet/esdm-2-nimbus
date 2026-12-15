@@ -1,0 +1,104 @@
+apiVersion: schema.esdm.io/core/v1
+kind: domain
+name: orders
+metadata:
+    annotations:
+        esdm-extensions.io/lang: feel
+        esdm-extensions.io/role-admins: shop-admin
+---
+apiVersion: schema.esdm.io/core/v1
+kind: bounded-context
+name: ordering
+scope:
+    domain: orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: shop-admin
+scope:
+    domain: orders
+    boundedContext: ordering
+type: human
+responsibilities:
+    - take orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: actor
+name: buyer
+scope:
+    domain: orders
+    boundedContext: ordering
+type: human
+responsibilities:
+    - place orders
+---
+apiVersion: schema.esdm.io/core/v1
+kind: aggregate
+name: order
+scope:
+    domain: orders
+    boundedContext: ordering
+identifiedBy:
+    source: state
+    field: id
+state:
+    type: object
+    properties:
+        id: { type: string }
+        shopId: { type: string }
+        buyerId: { type: string }
+        buyerName: { type: string }
+        note: { type: string }
+    required: [id, shopId, buyerId, buyerName, note]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: event
+name: placed
+scope:
+    domain: orders
+    boundedContext: ordering
+    aggregate: order
+data:
+    type: object
+    properties:
+        id: { type: string, x-data-class: none }
+        shopId: { type: string, x-data-class: none }
+        buyerId: { type: string, x-data-class: none }
+        buyerName: { type: string, x-data-class: personal, x-data-subject: buyerId }
+        note: { type: string, x-data-class: none }
+    required: [id, shopId, buyerId, buyerName, note]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: command
+name: place-order
+scope:
+    domain: orders
+    boundedContext: ordering
+    aggregate: order
+metadata:
+    annotations:
+        esdm-extensions.io/lifecycle: create
+        esdm-extensions.io/actors: buyer
+        esdm-extensions.io/access: data.buyerId = caller.subject
+data:
+    type: object
+    properties:
+        id: { type: string, x-data-class: none }
+        shopId: { type: string, x-data-class: none }
+        buyerId: { type: string, x-data-class: none }
+        buyerName: { type: string, x-data-class: personal, x-data-subject: buyerId }
+        note: { type: string, x-data-class: none }
+    required: [id, shopId, buyerId, buyerName, note]
+actors: [buyer]
+publishes: [placed]
+---
+apiVersion: schema.esdm.io/core/v1
+kind: external-system
+name: postbox
+description: Transactional mail provider.
+scope:
+    domain: orders
+direction: outbound
+category: mail
+capabilities:
+    - send-mail

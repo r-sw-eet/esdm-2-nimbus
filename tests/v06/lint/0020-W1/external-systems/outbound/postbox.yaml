@@ -1,0 +1,14 @@
+system: postbox
+base-url: ${POSTBOX_BASE_URL}
+auth:
+    kind: header
+    env: POSTBOX_API_KEY
+    header: api-key
+calls:
+    send-mail:
+        method: POST
+        path: /mail
+        body:
+            to: { type: string, from: mail.to }
+            subject: { type: string, from: mail.subject }
+            text: { type: string, from: mail.text }

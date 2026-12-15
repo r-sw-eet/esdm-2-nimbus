@@ -1,0 +1,15 @@
+apiVersion: schema.esdm.io/notification/v1
+kind: notification
+name: order-placed
+scope:
+    domain: orders
+on:
+    boundedContext: ordering
+    aggregate: order
+    event: placed
+tenant: event.shopId
+recipients:
+    - actors: [shop-admin]
+template: order-placed.notice.yaml
+channels:
+    inbox: { default: on, locked: true }

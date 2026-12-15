@@ -1,0 +1,5 @@
+locales:
+    en:
+        title: "New order {{ event.id }}"
+link: '"/orders/" + event.id'
+default-locale: en
