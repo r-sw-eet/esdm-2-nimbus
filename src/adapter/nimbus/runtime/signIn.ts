@@ -27,7 +27,7 @@ import {
 } from './errors.ts';
 import { describe } from './failure.ts';
 import { count } from './telemetry.ts'; // @v06
-import { bearer, clientAddress, keySource, privateAnswer, setOwnTokenCheck } from './gate.ts';
+import { bearer, clientAddress, keySource, privateAnswer, setActingTokenIssuer, setOwnTokenCheck } from './gate.ts';
 import { callerOfToken } from './gate.ts'; // @v05
 import * as store from './signInStore.ts';
 import { base64url, signJwt, TokenError } from './token.ts';
@@ -36,6 +36,8 @@ export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 128;
 export const RESET_MS = 1_800_000;
 export const CONFIRM_MS = 604_800_000;
+/** An acting token lives 15 minutes; `start-acting` again gives the next one (0004 section 10). */
+export const ACTING_TOKEN_S = 900;
 
 /** The register command of the model, as the generator found it. */
 export interface RegisterSpec {
@@ -177,16 +179,17 @@ const setClaim = (payload: Record<string, unknown>, path: string, value: unknown
     at[keys[keys.length - 1]] = value;
 };
 
-/** R15-24: the access token of an account in a session family. */
+/** R15-24: the access token of an account in a session family; with `real` an acting token of that person's session. */
 export const accessToken = async (
     account: store.Account,
     family: string,
     amr?: readonly string[], // @v05
+    real: string | null = null,
 ): Promise<{ token: string; seconds: number }> => {
     const keys = keySource();
     if (keys?.signing == null) throw new Error('own sign-in has no signing key');
     const settings = keys.settings;
-    const seconds = settings.issue!.accessMinutes * 60;
+    const seconds = real === null ? settings.issue!.accessMinutes * 60 : ACTING_TOKEN_S;
     // @v05 {
     const iat = Math.floor(clockNow() / 1000);
     // @v05 }
@@ -203,6 +206,7 @@ export const accessToken = async (
         iat,
         exp: iat + seconds,
         jti: `${family}.${randomToken().slice(0, 16)}`,
+        ...(real === null ? {} : { act: { sub: real } }),
         ...(amr === undefined ? {} : { amr: [...amr] }), // @v05
     });
     return { token: await signJwt(payload, keys.signing), seconds };
@@ -264,7 +268,31 @@ setOwnTokenCheck(async (payload) => {
     const subject = keySource()?.settings.claims.subject ?? 'sub';
     const account = payload[subject];
     if (family === null || typeof account !== 'string') return { alive: false, confirmed: false, actors: [] };
-    return await store.tokenState(family, account);
+    const act = payload['act'];
+    if (act === undefined) return await store.tokenState(family, account);
+    // An acting token lives in the session of the real person and carries the rights the acted-for account has now.
+    const real = (act as { sub?: unknown } | null)?.sub;
+    const target = await store.accountById(account);
+    const alive = typeof real === 'string' && target !== null && !target.locked &&
+        (await store.tokenState(family, real)).alive;
+    return { alive, confirmed: target?.confirmed === true, actors: target?.actors ?? [] };
+});
+
+setActingTokenIssuer(async (realToken, subject) => {
+    await prepareSignIn();
+    const own = await ownPayload(realToken);
+    const target = await store.accountById(subject);
+    if (target === null || target.locked) {
+        throw invalidInput('The provided input is invalid', { issues: [{ path: ['subject'], rule: 'account' }] });
+    }
+    // @v05 {
+    // The second factor of the token is the one the real person showed (R16-35).
+    const { token, seconds } = await accessToken(target, own.family, own.amr, own.account);
+    // @v05 }
+    // @v04 {
+    // const { token, seconds } = await accessToken(target, own.family, own.account);
+    // @v04 }
+    return { tenant: target.tenant, answer: { accessToken: token, tokenType: 'Bearer', expiresIn: seconds } };
 });
 
 // ---- the /auth doors --------------------------------------------------
@@ -300,8 +328,7 @@ const newPasswordChecked = (password: string, field: string): string => {
 };
 
 /** The payload of this app's own access token sent with the request; acting tokens are refused here (R15-20). */
-const ownPayload = async (c: Context): Promise<{ account: string; family: string }> => {
-    const token = bearer(c);
+const ownPayload = async (token: string | null): Promise<{ account: string; family: string; amr?: string[] }> => {
     if (token === null) throw tokenMissing();
     const keys = keySource()!;
     let payload: Record<string, unknown>;
@@ -318,7 +345,8 @@ const ownPayload = async (c: Context): Promise<{ account: string; family: string
     if (family === null || typeof account !== 'string' || !(await store.tokenState(family, account)).alive) {
         throw tokenInvalid();
     }
-    return { account, family };
+    const amr = payload['amr'];
+    return { account, family, ...(Array.isArray(amr) ? { amr: amr.map(String) } : {}) };
 };
 
 /** R15-92: a door of section 10 that hands nothing back answers 200 with this body, as 1004 lists no 204. */
@@ -399,7 +427,7 @@ export const signInRouter = (): Hono => {
     });
 
     router.post('/auth/change-password', async (c) => {
-        const { account, family } = await ownPayload(c);
+        const { account, family } = await ownPayload(bearer(c));
         const { currentPassword, newPassword } = await texts(c, ['currentPassword', 'newPassword']);
         await namedDoor(c, 'auth/change-password', { ...ANONYMOUS, subject: account }); // @v05
         const next = newPasswordChecked(newPassword, 'newPassword');

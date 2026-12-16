@@ -5,7 +5,7 @@ import { holdsFile } from '../../model/marks.ts';
 import { camel, snake, studly } from '../../support/str.ts';
 import { GeneratedProject } from '../adapter.ts';
 import { relImport, ROW_HELPERS, rowRuleExpression } from './queryEmitter.ts';
-import { collectionNameOf } from './readEmitter.ts';
+import { collectionNameOf, personalColumns } from './readEmitter.ts';
 import { BODY_PATH, bodyModule } from './bodyEmitter.ts';
 import { compilePredicate, FEEL_PATH, feelImport } from './feelTs.ts';
 import { q } from './quote.ts';
@@ -701,15 +701,24 @@ export function filesTs(adapter: NimbusEventSourcingDbAdapter, model: Model): st
     const readers: string[] = [];
     for (const context of model.boundedContexts) {
         for (const [query, readModel] of adapter.resolvableQueries(context)) {
-            const fields = fileColumns(readModel);
-            if (fields.length === 0) continue;
+            const columns = fileColumns(readModel);
+            if (columns.length === 0) continue;
+            const personal = personalColumns(adapter, context, readModel).filter(([name]) => columns.includes(name));
+            const fields = columns.filter((name) => !personal.some(([column]) => column === name));
             const rows = query.door.rows === null ? null : rowRuleExpression(query.door.rows, readModel);
             readers.push(
                 '    {',
                 '        collection: ' + q(collectionNameOf(readModel)) + ',',
                 '        fields: ' + JSON.stringify(fields) + ',',
                 '        actors: ' + (query.door.actors === null ? 'null' : JSON.stringify(query.door.actors)) + ',',
-                '        rows: ' + (rows === null ? 'null' : '(caller: Caller) => ' + rows) + ',',
+                '        rows: ' + (rows === null ? 'null' : '(caller: Caller) => (' + rows + ')') + ',',
+                ...(personal.length === 0 ? [] : [
+                    '        personal: {',
+                    '            columns: ' + JSON.stringify(personal) + ',',
+                    '            join: (rows) => joinPersonal(rows, ' +
+                    JSON.stringify({ columns: personal, customFields: null, key: camel(readModel.key) }) + '),',
+                    '        },',
+                ]),
                 '    },',
             );
         }
@@ -724,6 +733,7 @@ export function filesTs(adapter: NimbusEventSourcingDbAdapter, model: Model): st
         "import { ANONYMOUS, type Caller } from './shared/caller.ts';",
         "import { fileAnswer, type FileReader } from './shared/files.ts';",
         ...(auth ? ["import { bearer, callerOfToken } from './shared/gate.ts';"] : []),
+        ...(text.includes('joinPersonal(') ? ["import { joinPersonal } from './shared/personal.ts';"] : []),
         ...(rowNames.length > 0 ? ['import { ' + rowNames.join(', ') + " } from './shared/rowRules.ts';"] : []),
         '',
         '// Every query whose read model holds file ids: a caller it shows the file to may read it (0012 section 5).',

@@ -18,10 +18,22 @@ export const EXTERNAL_ROUTES_PATH = 'src/external/routes.ts';
 export const externalRuntimeSource = (): string =>
     hooked(Deno.readTextFileSync(new URL('./runtime/external.ts', import.meta.url)), v05On(), v06On());
 
-/** The function of a call: the name of its capability, with the system in front when two systems share it. */
+/** Names the emitted calls, handlers and channels already use, and the reserved words a capability may spell. */
+const TAKEN_NAMES = new Set([
+    ...['send', 'baseUrl', 'segment', 'asInt', 'asNumber', 'asString', 'asBool', 'feel', 'event', 'command', 'mail'],
+    ...['feed', 'input', 'chainOf', 'joinPersonal', 'renderMail', 'runEffects', 'skipped', 'causationId'],
+    ...['flagsReady', 'flagValues', 'reactionGate', 'fetch', 'eval', 'arguments', 'undefined'],
+    ...['await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do'],
+    ...['else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import'],
+    ...['in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public'],
+    ...['return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while'],
+    ...['with', 'yield'],
+]);
+
+/** The function of a call: its capability, with the system in front when two systems share it or the name is taken. */
 export const callFn = (plan: WiringPlan, system: string, capability: string): string =>
     camel(
-        plan.systems.some((s) =>
+        TAKEN_NAMES.has(camel(capability)) || plan.systems.some((s) =>
                 s.name !== system && [...s.calls.map((c) => c.capability), ...s.stubs].includes(capability)
             )
             ? system + '-' + capability
@@ -179,13 +191,19 @@ const systemBlock = (plan: WiringPlan, system: SystemPlan, model: Model | null =
         const values = call.body.map((f) => `            ${q(f.name)}: ${bodyValue(f)},`);
         const reads = (root: string) =>
             [...values, path].some((v) => new RegExp(`\\b${root}\\b`).test(v.replace(/'[^']*'/g, '')));
+        // An event holds references to its personal values, so a call that reads it joins them first (R15-61).
+        const joins = model !== null && needsPersonalStore(model) && reads('event');
         const more = ROOTS_06.filter(reads).map((root) => ` ${root}?: Rec;`).join('');
         lines.push(
             '',
             `/** ${commentText(`${system.name} ${call.capability}: ${call.method} ${call.path}`)}. */`,
-            `export const ${fn} = (input: { event?: Rec; command?: Rec;${more} key?: string }) => {`,
+            `export const ${fn} = ${
+                joins ? 'async ' : ''
+            }(input: { event?: Rec; command?: Rec;${more} key?: string }) => {`,
             ...['event', 'command', ...ROOTS_06].filter(reads).map((root) =>
-                `    const ${root} = input.${root} ?? {};`
+                joins && root === 'event'
+                    ? '    const event = await joinPersonal(input.event ?? {}, chainOf);'
+                    : `    const ${root} = input.${root} ?? {};`
             ),
             ...sendLines(system, call, path, values),
             '};',
@@ -224,6 +242,8 @@ export const externalCalls = (plan: WiringPlan, model: Model | null = null): str
             ? [`import { ${
                 join ? 'joinPersonal, ' : ''
             }type MailTemplate, renderMail } from '../shared/mailRender.ts';`]
+            : join
+            ? ["import { joinPersonal } from '../shared/mailRender.ts';"]
             : []),
         `import { ${used.sort().join(', ')} } from './runtime.ts';`,
         ...body,

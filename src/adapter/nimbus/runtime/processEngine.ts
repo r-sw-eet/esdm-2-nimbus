@@ -19,6 +19,7 @@ import {
     Step,
     stored,
 } from './core.ts';
+import { clockNow } from '../shared/clock.ts'; // @v05
 import { OTHER_STORE } from '../shared/errors.ts';
 import { delay, DETERMINISTIC_ATTEMPTS, reading, sleep } from '../shared/failure.ts';
 import {
@@ -416,7 +417,10 @@ const mayFireUntil = async (def: Definition, feed: Feed): Promise<string | null>
     if (!feed.running()) return null;
     let mark = marks.get(def.name);
     if (mark === undefined) {
-        const at = new Date().toISOString();
+        const at = new Date(clockNow()).toISOString(); // @v05
+        // @v04 {
+        // const at = new Date().toISOString();
+        // @v04 }
         const pause = markPauses.get(def.name);
         if (pause !== undefined && pause.notBefore > Date.now()) return null;
         const due = await (await instances(def)).findOne({ ...DUE, nextDue: { $ne: null, $lte: at } }, {
@@ -529,7 +533,10 @@ const armWake = async (def: Definition, overdueMs = 0): Promise<void> => {
     if (armed !== undefined) clearTimeout(armed);
     wakeTimers.delete(def.name);
     if (earliest === null) return;
-    const untilDue = Date.parse(earliest.nextDue!) - Date.now();
+    const untilDue = Date.parse(earliest.nextDue!) - clockNow(); // @v05
+    // @v04 {
+    // const untilDue = Date.parse(earliest.nextDue!) - Date.now();
+    // @v04 }
     const inMs = untilDue > 0 ? Math.min(MAX_WAKE_MS, untilDue) : overdueMs;
     const timer = setTimeout(() => {
         wakeTimers.delete(def.name);

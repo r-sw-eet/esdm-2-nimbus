@@ -44,14 +44,20 @@ export const GUARDED: Edit[] = [{
         '  - { command: delist-company, from: [listed] }',
         '',
     ].join('\n'),
+}, {
+    // The machine keeps its own status, so the state cannot have a field of this name.
+    file: 'model/directory.esdm.yaml',
+    from: '    status: { type: string, default: listed }\n  required: [id, name, status]',
+    to: '  required: [id, name]',
 }];
 
 /** An invariant over the caller: no company of the tenant "blocked". */
 export const INVARIANT: Edit = {
     file: 'model/directory.esdm.yaml',
-    from: '    status: { type: string, default: listed }\n  required: [id, name, status]',
-    to: '    status: { type: string, default: listed }\n  required: [id, name, status]\n' +
-        'invariants:\n  - name: no-blocked-tenant\n    rule: \'feel: caller.tenant != "blocked"\'',
+    from: '  required: [id, name]\n---\napiVersion: schema.esdm.io/core/v1\nkind: event\nname: listed',
+    to: '  required: [id, name]\n' +
+        'invariants:\n  - name: no-blocked-tenant\n    rule: \'feel: caller.tenant != "blocked"\'\n' +
+        '---\napiVersion: schema.esdm.io/core/v1\nkind: event\nname: listed',
 };
 
 /** Drops a database `freshDatabase` made. */

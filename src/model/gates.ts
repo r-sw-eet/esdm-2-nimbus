@@ -13,7 +13,7 @@ import { planProcessManager } from './pmPlan.ts';
 import { planPolicy } from './policyPlan.ts';
 import { planQuery, readModelFindings } from './queryPlan.ts';
 import { mismatch, schemaType } from '../feel/feel.ts';
-import type { Findings, Model, ReadModel } from './types.ts';
+import type { Aggregate, Findings, Model, ReadModel } from './types.ts';
 import { valueFindings } from './valueRules.ts';
 import { planWiring } from './wiring.ts';
 
@@ -25,6 +25,7 @@ export const gateFindings = (model: Model): Findings => {
             ...(aggregate.stateMachine === null ? [] : [stateMachineFindings(aggregate, aggregate.stateMachine)]),
             guardFindings(aggregate),
             eventFindings(aggregate),
+            hiddenDefaultFindings(aggregate),
             aggregateInvariants(aggregate),
         ]),
         valueFindings(model),
@@ -82,6 +83,30 @@ const projectionFindings = (model: Model, readModel: ReadModel): Findings => {
         (model.aggregate(event.boundedContext, event.aggregate)?.free === true || anchor.data.has(readModel.key))
     );
 
+    // Two aggregates keyed by a field of one name: the event finds the row whose key equals its own record's id.
+    const foreign = events.filter((event) => {
+        const own = model.aggregate(event.boundedContext, event.aggregate);
+        const first = model.aggregate(anchor.boundedContext, anchor.aggregate);
+        return own !== null && first !== null && own !== first && !own.free &&
+            own.identityField === readModel.key && first.identityField === readModel.key;
+    }).map((event) =>
+        `${at}: "${event.name}" writes the row whose "${readModel.key}" is the id of its own "${event.aggregate}", ` +
+        `which is a row of "${anchor.aggregate}" only when both share one id`
+    );
+    // A projection copies fields by name; a rule in prose, such as a count, changes no column.
+    const unfed = events.length === 0 ? [] : readModel.columns.fields
+        .filter((column) =>
+            column.name !== readModel.key && column.customFields === null &&
+            !events.some((event) =>
+                event.data.has(column.name) ||
+                model.aggregate(event.boundedContext, event.aggregate)?.identityField === column.name
+            )
+        )
+        .map((column) =>
+            `${at}: no projected event has a field "${column.name}", so the column never changes; a projection copies ` +
+            'fields by name and does not follow a rule in prose'
+        );
+
     const others = events.flatMap((event) =>
         event.data.fields.flatMap((field) => {
             const column = readModel.columns.field(field.name);
@@ -100,9 +125,37 @@ const projectionFindings = (model: Model, readModel: ReadModel): Findings => {
             ),
             ...keyless.map((event) => `${at}: "${event.name}" has no "${readModel.key}", so it finds no row`),
         ],
-        warnings: [],
+        warnings: [...foreign, ...unfed],
     };
 };
+
+/**
+ * A change takes a field its command lacks from the state before the default of the event (R9-15), so a default under
+ * the name of a state field never applies: the command would write the old value again.
+ */
+const hiddenDefaultFindings = (aggregate: Aggregate): Findings => ({
+    errors: aggregate.stateMachine !== null && aggregate.state.has('status')
+        ? [
+            `core: aggregate "${aggregate.name}": its state has a field "status", the name the state machine keeps the ` +
+            'state under; give the field another name',
+        ]
+        : [],
+    warnings: aggregate.free
+        ? []
+        : aggregate.commands.filter((c) => c.lifecycle !== 'create').flatMap((command) =>
+            aggregate.events.filter((event) => command.publishes.includes(event.name)).flatMap((event) =>
+                event.data.fields
+                    .filter((field) =>
+                        field.hasDefault && field.name !== aggregate.identityField && !command.data.has(field.name) &&
+                        aggregate.state.has(field.name)
+                    )
+                    .map((field) =>
+                        `core: command "${command.name}": "${event.name}" takes "${field.name}" from the state, so its ` +
+                        `default ${JSON.stringify(field.default_)} never applies; give the command a field of this name`
+                    )
+            )
+        ),
+});
 
 /**
  * A command emits exactly the events it publishes, so the events a scenario expects are among them. A further event is

@@ -54,7 +54,7 @@ for (const target of TARGETS) {
         )!;
         const json = JSON.parse(text);
 
-        assertEquals(denoJson.version, '0.6.0');
+        assertEquals(denoJson.version, '0.6.1');
         assertEquals(json.generatorVersion, denoJson.version);
         assertEquals(json.blueprint, '0.6.0');
         assertEquals(Object.keys(json).slice(1, 4), ['generator', 'generatorVersion', 'blueprint']);
@@ -129,7 +129,7 @@ Deno.test(
                     assertEquals(out.code, 0, `${example} ${target.name}: ${out.log.join('\n')}`);
                     const json = JSON.parse(out.files.get('modules.json')!);
                     assertEquals(json.blueprint, '0.6.0');
-                    assertEquals(json.generatorVersion, '0.6.0');
+                    assertEquals(json.generatorVersion, '0.6.1');
                     for (const id of MODULES_06) {
                         const module = json.modules[id];
                         if (!used.includes(id)) {

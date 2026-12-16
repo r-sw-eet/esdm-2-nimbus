@@ -2,7 +2,8 @@
 // The gate lets an acting token pass only while its session is open and younger than ACTING_MAX_MS (R15-19).
 
 import type { Caller } from '../shared/caller.ts';
-import { illegalTransition } from '../shared/errors.ts';
+import { illegalTransition, invalidInput } from '../shared/errors.ts';
+import { actingTokenIssuer } from '../shared/gate.ts';
 import { BodyCheck, decideAndWrite, readRow, type SystemContext, type SystemDoor } from './systemCore.ts';
 import { SYSTEM } from './systemModel.ts';
 
@@ -40,19 +41,31 @@ export const ACTING_DOORS: readonly SystemDoor[] = [
     {
         name: 'start-acting',
         actors: SYSTEM.actingAs,
-        run: (body, caller, correlation) => {
+        run: async (body, caller, correlation, token) => {
             const check = new BodyCheck(body);
             const subject = check.text('subject');
             const tenant = check.text('tenant', false);
             const reason = check.text('reason', true, 1000);
             check.done();
             const real = realOf(caller);
-            return decideAndWrite(ACTING, real, 'start-acting', caller, correlation, () => ({
+            // With own sign-in the app issues the acting token; it passes only once the session below is open.
+            const issued = await actingTokenIssuer()?.(token, subject!);
+            if (issued !== undefined && tenant !== undefined && tenant !== issued.tenant) {
+                throw invalidInput('The provided input is invalid', {
+                    issues: [{ path: ['tenant'], rule: 'account' }],
+                });
+            }
+            return await decideAndWrite(ACTING, real, 'start-acting', caller, correlation, () => ({
                 events: [{
                     name: 'acting-started',
-                    data: { realSubject: real, subject: subject!, tenant: tenant ?? null, reason: reason! },
+                    data: {
+                        realSubject: real,
+                        subject: subject!,
+                        tenant: tenant ?? issued?.tenant ?? null,
+                        reason: reason!,
+                    },
                 }],
-                result: { subject },
+                result: { subject, ...issued?.answer },
             }));
         },
     },

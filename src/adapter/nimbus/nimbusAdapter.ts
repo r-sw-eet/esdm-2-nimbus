@@ -61,6 +61,9 @@ import {
     storedFields,
 } from './storeEmitter.ts';
 import { defaultLiteral } from './types.ts';
+import { usesTemplates } from '../../lint/v06/mailTemplate.ts';
+import { usesNotifications } from '../../lint/v06/notifications.ts';
+import { MAIL_RENDER_PATH } from './v06/mailTemplate.ts';
 import { COMPOSE_HEALTH_CADENCE, emitBootstrap, emitDev, emitRouters, ESDB_LOCAL_TOKEN } from './appEmitter.ts';
 import { emitCommandHttp, emitQueryHttp, hasSignIn } from './doorEmitter.ts';
 import { emitPolicy } from './policyEmitter.ts';
@@ -182,7 +185,12 @@ export class NimbusEventSourcingDbAdapter implements Adapter {
         if (this.wiring !== null) {
             project.add(EXTERNAL_RUNTIME_PATH, externalRuntimeSource());
             project.add(REACTION_PATH, reactionModule());
-            project.add(EXTERNAL_CALLS_PATH, externalCalls(this.wiring, model));
+            const calls = externalCalls(this.wiring, model);
+            project.add(EXTERNAL_CALLS_PATH, calls);
+            // The parts of templates and notifications bring the module themselves.
+            if (calls.includes('joinPersonal(') && !usesTemplates(model) && !usesNotifications(model)) {
+                project.add(MAIL_RENDER_PATH, runtimeFile('mailRender.ts'));
+            }
             if (this.wiring.routes.length > 0) project.add(EXTERNAL_ROUTES_PATH, externalRoutes(this.wiring, source));
             for (const handler of this.wiring.handlers) {
                 const base = 'src/external/handlers/' + camel(handler.name);

@@ -5,6 +5,7 @@ import type { Command, Model } from '../../model/types.ts';
 import { camel, snake } from '../../support/str.ts';
 import { compileFeel, compilePredicate, FEEL_PATH, feelImport, mappedField, PROCESS_SCOPE } from './feelTs.ts';
 import { relImport } from './queryEmitter.ts';
+import { hooked, v05On, v06On } from './parts.ts';
 import { q } from './quote.ts';
 import { flagsImport, flagsLiteral, whenPredicate, WRITE_PATH } from './systemEmitter.ts';
 
@@ -62,7 +63,7 @@ export const pmCoreSource = (whens = false): string =>
 export const pmEngine = (callers = false, whens = false): string => {
     const engine = (whens ? ENGINE_WHEN : []).reduce(
         (text, [from, to]) => patched(text, from, to),
-        Deno.readTextFileSync(new URL('./runtime/processEngine.ts', import.meta.url)),
+        hooked(Deno.readTextFileSync(new URL('./runtime/processEngine.ts', import.meta.url)), v05On(), v06On()),
     );
     if (!callers) return engine;
     return [

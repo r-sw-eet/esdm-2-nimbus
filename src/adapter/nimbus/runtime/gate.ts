@@ -62,6 +62,11 @@ export type RoleLookup = (subject: string, tenant: string) => Promise<{ name: st
 export type OwnTokenCheck = (
     payload: Record<string, unknown>,
 ) => Promise<{ alive: boolean; confirmed: boolean; actors: readonly string[] }>;
+/** What a person who acts for another user gets: the tenant of that user and the token answer. */
+export type ActingTokenIssuer = (
+    realToken: string | null,
+    subject: string,
+) => Promise<{ tenant: string | null; answer: Record<string, unknown> }>;
 // @v05 {
 /** R16-47: the reason a token ended early (its `iat` before the subject's not-before row), or null. */
 export type NotBeforeCheck = (subject: string, actSubject: string | null, iat: unknown) => Promise<string | null>;
@@ -71,18 +76,23 @@ const hooks: {
     actingSession: ActingSessionCheck;
     roles: RoleLookup;
     ownToken: OwnTokenCheck | null;
+    actingToken: ActingTokenIssuer | null;
     notBefore: NotBeforeCheck; // @v05
 } = {
     // Closed until the acting sessions exist: an acting token never passes unchecked.
     actingSession: () => Promise.resolve(false),
     roles: () => Promise.resolve([]),
     ownToken: null,
+    actingToken: null,
     notBefore: () => Promise.resolve(null), // @v05
 };
 
 export const setActingSessionCheck = (check: ActingSessionCheck): void => void (hooks.actingSession = check);
 export const setRoleLookup = (lookup: RoleLookup): void => void (hooks.roles = lookup);
 export const setOwnTokenCheck = (check: OwnTokenCheck): void => void (hooks.ownToken = check);
+export const setActingTokenIssuer = (issuer: ActingTokenIssuer): void => void (hooks.actingToken = issuer);
+/** Issues the acting tokens of own sign-in (0004 section 10); null where another issuer signs the tokens. */
+export const actingTokenIssuer = (): ActingTokenIssuer | null => hooks.actingToken;
 export const setNotBeforeCheck = (check: NotBeforeCheck): void => void (hooks.notBefore = check); // @v05
 
 // ---- the token config of this isolate ---------------------------------

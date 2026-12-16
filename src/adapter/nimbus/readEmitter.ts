@@ -1,7 +1,8 @@
+import { holdsFile } from '../../model/marks.ts';
 import type { BoundedContext, Event, Field, Query, ReadModel } from '../../model/types.ts';
 import { camel, snake, studly } from '../../support/str.ts';
 import { GeneratedProject } from '../adapter.ts';
-import { indexedFields, type QueryPlan, searchConfig, type SearchPlan } from '../../model/queryPlan.ts';
+import { GEO_POINT, indexedFields, type QueryPlan, searchConfig, type SearchPlan } from '../../model/queryPlan.ts';
 import {
     CUSTOM_FIELDS_PATH,
     hiddenModule,
@@ -31,6 +32,7 @@ export function emitCollection(
     const collConst = snake(readModel.name).toUpperCase() + '_COLLECTION';
     const collectionName = collectionNameOf(readModel);
     const pk = readModel.key;
+    const openGeo = openGeoFields(adapter, context, readModel);
 
     const lines = [
         "import { MongoCollectionDefinition } from '@nimbus-cqrs/mongodb';",
@@ -42,7 +44,7 @@ export function emitCollection(
     ];
     for (const column of readModel.columns) {
         let z = zodWithDefault(column);
-        if (!column.hasDefault && !column.required && column.name !== pk) {
+        if (openGeo.includes(column.name) || !column.hasDefault && !column.required && column.name !== pk) {
             z += '.nullable()';
         }
         lines.push('    ' + camel(column.name) + ': ' + z + ',');
@@ -61,7 +63,8 @@ export function emitCollection(
     lines.push('                    revision: { bsonType: ' + q('string') + ' },');
     for (const column of readModel.columns) {
         const bson = bsonType(column);
-        const allowed = !column.required && column.name !== pk ? '[' + q(bson) + ', ' + q('null') + ']' : q(bson);
+        const open = !column.required || openGeo.includes(column.name);
+        const allowed = open && column.name !== pk ? '[' + q(bson) + ', ' + q('null') + ']' : q(bson);
         lines.push('                    ' + camel(column.name) + ': { bsonType: ' + allowed + ' },');
     }
     lines.push('                },');
@@ -382,7 +385,15 @@ export function readModelIndexedFields(
         .map((query) => adapter.plans.get(query))
         .filter((plan): plan is QueryPlan => plan !== undefined);
 
-    return indexedFields(plans, readModel.paradigm === 'search-index');
+    // A file read looks for the row that holds the id; a personal one looks for the rows of its data subject.
+    const subjects = new Map(personalColumns(adapter, context, readModel));
+    const files = readModel.columns.fields.filter((column) => holdsFile(column.schema)).map((column) => {
+        const subject = subjects.get(camel(column.name));
+        return subject === undefined
+            ? column.name
+            : readModel.columns.fields.find((other) => camel(other.name) === subject)?.name ?? readModel.key;
+    });
+    return [...new Set([...indexedFields(plans, readModel.paradigm === 'search-index'), ...files])];
 }
 
 /** Sort copies and search words a read model keeps out of sight (0008 §6, 0009 §8), or null. */
@@ -564,6 +575,26 @@ export function emitHidden(
     );
 }
 
+/**
+ * The fields of a geo point an insert may leave without a value: a row without a point has no distance (0009
+ * section 6), so its columns hold null, never 0.
+ */
+export function openGeoFields(
+    adapter: NimbusEventSourcingDbAdapter,
+    context: BoundedContext,
+    readModel: ReadModel,
+): string[] {
+    const events = adapter.projectedEvents(context, readModel);
+    const inserts = events.filter((event) => adapter.insertsRow(event, events));
+    return (readModel.annotations[GEO_POINT] ?? '').split(',').map((name) => name.trim()).filter((name) => {
+        const column = readModel.columns.field(name);
+        return column !== null && !column.hasDefault && inserts.some((event) => {
+            const field = event.data.field(name);
+            return field === null || !field.required && !field.hasDefault;
+        });
+    });
+}
+
 /** The body of one `if (isXEvent(event)) { ... }` projection branch. */
 export function projectionBranch(
     adapter: NimbusEventSourcingDbAdapter,
@@ -597,6 +628,7 @@ export function projectionBranch(
     }
 
     if (isAnchor) {
+        const openGeo = openGeoFields(adapter, context, readModel);
         const out = [
             '        const item: ' + type + ' = {',
             '            _id: new ObjectId().toString(),',
@@ -609,9 +641,13 @@ export function projectionBranch(
             } else if (column.name === idField) {
                 out.push('            ' + columnCamel + ': event.data.' + idCamel + ',');
             } else if (event.data.has(column.name)) {
-                out.push('            ' + columnCamel + ': ' + insertValue(event, column) + ',');
+                out.push(
+                    '            ' + columnCamel + ': ' + insertValue(event, column, openGeo.includes(column.name)) +
+                        ',',
+                );
             } else {
-                const defaulted = column.required || column.hasDefault ? defaultLiteral(column) : 'null';
+                const open = openGeo.includes(column.name) || !column.required && !column.hasDefault;
+                const defaulted = open ? 'null' : defaultLiteral(column);
                 out.push('            ' + columnCamel + ': ' + defaulted + ',');
             }
         }
@@ -801,12 +837,12 @@ export function emitQueryRegistry(
  * What an insert writes for a field of the event: an absent optional one gives its default, then the default of the
  * target, then nothing. A present null is a value.
  */
-export const insertValue = (event: Event, target: Field): string => {
+export const insertValue = (event: Event, target: Field, open = false): string => {
     const field = event.data.field(target.name)!;
     const value = 'event.data.' + camel(target.name);
     if (field.required) return value;
     const source = field.hasDefault ? field : target;
-    const absent = source.hasDefault || target.required ? defaultLiteral(source) : 'null';
+    const absent = source.hasDefault || target.required && !open ? defaultLiteral(source) : 'null';
 
     return value + ' === undefined ? ' + absent + ' : ' + value;
 };

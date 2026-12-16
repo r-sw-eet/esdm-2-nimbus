@@ -15,7 +15,7 @@ import { hasLockDoors, systemParts } from './systemEmitter.ts';
 import { versionsPlan } from '../../lint/v06/versionsPlan.ts';
 import { usesPasskeys } from './v05/passkeys.ts';
 import { backChannel } from './v05/tokenEnd.ts';
-import { customFieldsColumn } from './readEmitter.ts';
+import { customFieldsColumn, openGeoFields } from './readEmitter.ts';
 
 export const OPENAPI_PATH = 'openapi.json';
 export const OPENAPI_TS_PATH = 'src/openapi.ts';
@@ -194,7 +194,14 @@ const commandSchema = (command: Command): Json => {
     return { ...schema, properties };
 };
 
-const rowSchema = (readModel: ReadModel): Json => wireSchema(readModel.columns.raw, true);
+const rowSchema = (readModel: ReadModel, openGeo: readonly string[]): Json => {
+    const schema = wireSchema(readModel.columns.raw, true);
+    for (const name of openGeo) {
+        const field = rec(rec(schema.properties)[camel(name)]);
+        field.type = [field.type, 'null'];
+    }
+    return schema;
+};
 
 const queryParameters = (query: Query, plan: QueryPlan | undefined): Json[] => {
     if (plan === undefined) {
@@ -212,14 +219,19 @@ const queryParameters = (query: Query, plan: QueryPlan | undefined): Json[] => {
     });
 };
 
-const queryResponse = (query: Query, plan: QueryPlan | undefined, readModel: ReadModel): Json => {
+const queryResponse = (
+    query: Query,
+    plan: QueryPlan | undefined,
+    readModel: ReadModel,
+    openGeo: readonly string[],
+): Json => {
     if (plan === undefined) return Object.keys(query.result).length > 0 ? wireSchema(query.result, true) : {};
-    if (!plan.list) return rowSchema(readModel);
+    if (!plan.list) return rowSchema(readModel, openGeo);
     return {
         type: 'object',
         required: ['items', 'total'],
         properties: {
-            items: { type: 'array', items: rowSchema(readModel) },
+            items: { type: 'array', items: rowSchema(readModel, openGeo) },
             total: { type: 'integer', minimum: 0 },
             // R15-81: a list over custom fields counts them under `facets` too.
             ...(plan.search !== null || customFieldsColumn(readModel) !== null ? { facets: { type: 'object' } } : {}),
@@ -283,7 +295,7 @@ export function openapiDocument(adapter: NimbusEventSourcingDbAdapter, model: Mo
         for (const [query, readModel] of adapter.resolvableQueries(context)) {
             const plan = adapter.plans.get(query);
             const name = studly(query.name) + 'Response';
-            schemas[name] = queryResponse(query, plan, readModel);
+            schemas[name] = queryResponse(query, plan, readModel, openGeoFields(adapter, context, readModel));
             paths['/' + context.name + '/' + query.name] = {
                 get: {
                     operationId: query.name,

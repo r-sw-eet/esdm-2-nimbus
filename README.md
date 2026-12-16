@@ -1,6 +1,6 @@
 # esdm-2-nimbus
 
-Version: v0.6.0 (blueprint 0.6: recurring jobs, mail content, outbound webhooks, live app events, model versioning,
+Version: v0.6.1 (blueprint 0.6: recurring jobs, mail content, outbound webhooks, live app events, model versioning,
 exports and imports, personal data export, notifications, custom code stubs, telemetry and an agent MCP server)
 
 Implements blueprint 0.6

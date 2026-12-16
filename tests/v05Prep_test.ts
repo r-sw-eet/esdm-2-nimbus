@@ -4,7 +4,8 @@
 
 import { assert, assertEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { askApp, exampleDir, writeFiles } from './family.ts';
-import { beforeFlagShare } from './flagShareLines.ts';
+import { beforeFlagShare as beforeShare } from './flagShareLines.ts';
+import { beforePatch061 } from './patch061Lines.ts';
 import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
 import { claims, signer } from './v04DoorsKit.ts';
@@ -19,6 +20,9 @@ import { parseRateBurst, parseRateKey, parseRateLimit } from '../src/model/marks
 import { createModel } from '../src/model/modelFactory.ts';
 import type { Model } from '../src/model/types.ts';
 import { loadWiring } from '../src/model/wiring.ts';
+
+/** The text with the fixes of released features undone, which change bytes of older apps on purpose. */
+const beforeFixes = (path: string, text: string): string => beforePatch061(path, beforeShare(path, text));
 
 const ROOT = new URL('../', import.meta.url).pathname;
 const REFERENCE = 'v0.4.0';
@@ -105,7 +109,7 @@ const MODULES_05 = [
 /** The version 0.5.0 names in the contract and the module map are the only bytes a release may change in a 0.4 app. */
 const asReference = (path: string, raw: string | undefined, version: string): string | undefined => {
     if (raw === undefined) return undefined;
-    const text = beforeFlagShare(path, beforeLibrary3(path, raw));
+    const text = beforeFixes(path, beforeLibrary3(path, raw));
     if (path === 'openapi.json' || path === 'src/openapi.ts') {
         return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
     }
@@ -212,8 +216,8 @@ Deno.test('every runtime module reads as its 0.4 bytes with the hooks off', asyn
             if (old === null) continue;
             const now = await Deno.readTextFile(`${ROOT}src/adapter/nimbus/runtime/${entry.name}`);
             assertEquals(
-                beforeFlagShare(entry.name, beforeLibrary3(entry.name, hooked(now, false))),
-                beforeFlagShare(entry.name, old),
+                beforeFixes(entry.name, beforeLibrary3(entry.name, hooked(now, false))),
+                beforeFixes(entry.name, old),
                 entry.name,
             );
         }

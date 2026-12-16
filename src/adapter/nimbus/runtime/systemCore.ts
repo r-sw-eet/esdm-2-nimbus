@@ -11,7 +11,7 @@ import { type Caller, callerMeta } from '../shared/caller.ts';
 import { ensure } from '../shared/cursor.ts';
 import { doorMarks } from '../shared/doorChecks.ts'; // @v05
 import { roleNotApplied } from '../shared/errors.ts';
-import { gate } from '../shared/gate.ts';
+import { bearer, gate } from '../shared/gate.ts';
 import { run } from '../shared/subscription.ts';
 import { commandBody } from '../write/body.ts';
 import {
@@ -281,7 +281,8 @@ export class BodyCheck {
 export interface SystemDoor {
     readonly name: string;
     readonly actors: readonly string[] | null;
-    readonly run: (body: unknown, caller: Caller, correlationId: string) => Promise<unknown>;
+    /** `token` is the bearer token of the request. */
+    readonly run: (body: unknown, caller: Caller, correlationId: string, token: string | null) => Promise<unknown>;
 }
 
 /**
@@ -301,7 +302,7 @@ export const mount = (web: Hono, context: string, doors: readonly SystemDoor[], 
         web.post(`/${context}/${door.name}`, async (c) => {
             const body = await commandBody(c);
             const caller = await gate(c, spec);
-            return c.json(await door.run(body, caller, getCorrelationId(c)));
+            return c.json(await door.run(body, caller, getCorrelationId(c), bearer(c)));
         });
     }
 };

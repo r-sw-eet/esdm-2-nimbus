@@ -1,7 +1,14 @@
 // The lint of 0012 (uploads) over a resolved model.
 
 import type { FeelNode } from '../feel/feel.ts';
-import { ANNOTATION, holdsFile, parseSize, UPLOAD_KINDS, UPLOAD_MAX_LIMIT } from '../model/marks.ts';
+import {
+    ANNOTATION,
+    holdsFile,
+    parseSize,
+    propertyAnnotations,
+    UPLOAD_KINDS,
+    UPLOAD_MAX_LIMIT,
+} from '../model/marks.ts';
 import { planProcessManager } from '../model/pmPlan.ts';
 import { conventional, planPolicy } from '../model/policyPlan.ts';
 import type { Command, Event, Findings, Model } from '../model/types.ts';
@@ -12,6 +19,22 @@ export const eventUploadFields = (model: Model, event: Event): string[] =>
         .filter((c) => c.publishes.includes(event.name))
         .flatMap((c) => c.uploadFields().map((f) => f.name))
         .filter((name) => event.data.has(name));
+
+/** Where an upload annotation sits below a field: on list items or a nested property, which no door takes a file for. */
+const nestedUploads = (schema: unknown, at: string): string[] => {
+    if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return [];
+    const { items, properties } = schema as { items?: unknown; properties?: Record<string, unknown> };
+    const below: [unknown, string][] = [
+        [items, `an item of ${at}`],
+        ...Object.entries(properties ?? {}).map(([name, s]): [unknown, string] => [s, `"${name}" of ${at}`]),
+    ];
+    return below.flatMap(([part, where]) => {
+        if (part === null || typeof part !== 'object' || Array.isArray(part)) return [];
+        const marks = propertyAnnotations(part as Record<string, unknown>);
+        const marked = marks[ANNOTATION.upload] !== undefined || marks[ANNOTATION.uploadMax] !== undefined;
+        return [...(marked ? [where] : []), ...nestedUploads(part, where)];
+    });
+};
 
 /** E2 sits in the model factory, which sees the annotation on every kind of document. */
 export const uploadFindings = (model: Model): Findings => {
@@ -30,6 +53,9 @@ export const uploadFindings = (model: Model): Findings => {
                 const kind = annotations[ANNOTATION.upload];
                 const max = annotations[ANNOTATION.uploadMax];
                 const at = `${where}: "${field.name}"`;
+                for (const nested of nestedUploads(field.schema, `"${field.name}"`)) {
+                    fail('E1', where, `${nested} has an upload annotation, which belongs on a data property itself`);
+                }
                 if (kind === undefined) {
                     if (max !== undefined) fail('E1', at, 'upload-max without an upload annotation');
                     continue;

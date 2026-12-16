@@ -414,15 +414,54 @@ export interface FileReader {
     actors: readonly string[] | null;
     /** The row rule as a store filter; null without one. */
     rows: ((caller: Caller) => Record<string, unknown>) | null;
+    /** File columns whose ids are personal values: the row holds a reference, the join puts the newest id in. */
+    personal?: {
+        columns: readonly (readonly [column: string, subject: string])[];
+        join(rows: Record<string, unknown>[]): Promise<Record<string, unknown>[]>;
+    };
 }
 
-const shows = async (reader: FileReader, caller: Caller, id: string): Promise<boolean> => {
+/** The data subject of a personal file, from its path `<tenant>/persons/<subject>/<file id>`. */
+const subjectOf = (path: string): string | null => {
+    const parts = path.split('/');
+    return parts.length === 4 && parts[1] === 'persons' ? decodeURIComponent(parts[2]) : null;
+};
+
+const PERSONAL_PAGE = 100;
+
+const showsPersonal = async (
+    personal: NonNullable<FileReader['personal']>,
+    find: (holds: Record<string, unknown>) => AsyncIterable<Record<string, unknown>>,
+    subject: string,
+    id: string,
+): Promise<boolean> => {
+    const held = async (page: Record<string, unknown>[]): Promise<boolean> =>
+        (await personal.join(page)).some((row) => personal.columns.some(([column]) => row[column] === id));
+    const subjects = [...new Set(personal.columns.map(([, column]) => column))];
+    let page: Record<string, unknown>[] = [];
+    for await (const row of find({ $or: subjects.map((column) => ({ [column]: subject })) })) {
+        page.push(row);
+        if (page.length < PERSONAL_PAGE) continue;
+        if (await held(page)) return true;
+        page = [];
+    }
+    return page.length > 0 && await held(page);
+};
+
+const shows = async (reader: FileReader, caller: Caller, id: string, path: string): Promise<boolean> => {
     if (reader.actors !== null && !caller.actors.some((actor) => reader.actors!.includes(actor))) return false;
     const env = getEnv({ variables: ['MONGO_DB'] });
     const db = await getMongoConnectionManager().getDatabase(env.MONGO_DB);
-    const holds = { $or: reader.fields.map((field) => ({ [field]: id })) };
-    const filter = reader.rows === null ? holds : { $and: [holds, reader.rows(caller)] };
-    return (await db.collection(reader.collection).findOne(filter, { projection: { _id: 1 } })) !== null;
+    const collection = db.collection(reader.collection);
+    const allowed = (holds: Record<string, unknown>): Record<string, unknown> =>
+        reader.rows === null ? holds : { $and: [holds, reader.rows(caller)] };
+    if (reader.fields.length > 0) {
+        const holds = { $or: reader.fields.map((field) => ({ [field]: id })) };
+        if (await collection.findOne(allowed(holds), { projection: { _id: 1 } }) !== null) return true;
+    }
+    const subject = reader.personal === undefined ? null : subjectOf(path);
+    if (subject === null) return false;
+    return await showsPersonal(reader.personal!, (holds) => collection.find(allowed(holds)), subject, id);
 };
 
 /** GET /files/<id>: a kept file to anyone when it is public, else to a caller a query shows it to. */
@@ -438,7 +477,7 @@ export const fileAnswer = async (
         const caller = await callerOf(c);
         await namedDoor(c, 'files', caller); // @v05
         let seen = false;
-        for (const reader of readers) if (!seen) seen = await shows(reader, caller, id);
+        for (const reader of readers) if (!seen) seen = await shows(reader, caller, id, meta.path);
         if (!seen) throw accessDenied('files');
     }
     if (meta.public) await namedDoor(c, 'files', ANONYMOUS); // @v05

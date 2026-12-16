@@ -123,7 +123,10 @@ const planned = (aggregate: Aggregate, command: Command): Findings & { rules: Ma
             continue;
         }
         const errors = found.errors.length;
-        const judged = ruleOf(field.schema, `"${field.name}"`, found);
+        // The check of a typed field (0017) runs the pattern, so only a plain one is left unchecked.
+        const { pattern, ...typed } = field.schema;
+        const checked = pattern !== undefined && field.fieldType?.options.pattern !== undefined;
+        const judged = ruleOf(checked ? typed : field.schema, `"${field.name}"`, found);
         // R15-86: a typed datetime has its own stored form, which the date-time format would widen again.
         const { format: _format, ...unformatted } = judged;
         const rule = field.schema['x-field-type'] === 'datetime' ? unformatted : judged;

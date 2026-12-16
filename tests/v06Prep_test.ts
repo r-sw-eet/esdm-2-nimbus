@@ -3,7 +3,8 @@
 
 import { assert, assertEquals, assertNotEquals, assertStringIncludes, assertThrows } from '@std/assert';
 import { writeFiles } from './family.ts';
-import { beforeFlagShare } from './flagShareLines.ts';
+import { beforeFlagShare as beforeShare } from './flagShareLines.ts';
+import { beforePatch061, SINCE_061 } from './patch061Lines.ts';
 import { beforeLibrary3 } from './libraryLines.ts';
 import { removeApp } from './removeApp.ts';
 import { exampleApp, EXAMPLES_06, findingsOf, generateApp } from './v06Kit.ts';
@@ -16,6 +17,9 @@ import { loadAuth, loadRateLimits } from '../src/model/auth.ts';
 import { loadDirectory } from '../src/model/documentLoader.ts';
 import { createModel } from '../src/model/modelFactory.ts';
 import { loadWiring } from '../src/model/wiring.ts';
+
+/** The text with the fixes of released features undone, which change bytes of older apps on purpose. */
+const beforeFixes = (path: string, text: string): string => beforePatch061(path, beforeShare(path, text));
 
 const ROOT = new URL('../', import.meta.url).pathname;
 const REFERENCE = 'v0.5.0';
@@ -61,7 +65,7 @@ const referenceGenerator = async (): Promise<{ dir: string; generate: Generate }
 /** The bytes a later release may change in a 0.5 app: the version it names and the 0.6 modules it lists as unused. */
 const asReference = (path: string, raw: string | undefined, version: string): string | undefined => {
     if (raw === undefined) return undefined;
-    const text = beforeFlagShare(path, beforeLibrary3(path, raw));
+    const text = beforeFixes(path, beforeLibrary3(path, raw));
     if (path === 'openapi.json' || path === 'src/openapi.ts') {
         return text.replace(/("version\\?": ?\\?")\d+\.\d+\.\d+\+/, `$1${version}+`);
     }
@@ -100,7 +104,8 @@ Deno.test(`every 0.5 app generates the bytes of ${REFERENCE} and the same findin
                 const leaked = activeParts().filter((part) => part.release === '0.6').map((p) => p.moduleNames);
                 assertEquals(leaked, [], `${name(app)} ${target}: a 0.6 part is on`);
                 assertEquals(differences(want.files, got.files), [], `${name(app)} ${target}`);
-                assertEquals(findingsOf(got.log), findingsOf(want.log), `${name(app)} ${target}: the findings`);
+                const kept = findingsOf(got.log).filter((line) => !SINCE_061.test(line));
+                assertEquals(kept, findingsOf(want.log), `${name(app)} ${target}: the findings`);
                 checked++;
             }
         }
@@ -278,8 +283,8 @@ Deno.test(`every runtime module reads as its ${REFERENCE} bytes with 0.6 off`, a
         const now = await Deno.readTextFile(RUNTIME + path.slice('src/adapter/nimbus/runtime/'.length));
         for (const on05 of [true, false]) {
             assertEquals(
-                beforeFlagShare(path, beforeLibrary3(path, hooked(now, on05, false))),
-                beforeFlagShare(path, hooked(old, on05)),
+                beforeFixes(path, beforeLibrary3(path, hooked(now, on05, false))),
+                beforeFixes(path, hooked(old, on05)),
                 `${path} with 0.5 ${on05 ? 'on' : 'off'}`,
             );
         }

@@ -74,7 +74,10 @@ export function emitPolicy(
                 const given = value(from, field) ?? (field.hasDefault ? defaultLiteral(field) : null);
                 if (given === null) return [];
                 const name = camel(field.name);
+                // A mapping that gives nothing leaves the default of the command in place.
+                const stands = policy.mapping.has(field.name) && field.hasDefault && !field.required;
                 return [
+                    ...(stands ? [indent + '        ' + name + ': ' + defaultLiteral(field) + ','] : []),
                     indent + '        ' +
                     (policy.mapping.has(field.name) ? mappedField(name, given, field, name) : name + ': ' + given) +
                     ',',
